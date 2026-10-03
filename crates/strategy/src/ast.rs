@@ -1,0 +1,343 @@
+//! The strategy language's syntax tree. Move names are kept as written until validation
+//! resolves them against the ROM and the save state.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Strategy {
+    pub sections: Vec<Section>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Target {
+    /// An enemy species by name.
+    Species(String),
+    /// An enemy party slot, 1-based (`#3`), for duplicate species.
+    Slot(u8),
+    /// Any enemy mon without its own section.
+    Default,
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Target::Species(s) => write!(f, "{s}"),
+            Target::Slot(n) => write!(f, "#{n}"),
+            Target::Default => write!(f, "default"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub target: Target,
+    pub interrupts: Vec<Interrupt>,
+    pub steps: Vec<Step>,
+    /// Used when the step's move cannot be used and no later step's move can either.
+    pub fallback: Option<MoveRef>,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Interrupt {
+    pub cond: Expr,
+    pub action: MoveRef,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub action: MoveRef,
+    pub repeat: Repeat,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Repeat {
+    /// `Move`: once (or, as the section's last step, until the enemy mon is KO'd).
+    Once,
+    /// `Move xN`.
+    Times(u32),
+    /// `Move until <cond>`; skipped if the condition already holds.
+    Until(Expr),
+    /// `Move until KO`.
+    UntilKo,
+    /// `Move to +N` / `Move to atk +N`: until my stage of that stat is at least N. The stat is
+    /// `None` until validation infers it from the move.
+    ToStage(Option<Stat>, i8),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MoveRef {
+    pub name: String,
+    /// Filled in by validation.
+    pub id: u8,
+}
+
+impl MoveRef {
+    pub fn new(name: &str) -> MoveRef {
+        MoveRef { name: name.trim().to_string(), id: 0 }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Who {
+    Me,
+    Foe,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Stat {
+    Atk,
+    Def,
+    Spe,
+    Spa,
+    Spd,
+    Acc,
+    Eva,
+}
+
+impl Stat {
+    pub const ALL: [Stat; 7] = [Stat::Atk, Stat::Def, Stat::Spe, Stat::Spa, Stat::Spd, Stat::Acc, Stat::Eva];
+
+    pub fn parse(s: &str) -> Option<Stat> {
+        Some(match s {
+            "atk" | "attack" => Stat::Atk,
+            "def" | "defense" => Stat::Def,
+            "spe" | "speed" => Stat::Spe,
+            "spa" | "spatk" | "sp_atk" | "special_attack" => Stat::Spa,
+            "spd" | "spdef" | "sp_def" | "special_defense" => Stat::Spd,
+            "acc" | "accuracy" => Stat::Acc,
+            "eva" | "evasion" => Stat::Eva,
+            _ => return None,
+        })
+    }
+
+    /// Index in the game's stat-level array.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        ["atk", "def", "spe", "spa", "spd", "acc", "eva"][self as usize]
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StatusKind {
+    None,
+    Par,
+    Slp,
+    Psn,
+    Brn,
+    Frz,
+}
+
+impl StatusKind {
+    pub fn parse(s: &str) -> Option<StatusKind> {
+        Some(match s {
+            "none" | "healthy" | "ok" => StatusKind::None,
+            "par" | "paralyzed" | "paralysis" => StatusKind::Par,
+            "slp" | "asleep" | "sleep" => StatusKind::Slp,
+            "psn" | "poisoned" | "poison" | "tox" | "toxic" => StatusKind::Psn,
+            "brn" | "burned" | "burn" => StatusKind::Brn,
+            "frz" | "frozen" | "freeze" => StatusKind::Frz,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StatusKind::None => "none",
+            StatusKind::Par => "par",
+            StatusKind::Slp => "slp",
+            StatusKind::Psn => "psn",
+            StatusKind::Brn => "brn",
+            StatusKind::Frz => "frz",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WeatherKind {
+    None,
+    Rain,
+    Sun,
+    Sand,
+}
+
+impl WeatherKind {
+    pub fn parse(s: &str) -> Option<WeatherKind> {
+        Some(match s {
+            "none" | "clear" => WeatherKind::None,
+            "rain" => WeatherKind::Rain,
+            "sun" => WeatherKind::Sun,
+            "sand" | "sandstorm" => WeatherKind::Sand,
+            _ => return None,
+        })
+    }
+}
+
+/// Screens and volatile conditions that read as true/false.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Flag {
+    Reflect,
+    LightScreen,
+    Safeguard,
+    Spikes,
+    Confused,
+    Attracted,
+    Cursed,
+    Encored,
+    Disabled,
+    Seeded,
+    Substitute,
+    Toxic,
+    Nightmare,
+    PerishSong,
+    Identified,
+    Recharging,
+    FocusEnergy,
+    Mist,
+    Protected,
+    Flinched,
+    Trapped,
+}
+
+impl Flag {
+    pub fn parse(s: &str) -> Option<Flag> {
+        Some(match s {
+            "reflect" => Flag::Reflect,
+            "light_screen" | "lightscreen" => Flag::LightScreen,
+            "safeguard" => Flag::Safeguard,
+            "spikes" => Flag::Spikes,
+            "confused" => Flag::Confused,
+            "attracted" | "infatuated" | "in_love" => Flag::Attracted,
+            "cursed" => Flag::Cursed,
+            "encored" => Flag::Encored,
+            "disabled" => Flag::Disabled,
+            "seeded" | "leech_seed" => Flag::Seeded,
+            "substitute" => Flag::Substitute,
+            "toxic" | "badly_poisoned" => Flag::Toxic,
+            "nightmare" => Flag::Nightmare,
+            "perish_song" | "perish" => Flag::PerishSong,
+            "identified" | "foresight" => Flag::Identified,
+            "recharging" | "recharge" => Flag::Recharging,
+            "focus_energy" => Flag::FocusEnergy,
+            "mist" => Flag::Mist,
+            "protected" | "protect" => Flag::Protected,
+            "flinched" => Flag::Flinched,
+            "trapped" | "cant_run" => Flag::Trapped,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl CmpOp {
+    pub fn apply(self, a: i64, b: i64) -> bool {
+        match self {
+            CmpOp::Eq => a == b,
+            CmpOp::Ne => a != b,
+            CmpOp::Lt => a < b,
+            CmpOp::Le => a <= b,
+            CmpOp::Gt => a > b,
+            CmpOp::Ge => a >= b,
+        }
+    }
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            CmpOp::Eq => "==",
+            CmpOp::Ne => "!=",
+            CmpOp::Lt => "<",
+            CmpOp::Le => "<=",
+            CmpOp::Gt => ">",
+            CmpOp::Ge => ">=",
+        }
+    }
+}
+
+/// A number-valued quantity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Quantity {
+    Literal(i64),
+    Hp(Who),
+    HpPercent(Who),
+    MaxHp(Who),
+    Stage(Who, Stat),
+    Pp(MoveRef),
+    Turn,
+    TurnsHere,
+    Level(Who),
+    /// Enemy mons left standing (including the one out).
+    FoesLeft,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Expr {
+    Or(Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
+    Cmp(Quantity, CmpOp, Quantity),
+    StatusIs(Who, StatusKind),
+    WeatherIs(WeatherKind),
+    Flag(Who, Flag),
+    /// `foe.last_move == Move`
+    LastMoveIs(Who, MoveRef),
+    /// `foe.used(Move)`: used since this enemy mon came in.
+    Used(Who, MoveRef),
+    /// `in_ko_range(Move[, crit])` / `in_ko_range(any[, crit])`: the enemy's move can KO me now.
+    InKoRange { mv: Option<MoveRef>, crit: bool },
+    /// `can_ko(Move[, crit])` / `always_kos(Move[, crit])`: my move can / always will KO.
+    CanKo { mv: MoveRef, crit: bool, always: bool },
+    Const(bool),
+}
+
+impl Expr {
+    /// Visit every move reference (for validation).
+    pub fn moves_mut(&mut self, f: &mut dyn FnMut(&mut MoveRef, MoveUse)) {
+        match self {
+            Expr::Or(a, b) | Expr::And(a, b) => {
+                a.moves_mut(f);
+                b.moves_mut(f);
+            }
+            Expr::Not(a) => a.moves_mut(f),
+            Expr::Cmp(a, _, b) => {
+                for q in [a, b] {
+                    if let Quantity::Pp(m) = q {
+                        f(m, MoveUse::Mine)
+                    }
+                }
+            }
+            Expr::LastMoveIs(who, m) | Expr::Used(who, m) => {
+                f(m, if *who == Who::Me { MoveUse::Mine } else { MoveUse::FoeAny })
+            }
+            Expr::InKoRange { mv: Some(m), .. } => f(m, MoveUse::FoeDamage),
+            Expr::CanKo { mv, .. } => f(mv, MoveUse::MineDamage),
+            _ => {}
+        }
+    }
+}
+
+/// How a move named in a condition is used, which decides what validation checks.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MoveUse {
+    /// One of my moves.
+    Mine,
+    /// One of my moves whose damage the calculator must predict.
+    MineDamage,
+    /// Any move the enemy might use.
+    FoeAny,
+    /// An enemy move whose damage the calculator must predict.
+    FoeDamage,
+}

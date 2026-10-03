@@ -1,0 +1,150 @@
+//! Remembered between launches: the last files, recent files and run settings, in a small
+//! key=value file under %APPDATA%\battlesim (or ~/.config/battlesim).
+
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct Prefs {
+    pub state: String,
+    pub strategy: String,
+    pub recent_states: Vec<String>,
+    pub recent_strategies: Vec<String>,
+    pub runs: u64,
+    pub use_ci: bool,
+    pub ci: f64,
+    pub ideal: bool,
+    pub turbo: bool,
+    pub fast: bool,
+    pub threads: usize,
+    pub seed: u64,
+    pub rom: String,
+    pub sym: String,
+    pub boot_rom: String,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            state: String::new(),
+            strategy: String::new(),
+            recent_states: vec![],
+            recent_strategies: vec![],
+            runs: 1000,
+            use_ci: false,
+            ci: 1.0,
+            ideal: false,
+            turbo: false,
+            fast: true,
+            threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+            seed: 1,
+            rom: String::new(),
+            sym: String::new(),
+            boot_rom: String::new(),
+        }
+    }
+}
+
+const RECENT: usize = 6;
+
+fn file() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("battlesim").join("gui.prefs"))
+}
+
+fn list(s: &str) -> Vec<String> {
+    s.split('\t').filter(|p| !p.is_empty() && Path::new(p).exists()).map(str::to_owned).collect()
+}
+
+impl Prefs {
+    pub fn load() -> Prefs {
+        let mut p = Prefs::default();
+        let Some(path) = file() else { return p };
+        let Ok(text) = std::fs::read_to_string(path) else { return p };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k {
+                "state" => p.state = v.into(),
+                "strategy" => p.strategy = v.into(),
+                "recent_states" => p.recent_states = list(v),
+                "recent_strategies" => p.recent_strategies = list(v),
+                "runs" => p.runs = v.parse().unwrap_or(p.runs),
+                "use_ci" => p.use_ci = v == "1",
+                "ci" => p.ci = v.parse().unwrap_or(p.ci),
+                "ideal" => p.ideal = v == "1",
+                "turbo" => p.turbo = v == "1",
+                "fast" => p.fast = v != "0",
+                "threads" => p.threads = v.parse().unwrap_or(p.threads),
+                "seed" => p.seed = v.parse().unwrap_or(p.seed),
+                "rom" => p.rom = v.into(),
+                "sym" => p.sym = v.into(),
+                "boot_rom" => p.boot_rom = v.into(),
+                _ => {}
+            }
+        }
+        if !p.state.is_empty() && !Path::new(&p.state).exists() {
+            p.state.clear();
+        }
+        if !p.strategy.is_empty() && !Path::new(&p.strategy).exists() {
+            p.strategy.clear();
+        }
+        p
+    }
+
+    pub fn save(&self) {
+        let Some(path) = file() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let b = |x: bool| if x { "1" } else { "0" };
+        let text = format!(
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\n",
+            self.state,
+            self.strategy,
+            self.recent_states.join("\t"),
+            self.recent_strategies.join("\t"),
+            self.runs,
+            b(self.use_ci),
+            self.ci,
+            b(self.ideal),
+            b(self.turbo),
+            b(self.fast),
+            self.threads,
+            self.seed,
+            self.rom,
+            self.sym,
+            self.boot_rom
+        );
+        let _ = std::fs::write(path, text);
+    }
+
+    pub fn touch_state(&mut self, p: &str) {
+        self.state = p.to_owned();
+        push_recent(&mut self.recent_states, p);
+    }
+
+    pub fn touch_strategy(&mut self, p: &str) {
+        self.strategy = p.to_owned();
+        push_recent(&mut self.recent_strategies, p);
+    }
+}
+
+fn push_recent(list: &mut Vec<String>, p: &str) {
+    list.retain(|x| x != p);
+    list.insert(0, p.to_owned());
+    list.truncate(RECENT);
+}
+
+/// The file name part of a path, for compact display.
+pub fn file_name(p: &str) -> String {
+    Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_owned())
+}
+
+/// The directory part of a path, shortened to its first and last two components.
+pub fn short_dir(p: &str) -> String {
+    let Some(dir) = Path::new(p).parent() else { return String::new() };
+    let parts: Vec<String> = dir.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).filter(|c| c != "\\" && c != "/").collect();
+    if parts.len() <= 3 {
+        return dir.display().to_string();
+    }
+    format!("{}\\…\\{}\\{}", parts[0], parts[parts.len() - 2], parts[parts.len() - 1])
+}

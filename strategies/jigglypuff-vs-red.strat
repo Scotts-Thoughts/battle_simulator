@@ -1,0 +1,9 @@
+# Jigglypuff vs Red
+Pikachu:   Return
+Espeon:    Attract, Return
+Snorlax:
+  when in_ko_range(Body Slam): Rest
+  Curse x6, Return
+Venusaur:  Return
+Charizard: Return
+Blastoise: Return

@@ -1,0 +1,19 @@
+# Nidorina vs Red
+#
+# Two guesses to confirm (see PLAN.md 6.3): Return as the finishing move against Pikachu, and
+# Curse as the stalling move while Reflect is up (it fails harmlessly at +6).
+Pikachu: Return until KO
+Espeon: Attract, Return until KO
+Snorlax:
+  when in_ko_range(Body Slam): Rest
+  Attract
+  Curse to atk +6
+  Curse until my.hp% == 100
+  Return
+Venusaur: Return
+Charizard: Return
+Blastoise: Return
+Gastly: Rollout
+Haunter: Rollout
+Gengar: Rollout
+default: Rollout

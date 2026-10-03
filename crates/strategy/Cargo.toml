@@ -1,0 +1,9 @@
+[package]
+name = "strategy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The .strat strategy language: parser, syntax tree, validator, per-battle executor"
+
+[dependencies]
+serde.workspace = true

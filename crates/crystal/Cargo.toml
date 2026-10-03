@@ -1,0 +1,11 @@
+[package]
+name = "crystal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pokémon Crystal knowledge: symbols, ROM tables, charmap, battle state, menus, damage"
+
+[dependencies]
+emu.workspace = true
+anyhow.workspace = true
+serde.workspace = true

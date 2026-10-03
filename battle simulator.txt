@@ -1,0 +1,33 @@
+I want to create a battle simulator for Pokémon solo challenges. The goal is to be able to play a strategy against a single trainer thousands of times to determine the chance the strategy has to win. I will provide the tool with a save state from supershuckie that features my Pokémon at the correct level with the correct moves with the player character standing next to the trainer I want to test. Our MVP should work only for Pokémon crystal.
+
+I think the best way to do this is actually running the supershuckie emulator headless and running the battle using the programmatic input system to drive the game. The user of the battle simulator needs to be able to easily define simple strategies and with a bit more UI friction, define complex conditional strategies.
+
+Context and paths: "C:\Users\scott\Desktop\battle simulator\PokemonContext.md"
+
+Example use case:
+I'm playing Pokémon Crystal with Jigglypuff only and I want to test my chance to win against Red.
+Strategy:
+- Pikachu: Return until KO
+- Espeon: Attract, Return until KO
+- Snorlax: Curse x6, (interrupt & return) Rest if within KO range of Snorlax's non-crit body slam, Return
+- Venusaur: Return
+- Charizard: Return
+- Blastoise: Return
+
+Another example:
+I'm playing Pokémon Crystal with Nidorino only and I want to test my chance to win against Red.
+- Pikachu: Return
+- Espeon: Horn Drill
+- Snorlax: Horn Drill
+- Venusaur: Return, Rain Dance, Return, Return
+- Charizard: Thunder until KO
+- Blastoise: Thunder until KO
+
+A more complex example:
+I'm playing Pokémon Crystal with Nidorina only and I want to test my chance to win against Red.
+- Pikachu: Attract, Curse to +2, (interrupt & return) Rest if within KO range on non-crit Thunder from Pikachu, (interrupt & return) more curse if charm is used to lower attack
+- Espeon: Return until KO
+- Snorlax: Curse to +6, Rest if paralyzed or within non-crit Body Slam KO range, stall until reflect fades, Return until KO
+- Venusaur: Return
+- Charizard: Return
+- Blastoise: Return

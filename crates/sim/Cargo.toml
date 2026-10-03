@@ -1,0 +1,16 @@
+[package]
+name = "sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Battle driver, entropy, parallel runner, statistics, run logs"
+
+[dependencies]
+emu.workspace = true
+crystal.workspace = true
+strategy.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+blake3.workspace = true

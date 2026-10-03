@@ -1,0 +1,4 @@
+# MSYS2's dlltool (needed to build SameBoy with gcc, see README) cannot handle the space in
+# "battle simulator", so build output goes to a path without one.
+[build]
+target-dir = "C:/Users/scott/.cargo-targets/battlesim"

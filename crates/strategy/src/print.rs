@@ -1,0 +1,240 @@
+//! Writing a strategy back out as `.strat` text (what the GUI's form builder produces). The
+//! output parses back to the same syntax tree.
+
+use crate::ast::*;
+use std::fmt::{self, Display, Write};
+
+fn move_name(m: &MoveRef) -> &str {
+    &m.name
+}
+
+/// A move name as an argument to `==`: quoted if it has spaces.
+fn move_value(m: &MoveRef) -> String {
+    if m.name.contains(' ') { format!("\"{}\"", m.name) } else { m.name.clone() }
+}
+
+impl Flag {
+    pub fn name(self) -> &'static str {
+        match self {
+            Flag::Reflect => "reflect",
+            Flag::LightScreen => "light_screen",
+            Flag::Safeguard => "safeguard",
+            Flag::Spikes => "spikes",
+            Flag::Confused => "confused",
+            Flag::Attracted => "attracted",
+            Flag::Cursed => "cursed",
+            Flag::Encored => "encored",
+            Flag::Disabled => "disabled",
+            Flag::Seeded => "seeded",
+            Flag::Substitute => "substitute",
+            Flag::Toxic => "toxic",
+            Flag::Nightmare => "nightmare",
+            Flag::PerishSong => "perish_song",
+            Flag::Identified => "identified",
+            Flag::Recharging => "recharging",
+            Flag::FocusEnergy => "focus_energy",
+            Flag::Mist => "mist",
+            Flag::Protected => "protected",
+            Flag::Flinched => "flinched",
+            Flag::Trapped => "trapped",
+        }
+    }
+
+    pub const ALL: [Flag; 21] = [
+        Flag::Reflect,
+        Flag::LightScreen,
+        Flag::Safeguard,
+        Flag::Spikes,
+        Flag::Confused,
+        Flag::Attracted,
+        Flag::Cursed,
+        Flag::Encored,
+        Flag::Disabled,
+        Flag::Seeded,
+        Flag::Substitute,
+        Flag::Toxic,
+        Flag::Nightmare,
+        Flag::PerishSong,
+        Flag::Identified,
+        Flag::Recharging,
+        Flag::FocusEnergy,
+        Flag::Mist,
+        Flag::Protected,
+        Flag::Flinched,
+        Flag::Trapped,
+    ];
+}
+
+impl WeatherKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            WeatherKind::None => "none",
+            WeatherKind::Rain => "rain",
+            WeatherKind::Sun => "sun",
+            WeatherKind::Sand => "sand",
+        }
+    }
+}
+
+fn who(w: Who) -> &'static str {
+    match w {
+        Who::Me => "my",
+        Who::Foe => "foe",
+    }
+}
+
+fn quantity(q: &Quantity, other_is_stage: bool) -> String {
+    match q {
+        Quantity::Literal(v) if other_is_stage && *v >= 0 => format!("+{v}"),
+        Quantity::Literal(v) => v.to_string(),
+        Quantity::Hp(w) => format!("{}.hp", who(*w)),
+        Quantity::HpPercent(w) => format!("{}.hp%", who(*w)),
+        Quantity::MaxHp(w) => format!("{}.max_hp", who(*w)),
+        Quantity::Stage(w, s) => format!("{}.{}", who(*w), s.name()),
+        Quantity::Pp(m) => format!("my.pp({})", move_name(m)),
+        Quantity::Turn => "turn".into(),
+        Quantity::TurnsHere => "turns_here".into(),
+        Quantity::Level(w) => format!("{}.level", who(*w)),
+        Quantity::FoesLeft => "foes_left".into(),
+    }
+}
+
+fn prec(e: &Expr) -> u8 {
+    match e {
+        Expr::Or(..) => 1,
+        Expr::And(..) => 2,
+        Expr::Not(..) => 3,
+        _ => 4,
+    }
+}
+
+fn wrap(e: &Expr, min: u8) -> String {
+    if prec(e) < min { format!("({e})") } else { e.to_string() }
+}
+
+impl Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Expr::Or(a, b) => write!(f, "{} or {}", wrap(a, 1), wrap(b, 2)),
+            Expr::And(a, b) => write!(f, "{} and {}", wrap(a, 2), wrap(b, 3)),
+            Expr::Not(a) => write!(f, "not {}", wrap(a, 3)),
+            Expr::Cmp(a, op, b) => {
+                let stage = |q: &Quantity| matches!(q, Quantity::Stage(..));
+                write!(f, "{} {} {}", quantity(a, stage(b)), op.symbol(), quantity(b, stage(a)))
+            }
+            Expr::StatusIs(w, s) => write!(f, "{}.status == {}", who(*w), s.name()),
+            Expr::WeatherIs(k) => write!(f, "weather == {}", k.name()),
+            Expr::Flag(w, fl) => write!(f, "{}.{}", who(*w), fl.name()),
+            Expr::LastMoveIs(w, m) => write!(f, "{}.last_move == {}", who(*w), move_value(m)),
+            Expr::Used(w, m) => write!(f, "{}.used({})", who(*w), move_name(m)),
+            Expr::InKoRange { mv, crit } => {
+                write!(f, "in_ko_range({}{})", mv.as_ref().map(move_name).unwrap_or("any"), if *crit { ", crit" } else { "" })
+            }
+            Expr::CanKo { mv, crit, always } => write!(
+                f,
+                "{}({}{})",
+                if *always { "always_kos" } else { "can_ko" },
+                move_name(mv),
+                if *crit { ", crit" } else { "" }
+            ),
+            Expr::Const(b) => write!(f, "{b}"),
+        }
+    }
+}
+
+impl Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let m = move_name(&self.action);
+        match &self.repeat {
+            Repeat::Once => write!(f, "{m}"),
+            Repeat::Times(n) => write!(f, "{m} x{n}"),
+            Repeat::Until(e) => write!(f, "{m} until {e}"),
+            Repeat::UntilKo => write!(f, "{m} until KO"),
+            Repeat::ToStage(None, n) => write!(f, "{m} to {n:+}"),
+            Repeat::ToStage(Some(s), n) => write!(f, "{m} to {} {n:+}", s.name()),
+        }
+    }
+}
+
+impl Display for Section {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let steps: Vec<String> = self.steps.iter().map(|s| s.to_string()).collect();
+        // Steps with conditions go one per line; plain ones share a line.
+        let simple = self.steps.iter().all(|s| !matches!(s.repeat, Repeat::Until(_)));
+        if self.interrupts.is_empty() && self.fallback.is_none() && simple {
+            return writeln!(f, "{}: {}", self.target, steps.join(", "));
+        }
+        writeln!(f, "{}:", self.target)?;
+        for i in &self.interrupts {
+            writeln!(f, "  when {}: {}", i.cond, move_name(&i.action))?;
+        }
+        if simple {
+            writeln!(f, "  {}", steps.join(", "))?;
+        } else {
+            for s in &steps {
+                writeln!(f, "  {s}")?;
+            }
+        }
+        if let Some(fb) = &self.fallback {
+            writeln!(f, "  fallback: {}", move_name(fb))?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for Strategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for s in &self.sections {
+            write!(f, "{s}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The comment lines at the top of a strategy file (kept when the form rewrites the text).
+pub fn leading_comments(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with('#') && !t[1..].starts_with(|c: char| c.is_ascii_digit()) || t.is_empty() {
+            let _ = writeln!(out, "{line}");
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parse::parse;
+
+    fn strip_lines(mut s: crate::ast::Strategy) -> crate::ast::Strategy {
+        for sec in &mut s.sections {
+            sec.line = 0;
+            for i in &mut sec.interrupts {
+                i.line = 0;
+            }
+            for st in &mut sec.steps {
+                st.line = 0;
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn round_trips() {
+        let texts = [
+            "Pikachu:\n  when in_ko_range(Thunder): Rest\n  when my.atk < +2 and foe.used(Charm): Curse\n  Attract, Curse to +2, Return\nEspeon: Return\nSnorlax:\n  when paralyzed or in_ko_range(Body Slam): Rest\n  Curse to +6\n  Curse until not foe.reflect\n  Return\n",
+            "Venusaur: Return, Rain Dance, Return, Return\nCharizard: Thunder until KO\n#3: Thunder x2\ndefault: Return\n",
+            "Snorlax:\n  when (my.hp% < 50 or foe.status == slp) and not weather == rain: Rest\n  when foe.last_move != \"Body Slam\" and in_ko_range(any, crit): Rest\n  Curse to atk +6\n  fallback: Return\n",
+            "Espeon:\n  when always_kos(Return, crit) and my.pp(Return) > 0 and turns_here >= 2: Return\n  Return\n",
+        ];
+        for t in texts {
+            let a = strip_lines(parse(t).unwrap());
+            let printed = a.to_string();
+            let b = strip_lines(parse(&printed).unwrap_or_else(|e| panic!("{e}\n{printed}")));
+            assert_eq!(a, b, "\n{printed}");
+        }
+    }
+}

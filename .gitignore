@@ -1,0 +1,21 @@
+# Build output
+target/
+
+# ROMs, saves and states are never committed
+*.gb
+*.gbc
+*.gba
+*.nds
+*.3ds
+*.sav
+*.save_state
+*.state
+
+# Fixtures generated from your own ROM and save
+tests/fixtures/*
+!tests/fixtures/README.md
+
+# Run output
+runs/
+*.runs.json
+*.runs.csv

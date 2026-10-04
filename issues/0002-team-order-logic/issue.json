@@ -1,0 +1,34 @@
+{
+  "id": 2,
+  "title": "team order logic",
+  "description": "ensure we are pulling from the game the exact team order that the enemy trainer will use. if a certain sequence of mons wil be sent in in a random order then we should just order those mons based on the team's default ordering.",
+  "status": "fix-applied",
+  "created": "2026-10-03T14:56:08Z",
+  "updated": "2026-10-03T15:32:00Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Nidorina L78 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "run_settings": "battles until ±1 pt (at most 20000), Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\Desktop\\battle simulator\\tests\\fixtures\\nidorina-red.save_state",
+    "screen": "Strategy",
+    "status_message": "Issue #1 saved: \"interupt positioning\" (Issues, Ctrl+4)",
+    "window": "1280×860 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-03T14:56:08Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-03T15:32:00Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Enemy cards follow the order the game sends the trainer's Pokémon out"
+    }
+  ]
+}

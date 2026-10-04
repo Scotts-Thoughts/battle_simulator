@@ -8,6 +8,8 @@ use strategy::ast::*;
 pub struct FormCtx {
     /// My four moves (names, empty slots left out).
     pub my_moves: Vec<String>,
+    /// Parallel to `my_moves`: what each move does, for the repeat a new step gets.
+    pub my_kinds: Vec<MoveKind>,
     /// The enemy party: (species name, its move names).
     pub foes: Vec<(String, Vec<String>)>,
 }
@@ -27,6 +29,110 @@ impl FormCtx {
         out.sort();
         out.dedup();
         out
+    }
+
+    fn kind(&self, mv: &MoveRef) -> MoveKind {
+        self.my_moves
+            .iter()
+            .zip(&self.my_kinds)
+            .find(|(m, _)| m.eq_ignore_ascii_case(&mv.name))
+            .map(|(_, k)| k.clone())
+            .unwrap_or(MoveKind::Other)
+    }
+
+    /// A new step using `mv`: until KO if it deals damage, since a new step is the last one.
+    pub fn new_step(&self, mv: &str) -> Step {
+        let action = MoveRef::new(mv);
+        let repeat = if self.kind(&action) == MoveKind::Damaging { Repeat::UntilKo } else { Repeat::Once };
+        Step { action, repeat, line: 0 }
+    }
+
+    /// The repeat a step gets once another step follows it: once for attacks and plain status
+    /// moves, to the stage limit for stat moves, and until it has worked for moves like Hypnosis.
+    fn repeat_before_more(&self, mv: &MoveRef) -> Repeat {
+        match self.kind(mv) {
+            MoveKind::Damaging | MoveKind::Other => Repeat::Once,
+            MoveKind::Raises(stat) => Repeat::ToStage(Some(stat), 6),
+            MoveKind::Lowers(stat) => Repeat::Until(Expr::Cmp(Quantity::Stage(Who::Foe, stat), CmpOp::Le, Quantity::Literal(-6))),
+            MoveKind::Inflicts(cond) => Repeat::Until(cond),
+        }
+    }
+}
+
+/// What a move does, as far as picking a step's repeat goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoveKind {
+    Damaging,
+    /// Raises one of my stats.
+    Raises(Stat),
+    /// Lowers one of the enemy's stats.
+    Lowers(Stat),
+    /// Puts a status or condition on the enemy; the condition holds once it has worked.
+    Inflicts(Expr),
+    Other,
+}
+
+/// Classify one of my moves. `raises` is the game's own answer for stat-raising moves; moves
+/// that lower the enemy's stats or inflict a condition are known by name (Gen 1 to 3).
+pub fn classify(name: &str, damaging: bool, raises: Option<Stat>) -> MoveKind {
+    if damaging {
+        return MoveKind::Damaging;
+    }
+    if let Some(stat) = raises {
+        return MoveKind::Raises(stat);
+    }
+    let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    let status = |k| MoveKind::Inflicts(Expr::StatusIs(Who::Foe, k));
+    let flag = |f| MoveKind::Inflicts(Expr::Flag(Who::Foe, f));
+    match key.as_str() {
+        "growl" | "charm" | "featherdance" | "tickle" => MoveKind::Lowers(Stat::Atk),
+        "leer" | "tailwhip" | "screech" => MoveKind::Lowers(Stat::Def),
+        "stringshot" | "scaryface" | "cottonspore" => MoveKind::Lowers(Stat::Spe),
+        "faketears" | "metalsound" => MoveKind::Lowers(Stat::Spd),
+        "sandattack" | "smokescreen" | "kinesis" | "flash" => MoveKind::Lowers(Stat::Acc),
+        "sweetscent" => MoveKind::Lowers(Stat::Eva),
+        "hypnosis" | "sleeppowder" | "sing" | "lovelykiss" | "spore" | "grasswhistle" => status(StatusKind::Slp),
+        "thunderwave" | "stunspore" | "glare" => status(StatusKind::Par),
+        "poisonpowder" | "poisongas" | "toxic" => status(StatusKind::Psn),
+        "willowisp" => status(StatusKind::Brn),
+        "confuseray" | "supersonic" | "sweetkiss" | "teeterdance" | "swagger" | "flatter" => flag(Flag::Confused),
+        "leechseed" => flag(Flag::Seeded),
+        "attract" => flag(Flag::Attracted),
+        "meanlook" | "block" | "spiderweb" => flag(Flag::Trapped),
+        "encore" => flag(Flag::Encored),
+        "disable" => flag(Flag::Disabled),
+        "foresight" | "odorsleuth" => flag(Flag::Identified),
+        _ => MoveKind::Other,
+    }
+}
+
+/// Give the step that was last before an edit (now at `prev`, if still there) the repeat it needs
+/// now that steps follow it, and show a damaging last step as "until KO": the last step repeats
+/// until the enemy faints either way.
+fn settle_last(steps: &mut [Step], ctx: &FormCtx, prev: Option<usize>) {
+    let n = steps.len();
+    if let Some(s) = prev.filter(|&i| i + 1 < n).and_then(|i| steps.get_mut(i))
+        && matches!(s.repeat, Repeat::Once | Repeat::UntilKo)
+    {
+        s.repeat = ctx.repeat_before_more(&s.action);
+    }
+    if let Some(last) = steps.last_mut()
+        && last.repeat == Repeat::Once
+        && ctx.kind(&last.action) == MoveKind::Damaging
+    {
+        last.repeat = Repeat::UntilKo;
+    }
+}
+
+/// A one-click toggle over the stats.
+fn stat_toggle(ui: &mut egui::Ui, stat: &mut Stat) -> bool {
+    let items: Vec<(String, bool)> = Stat::ALL.iter().map(|&s| (s.name().to_string(), s == *stat)).collect();
+    match theme::segmented(ui, &items, 22.0) {
+        Some(i) if Stat::ALL[i] != *stat => {
+            *stat = Stat::ALL[i];
+            true
+        }
+        _ => false,
     }
 }
 
@@ -67,14 +173,14 @@ pub fn summary(section: &Section) -> String {
 }
 
 #[derive(Copy, Clone)]
-enum Icon {
+pub enum Icon {
     Up,
     Down,
     Cross,
 }
 
 /// A small painted icon button (the default fonts lack arrow glyphs).
-fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
     let b = egui::Button::new("").fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).min_size(egui::vec2(24.0, 24.0));
     let resp = ui.add(b).on_hover_text(tip);
     let c = resp.rect.center();
@@ -214,12 +320,21 @@ fn op_combo(ui: &mut egui::Ui, id: impl std::hash::Hash, op: &mut CmpOp) -> bool
     changed
 }
 
-fn literal(ui: &mut egui::Ui, q: &mut Quantity, range: std::ops::RangeInclusive<i64>) -> bool {
+fn literal(ui: &mut egui::Ui, q: &mut Quantity, range: std::ops::RangeInclusive<i64>, suffix: &str) -> bool {
     if !matches!(q, Quantity::Literal(_)) {
         *q = Quantity::Literal(0);
     }
     let Quantity::Literal(v) = q else { unreachable!() };
-    ui.add(egui::DragValue::new(v).range(range)).changed()
+    theme::stepper(ui, v, range, "", suffix)
+}
+
+/// A stat stage to compare against: one click among −6 to +6.
+fn stage_literal(ui: &mut egui::Ui, q: &mut Quantity) -> bool {
+    if !matches!(q, Quantity::Literal(_)) {
+        *q = Quantity::Literal(0);
+    }
+    let Quantity::Literal(v) = q else { unreachable!() };
+    theme::stage_toggle(ui, v, -6..=6)
 }
 
 fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_moves: &[String]) -> bool {
@@ -252,18 +367,13 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
         Expr::Cmp(Quantity::HpPercent(w), op, rhs) => {
             changed |= who_combo(ui, id.with("who"), w);
             changed |= op_combo(ui, id.with("op"), op);
-            changed |= literal(ui, rhs, 0..=100);
-            ui.label("%");
+            changed |= literal(ui, rhs, 0..=100, "%");
         }
         Expr::Cmp(Quantity::Stage(w, stat), op, rhs) => {
             changed |= who_combo(ui, id.with("who"), w);
-            egui::ComboBox::from_id_salt(id.with("stat")).selected_text(stat.name()).width(55.0).show_ui(ui, |ui| {
-                for s in Stat::ALL {
-                    changed |= ui.selectable_value(stat, s, s.name()).changed();
-                }
-            });
+            changed |= stat_toggle(ui, stat);
             changed |= op_combo(ui, id.with("op"), op);
-            changed |= literal(ui, rhs, -6..=6);
+            changed |= stage_literal(ui, rhs);
         }
         Expr::StatusIs(w, s) => {
             changed |= who_combo(ui, id.with("who"), w);
@@ -289,19 +399,19 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
         }
         Expr::WeatherIs(k) => {
             egui::ComboBox::from_id_salt(id.with("w")).selected_text(k.name()).width(60.0).show_ui(ui, |ui| {
-                for w in [WeatherKind::Rain, WeatherKind::Sun, WeatherKind::Sand, WeatherKind::None] {
+                for w in [WeatherKind::Rain, WeatherKind::Sun, WeatherKind::Sand, WeatherKind::Hail, WeatherKind::None] {
                     changed |= ui.selectable_value(k, w, w.name()).changed();
                 }
             });
         }
         Expr::Cmp(Quantity::TurnsHere, op, rhs) => {
             changed |= op_combo(ui, id.with("op"), op);
-            changed |= literal(ui, rhs, 0..=100);
+            changed |= literal(ui, rhs, 0..=100, "");
         }
         Expr::Cmp(Quantity::Pp(m), op, rhs) => {
             changed |= move_combo(ui, id.with("pp"), m, &ctx.my_moves);
             changed |= op_combo(ui, id.with("op"), op);
-            changed |= literal(ui, rhs, 0..=64);
+            changed |= literal(ui, rhs, 0..=64, "");
         }
         other => {
             ui.monospace(other.to_string());
@@ -380,7 +490,8 @@ fn repeat_kind(r: &Repeat) -> usize {
 
 fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_moves: &[String]) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
+    // Wraps when the card is narrow (the text open beside it).
+    ui.horizontal_wrapped(|ui| {
         changed |= move_combo(ui, id.with("mv"), &mut step.action, &ctx.my_moves);
         let mut k = repeat_kind(&step.repeat);
         egui::ComboBox::from_id_salt(id.with("rep")).selected_text(REPEATS[k]).width(150.0).show_ui(ui, |ui| {
@@ -398,16 +509,23 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
             }
         });
         match &mut step.repeat {
-            Repeat::Times(n) => changed |= ui.add(egui::DragValue::new(n).range(1..=64).prefix("x")).changed(),
+            Repeat::Times(n) => {
+                let mut v = *n as i64;
+                if theme::stepper(ui, &mut v, 1..=64, "x", "") {
+                    *n = v as u32;
+                    changed = true;
+                }
+            }
             Repeat::ToStage(stat, n) => {
                 let mut s = stat.unwrap_or(Stat::Atk);
-                egui::ComboBox::from_id_salt(id.with("stat")).selected_text(s.name()).width(55.0).show_ui(ui, |ui| {
-                    for st in Stat::ALL {
-                        changed |= ui.selectable_value(&mut s, st, st.name()).changed();
-                    }
-                });
+                changed |= stat_toggle(ui, &mut s);
                 *stat = Some(s);
-                changed |= ui.add(egui::DragValue::new(n).range(-6..=6).prefix("to ")).changed();
+                ui.label(egui::RichText::new("to").color(theme::MUTED));
+                let mut v = *n as i64;
+                if theme::stage_toggle(ui, &mut v, 1..=6) {
+                    *n = v as i8;
+                    changed = true;
+                }
             }
             _ => {}
         }
@@ -424,7 +542,67 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
     let foe_moves = ctx.foe_moves(&section.target);
     let mut changed = false;
 
-    theme::caption(ui, "Interrupts · checked every turn, first match wins; the step list waits");
+    theme::caption(ui, "Steps · in order; the last one repeats until the enemy faints");
+    let n = section.steps.len();
+    let mut action: Option<(usize, i32)> = None; // (index, -1 up / +1 down / 0 delete)
+    for (i, step) in section.steps.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized([20.0, 24.0], egui::Label::new(egui::RichText::new((i + 1).to_string()).monospace().size(12.0).color(theme::FAINT)));
+            // Leave room on the right for the move and remove buttons.
+            let w = (ui.available_width() - 100.0).max(200.0);
+            ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                changed |= step_ui(ui, id.with(("step", i)), step, ctx, &foe_moves);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.add_enabled_ui(n > 1, |ui| {
+                    if icon_button(ui, Icon::Cross, "remove this step") {
+                        action = Some((i, 0));
+                    }
+                });
+                ui.add_enabled_ui(i + 1 < n, |ui| {
+                    if icon_button(ui, Icon::Down, "move down") {
+                        action = Some((i, 1));
+                    }
+                });
+                ui.add_enabled_ui(i > 0, |ui| {
+                    if icon_button(ui, Icon::Up, "move up") {
+                        action = Some((i, -1));
+                    }
+                });
+            });
+        });
+    }
+    // Where the step that was last before this edit ends up, if it is still there.
+    let mut prev_last = n.checked_sub(1);
+    match action {
+        Some((i, 0)) => {
+            section.steps.remove(i);
+            prev_last = prev_last.filter(|&l| l != i).map(|l| l - 1);
+            changed = true;
+        }
+        Some((i, d)) => {
+            let j = (i as i32 + d) as usize;
+            section.steps.swap(i, j);
+            prev_last = prev_last.map(|l| if l == i { j } else if l == j { i } else { l });
+            changed = true;
+        }
+        None => {}
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("add step:").size(12.0).color(theme::FAINT));
+        for mv in &ctx.my_moves {
+            if ui.add(theme::dashed(&format!("+ {mv}"))).on_hover_text(format!("add a step using {mv}")).clicked() {
+                section.steps.push(ctx.new_step(mv));
+                changed = true;
+            }
+        }
+    });
+    if changed {
+        settle_last(&mut section.steps, ctx, prev_last);
+    }
+
+    ui.add_space(6.0);
+    theme::caption(ui, "Interrupts · checked every turn before the steps, first match wins; the steps wait");
     let mut remove_int = None;
     for (i, int) in section.interrupts.iter_mut().enumerate() {
         theme::well().show(ui, |ui| {
@@ -454,58 +632,24 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
     }
 
     ui.add_space(6.0);
-    theme::caption(ui, "Steps · in order; the last one repeats until the enemy faints");
-    let n = section.steps.len();
-    let mut action: Option<(usize, i32)> = None; // (index, -1 up / +1 down / 0 delete)
-    for (i, step) in section.steps.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.add_sized([20.0, 24.0], egui::Label::new(egui::RichText::new((i + 1).to_string()).monospace().size(12.0).color(theme::FAINT)));
-            ui.vertical(|ui| {
-                changed |= step_ui(ui, id.with(("step", i)), step, ctx, &foe_moves);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.add_enabled_ui(n > 1, |ui| {
-                    if icon_button(ui, Icon::Cross, "remove this step") {
-                        action = Some((i, 0));
-                    }
-                });
-                ui.add_enabled_ui(i + 1 < n, |ui| {
-                    if icon_button(ui, Icon::Down, "move down") {
-                        action = Some((i, 1));
-                    }
-                });
-                ui.add_enabled_ui(i > 0, |ui| {
-                    if icon_button(ui, Icon::Up, "move up") {
-                        action = Some((i, -1));
-                    }
-                });
-            });
-        });
-    }
-    match action {
-        Some((i, 0)) => {
-            section.steps.remove(i);
-            changed = true;
-        }
-        Some((i, d)) => {
-            section.steps.swap(i, (i as i32 + d) as usize);
-            changed = true;
-        }
-        None => {}
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui.add(theme::dashed("+ step")).clicked() {
-            let mv = ctx.my_moves.first().cloned().unwrap_or_default();
-            section.steps.push(Step { action: MoveRef::new(&mv), repeat: Repeat::Once, line: 0 });
-            changed = true;
-        }
-        ui.label(egui::RichText::new("quick add:").size(12.0).color(theme::FAINT));
-        for mv in &ctx.my_moves {
-            let chip = egui::Button::new(egui::RichText::new(mv).size(12.5)).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, theme::BORDER)).corner_radius(255);
-            if ui.add(chip).on_hover_text(format!("add a step: {mv} once")).clicked() {
-                section.steps.push(Step { action: MoveRef::new(mv), repeat: Repeat::Once, line: 0 });
-                changed = true;
+    ui.horizontal(|ui| {
+        theme::caption(ui, "Fallback");
+        let none = "next usable step";
+        let mut picked: Option<Option<String>> = None;
+        egui::ComboBox::from_id_salt(id.with("fallback")).selected_text(section.fallback.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| none.into())).width(130.0).show_ui(ui, |ui| {
+            if ui.selectable_label(section.fallback.is_none(), none).clicked() {
+                picked = Some(None);
             }
+            for m in &ctx.my_moves {
+                if ui.selectable_label(section.fallback.as_ref().is_some_and(|f| f.name.eq_ignore_ascii_case(m)), m).clicked() {
+                    picked = Some(Some(m.clone()));
+                }
+            }
+        });
+        ui.label(egui::RichText::new("used when the planned move has no PP or is disabled").size(12.0).color(theme::FAINT));
+        if let Some(p) = picked {
+            section.fallback = p.map(|m| MoveRef::new(&m));
+            changed = true;
         }
     });
     changed
@@ -524,5 +668,47 @@ mod tests {
         }
         let mixed = strategy::parse::parse_expr("(my.hp% < 50 or paralyzed) and foe.reflect", 0).unwrap();
         assert!(flatten(&mixed).is_none());
+    }
+
+    #[test]
+    fn steps_get_repeats_by_move_kind() {
+        let ctx = FormCtx {
+            my_moves: ["Slash", "Swords Dance", "Hypnosis", "Growl"].iter().map(|s| s.to_string()).collect(),
+            my_kinds: vec![
+                classify("SLASH", true, None),
+                classify("SWORDS DANCE", false, Some(Stat::Atk)),
+                classify("HYPNOSIS", false, None),
+                classify("GROWL", false, None),
+            ],
+            foes: vec![],
+        };
+        // Adding moves one after another: each step that stops being last gets its move's repeat.
+        let mut steps = Vec::new();
+        for mv in ["Slash", "Swords Dance", "Hypnosis", "Growl", "Slash"] {
+            let prev = steps.len().checked_sub(1);
+            steps.push(ctx.new_step(mv));
+            settle_last(&mut steps, &ctx, prev);
+        }
+        let repeats: Vec<_> = steps.iter().map(|s| s.repeat.clone()).collect();
+        assert_eq!(
+            repeats,
+            [
+                Repeat::Once,
+                Repeat::ToStage(Some(Stat::Atk), 6),
+                Repeat::Until(Expr::StatusIs(Who::Foe, StatusKind::Slp)),
+                Repeat::Until(Expr::Cmp(Quantity::Stage(Who::Foe, Stat::Atk), CmpOp::Le, Quantity::Literal(-6))),
+                Repeat::UntilKo,
+            ]
+        );
+        // The app reparses the printed text after every form edit, so the repeats must survive it.
+        let section = Section { target: Target::Default, interrupts: vec![], steps: steps.clone(), fallback: None, line: 0 };
+        let printed = Strategy { sections: vec![section] }.to_string();
+        let reparsed: Vec<_> = strategy::parse::parse(&printed).unwrap().sections[0].steps.iter().map(|s| s.repeat.clone()).collect();
+        assert_eq!(reparsed, repeats, "{printed}");
+        // Moving the attack up a place: it is no longer last, so it becomes once.
+        steps.swap(3, 4);
+        settle_last(&mut steps, &ctx, Some(3));
+        assert_eq!(steps[3].repeat, Repeat::Once);
+        assert!(matches!(steps[4].repeat, Repeat::Until(_)));
     }
 }

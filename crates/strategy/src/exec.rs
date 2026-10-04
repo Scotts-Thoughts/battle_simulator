@@ -15,23 +15,28 @@ pub trait BattleView {
     fn flag(&self, who: Who, flag: Flag) -> bool;
     fn weather(&self) -> WeatherKind;
     /// My four moves (0 = empty slot).
-    fn my_moves(&self) -> [u8; 4];
+    fn my_moves(&self) -> [u16; 4];
     /// PP left in each of my slots.
     fn my_pp(&self) -> [u8; 4];
     /// Slot (0-3) of my disabled move, if any.
     fn my_disabled_slot(&self) -> Option<usize>;
+    /// My slots the game will not let me pick for another reason (Taunt, Torment, Encore,
+    /// Imprison, a Choice Band lock).
+    fn my_locked_slots(&self) -> [bool; 4] {
+        [false; 4]
+    }
     /// The last move each side used (0 = none).
-    fn last_move(&self, who: Who) -> u8;
+    fn last_move(&self, who: Who) -> u16;
     /// Enemy party slot (0-based) of the mon on the field.
     fn foe_slot(&self) -> u8;
-    fn foe_species(&self) -> u8;
+    fn foe_species(&self) -> u16;
     /// Enemy mons with HP left, including the one out.
     fn foes_left(&self) -> u8;
     /// Can this enemy move KO me right now (highest roll; with `crit`, counting a critical hit)?
     /// `None` means any of the enemy's moves.
-    fn foe_can_ko_me(&self, mv: Option<u8>, crit: bool) -> bool;
+    fn foe_can_ko_me(&self, mv: Option<u16>, crit: bool) -> bool;
     /// Can my move KO the enemy (highest roll), or always KO it (`always`: lowest roll)?
-    fn i_can_ko_foe(&self, mv: u8, crit: bool, always: bool) -> bool;
+    fn i_can_ko_foe(&self, mv: u16, crit: bool, always: bool) -> bool;
 }
 
 /// Why a move was chosen.
@@ -42,14 +47,14 @@ pub enum Reason {
     /// Interrupt `index` of the section fired.
     Interrupt(usize),
     /// The planned move could not be used (no PP or disabled); this one was used instead.
-    Fallback { planned: u8 },
+    Fallback { planned: u16 },
     /// Nothing in the strategy was usable.
-    AnyUsable { planned: u8 },
+    AnyUsable { planned: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Decision {
-    pub move_id: u8,
+    pub move_id: u16,
     /// Slot 0-3 on my mon.
     pub slot: usize,
     pub reason: Reason,
@@ -69,7 +74,7 @@ pub struct Executor<'s> {
     strategy: &'s Strategy,
     progress: HashMap<usize, Progress>,
     /// Moves each enemy slot has used since it last came in.
-    foe_used: HashMap<u8, HashSet<u8>>,
+    foe_used: HashMap<u8, HashSet<u16>>,
     current_foe: Option<u8>,
     turn: u32,
     turns_here: u32,
@@ -125,8 +130,8 @@ impl<'s> Executor<'s> {
         self.turns_here += 1;
         let section = &self.strategy.sections[section_index];
         let usable = usable_slots(view);
-        let slot_of = |id: u8| view.my_moves().iter().position(|&m| m == id && m != 0);
-        let can_use = |id: u8| slot_of(id).is_some_and(|s| usable[s]);
+        let slot_of = |id: u16| view.my_moves().iter().position(|&m| m == id && m != 0);
+        let can_use = |id: u16| slot_of(id).is_some_and(|s| usable[s]);
 
         // Interrupts first; they do not move the step list.
         for (i, int) in section.interrupts.iter().enumerate() {
@@ -222,14 +227,15 @@ impl<'s> Executor<'s> {
     }
 }
 
-/// Which of my slots can be chosen: a move, PP left, not disabled.
+/// Which of my slots can be chosen: a move, PP left, not disabled or otherwise locked out.
 pub fn usable_slots(view: &dyn BattleView) -> [bool; 4] {
     let moves = view.my_moves();
     let pp = view.my_pp();
     let disabled = view.my_disabled_slot();
+    let locked = view.my_locked_slots();
     let mut out = [false; 4];
     for s in 0..4 {
-        out[s] = moves[s] != 0 && pp[s] > 0 && disabled != Some(s);
+        out[s] = moves[s] != 0 && pp[s] > 0 && disabled != Some(s) && !locked[s];
     }
     out
 }
@@ -246,10 +252,10 @@ mod tests {
         stages: [[i8; 7]; 2],
         status: [StatusKind; 2],
         flags: HashSet<(Who, Flag)>,
-        moves: [u8; 4],
+        moves: [u16; 4],
         pp: [u8; 4],
         foe_slot: u8,
-        last: [u8; 2],
+        last: [u16; 2],
         ko_me: bool,
     }
 
@@ -279,7 +285,7 @@ mod tests {
         fn weather(&self) -> WeatherKind {
             WeatherKind::None
         }
-        fn my_moves(&self) -> [u8; 4] {
+        fn my_moves(&self) -> [u16; 4] {
             self.moves
         }
         fn my_pp(&self) -> [u8; 4] {
@@ -288,32 +294,32 @@ mod tests {
         fn my_disabled_slot(&self) -> Option<usize> {
             None
         }
-        fn last_move(&self, w: Who) -> u8 {
+        fn last_move(&self, w: Who) -> u16 {
             self.last[idx(w)]
         }
         fn foe_slot(&self) -> u8 {
             self.foe_slot
         }
-        fn foe_species(&self) -> u8 {
+        fn foe_species(&self) -> u16 {
             1
         }
         fn foes_left(&self) -> u8 {
             6
         }
-        fn foe_can_ko_me(&self, _: Option<u8>, _: bool) -> bool {
+        fn foe_can_ko_me(&self, _: Option<u16>, _: bool) -> bool {
             self.ko_me
         }
-        fn i_can_ko_foe(&self, _: u8, _: bool, _: bool) -> bool {
+        fn i_can_ko_foe(&self, _: u16, _: bool, _: bool) -> bool {
             false
         }
     }
 
     // Move ids for the tests.
-    const RETURN: u8 = 216;
-    const CURSE: u8 = 174;
-    const REST: u8 = 156;
-    const ATTRACT: u8 = 213;
-    const CHARM: u8 = 204;
+    const RETURN: u16 = 216;
+    const CURSE: u16 = 174;
+    const REST: u16 = 156;
+    const ATTRACT: u16 = 213;
+    const CHARM: u16 = 204;
 
     fn resolve(s: &mut Strategy) {
         let ids = |n: &str| match n {

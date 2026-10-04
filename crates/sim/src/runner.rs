@@ -60,8 +60,8 @@ impl Runner<'_> {
                 }
                 // A user cancel abandons battles in flight; an early stop on the interval lets them
                 // finish so the kept runs have no gaps.
-                let mut check = |_: &emu::Emulator, _: &crate::driver::RunProgress| !cancel.load(Ordering::Relaxed);
-                let rec = self.driver.run(&mut emu, i, Some(&mut check));
+                let mut check = |_: &dyn emu::Machine, _: &crate::driver::RunProgress| !cancel.load(Ordering::Relaxed);
+                let rec = self.driver.run(emu.as_mut(), i, Some(&mut check));
                 if rec.stall_reason.as_deref() == Some(crate::driver::CANCELLED) {
                     break;
                 }

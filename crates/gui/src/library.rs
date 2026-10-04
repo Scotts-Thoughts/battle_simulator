@@ -1,0 +1,240 @@
+//! Tests, the queue and past results, kept as JSON next to the prefs (%APPDATA%\battlesim).
+//!
+//! A test is everything a run needs, copied: the save state's path, the strategy's text (not just
+//! its file, so later edits do not change a queued test), the run settings and the game files.
+//! Saved tests live in `tests/`, the queue in `queue.json`, and every finished run in
+//! `results/<when>-<name>/` (`result.json` with the numbers, `records.json` with every battle).
+
+use crate::issues::{now, slug};
+use crate::prefs;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use sim::driver::{RngMode, RunRecord};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestSpec {
+    pub name: String,
+    /// "Nidorina L78 vs Pkmn Trainer Red", for lists.
+    pub battle: String,
+    pub state: String,
+    /// The file the strategy came from, if it was saved; the text below is what runs.
+    pub strategy_path: Option<String>,
+    pub strategy: String,
+    pub runs: u64,
+    pub use_ci: bool,
+    pub ci: f64,
+    pub ideal: bool,
+    pub seed: u64,
+    pub turbo: bool,
+    pub threads: usize,
+    pub fast: bool,
+    pub opener: String,
+    pub rom: String,
+    pub sym: String,
+    pub boot_rom: String,
+}
+
+impl TestSpec {
+    pub fn mode(&self) -> RngMode {
+        if self.ideal { RngMode::Ideal } else { RngMode::Authentic }
+    }
+
+    /// "5 000 battles · authentic · seed 1"
+    pub fn settings_text(&self) -> String {
+        let n = if self.use_ci { format!("until ±{} pt (at most {})", self.ci, group(self.runs)) } else { format!("{} battles", group(self.runs)) };
+        format!("{n} · {} · seed {}{}", if self.ideal { "ideal" } else { "authentic" }, self.seed, if self.turbo { " · turbo" } else { "" })
+    }
+}
+
+/// 20000 -> "20 000"
+pub fn group(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn root(sub: &str) -> Option<PathBuf> {
+    let d = prefs::dir()?.join(sub);
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// "2026-10-03T14:05:09Z" -> "20261003-140509", for folder names that sort by time.
+fn stamp(t: &str) -> String {
+    t.chars().filter(|c| c.is_ascii_digit() || *c == 'T').collect::<String>().replace('T', "-")
+}
+
+// -------------------------------------------------------------------------------------------------
+// Saved tests
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedTest {
+    pub saved: String,
+    pub spec: TestSpec,
+    #[serde(skip)]
+    pub path: PathBuf,
+}
+
+pub fn tests() -> Vec<SavedTest> {
+    let Some(dir) = root("tests") else { return vec![] };
+    let mut out: Vec<SavedTest> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let mut t: SavedTest = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+            t.path = e.path();
+            Some(t)
+        })
+        .collect();
+    out.sort_by(|a, b| b.saved.cmp(&a.saved));
+    out
+}
+
+/// Save a test under its name, replacing one saved under the same name.
+pub fn save_test(spec: &TestSpec) -> Result<PathBuf> {
+    let dir = root("tests").context("no folder for saved tests")?;
+    let name = slug(&spec.name);
+    let path = dir.join(format!("{}.json", if name == "issue" { "test".into() } else { name }));
+    write_json(&path, &SavedTest { saved: now(), spec: spec.clone(), path: PathBuf::new() })?;
+    Ok(path)
+}
+
+pub fn delete(path: &Path) -> Result<()> {
+    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }.with_context(|| format!("deleting {}", path.display()))
+}
+
+// -------------------------------------------------------------------------------------------------
+// The queue
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueStatus {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub id: u64,
+    pub added: String,
+    pub spec: TestSpec,
+    pub status: QueueStatus,
+    #[serde(default)]
+    pub note: String,
+    /// The result's folder once it has run.
+    #[serde(default)]
+    pub result: Option<PathBuf>,
+}
+
+fn queue_file() -> Option<PathBuf> {
+    Some(root("")?.join("queue.json"))
+}
+
+pub fn load_queue() -> Vec<QueueItem> {
+    let Some(f) = queue_file() else { return vec![] };
+    let mut q: Vec<QueueItem> = std::fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // The app closed mid-run: that item starts over.
+    for i in &mut q {
+        if i.status == QueueStatus::Running {
+            i.status = QueueStatus::Waiting;
+        }
+    }
+    q
+}
+
+pub fn save_queue(q: &[QueueItem]) -> Result<()> {
+    write_json(&queue_file().context("no folder for the queue")?, &q)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Results
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResultMeta {
+    pub finished: String,
+    /// "run" (Run pressed) or "queue".
+    pub source: String,
+    pub spec: TestSpec,
+    pub battles: u64,
+    pub wins: u64,
+    pub losses: u64,
+    pub draws: u64,
+    pub stalled: u64,
+    pub win_rate: f64,
+    pub ci_low: f64,
+    pub ci_high: f64,
+    pub elapsed: f64,
+    #[serde(skip)]
+    pub dir: PathBuf,
+}
+
+pub fn results() -> Vec<ResultMeta> {
+    let Some(dir) = root("results") else { return vec![] };
+    let mut out: Vec<ResultMeta> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let mut m: ResultMeta = serde_json::from_slice(&std::fs::read(e.path().join("result.json")).ok()?).ok()?;
+            m.dir = e.path();
+            Some(m)
+        })
+        .collect();
+    out.sort_by(|a, b| b.finished.cmp(&a.finished));
+    out
+}
+
+/// Write a finished run (on the calling thread; the records can be large).
+pub fn save_result(meta: &ResultMeta, records: &[RunRecord]) -> Result<PathBuf> {
+    let root = root("results").context("no folder for results")?;
+    let name = slug(&meta.spec.name);
+    let base = format!("{}-{}", stamp(&meta.finished), if name == "issue" { "run".into() } else { name });
+    let dir = (1..).map(|n| if n == 1 { root.join(&base) } else { root.join(format!("{base}-{n}")) }).find(|p| !p.exists()).unwrap();
+    std::fs::create_dir_all(&dir)?;
+    write_json(&dir.join("records.json"), &records)?;
+    write_json(&dir.join("result.json"), meta)?;
+    Ok(dir)
+}
+
+pub fn load_records(dir: &Path) -> Result<Vec<RunRecord>> {
+    let bytes = std::fs::read(dir.join("records.json")).with_context(|| format!("reading {}", dir.display()))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers() {
+        assert_eq!(group(20000), "20 000");
+        assert_eq!(group(50), "50");
+        assert_eq!(group(1000000), "1 000 000");
+        assert_eq!(stamp("2026-10-03T14:05:09Z"), "20261003-140509");
+        let spec = TestSpec { runs: 5000, seed: 3, ..Default::default() };
+        assert_eq!(spec.settings_text(), "5 000 battles · authentic · seed 3");
+        // An old queue file without the newer fields still loads.
+        let item: QueueItem = serde_json::from_str(r#"{"id":1,"added":"x","spec":{"name":"a"},"status":"waiting"}"#).unwrap();
+        assert_eq!(item.status, QueueStatus::Waiting);
+    }
+}

@@ -1,0 +1,36 @@
+{
+  "id": 8,
+  "title": "+ quantity - ui",
+  "description": "I really like the ui that has decrement and increment buttons on the sides of value input areas that typically range from 0-10. we should use this ui pattern where it is applicable in this software. I think an acception is when the defined values are fixed. like stage modifiers. in that case, a multi-way toggle is best. both of these ui add flexibility and reduce the number of user inputs required.",
+  "status": "fix-applied",
+  "created": "2026-10-03T15:06:01Z",
+  "updated": "2026-10-03T15:32:00Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/Screenshot 2026-10-03 090459.png",
+    "attachments/strategy.strat"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Nidorina L78 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "run_settings": "battles 5000, Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\Desktop\\battle simulator\\tests\\fixtures\\nidorina-red.save_state",
+    "screen": "Strategy",
+    "window": "1280×860 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-03T15:06:01Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-03T15:32:00Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "− / + steppers for small numbers, one-click stage buttons for stat stages"
+    }
+  ]
+}

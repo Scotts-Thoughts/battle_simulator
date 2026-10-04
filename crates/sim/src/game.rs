@@ -1,58 +1,306 @@
-//! Everything loaded once per job and shared by all worker threads.
+//! The game under test: which one it is, where its ROM and symbols are, and its backend. Loaded once
+//! per job and shared by all worker threads.
 
-use anyhow::{Context, Result};
-use crystal::damage::KnownIds;
-use crystal::{Addrs, RomData, Symbols};
-use emu::Emulator;
+use crate::backend::{Backend, Dex, MachineKind};
+use anyhow::{Context, Result, anyhow, bail};
+use emu::Machine;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Default locations on this machine (overridable on the command line).
+/// The games the simulator knows.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GameKind {
+    Red,
+    Blue,
+    Yellow,
+    Crystal,
+    Emerald,
+    FireRed,
+}
+
+impl GameKind {
+    pub const ALL: [GameKind; 6] =
+        [GameKind::Red, GameKind::Blue, GameKind::Yellow, GameKind::Crystal, GameKind::Emerald, GameKind::FireRed];
+
+    pub fn generation(self) -> u8 {
+        match self {
+            GameKind::Red | GameKind::Blue | GameKind::Yellow => 1,
+            GameKind::Crystal => 2,
+            GameKind::Emerald | GameKind::FireRed => 3,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            GameKind::Red => "Pokémon Red",
+            GameKind::Blue => "Pokémon Blue",
+            GameKind::Yellow => "Pokémon Yellow",
+            GameKind::Crystal => "Pokémon Crystal",
+            GameKind::Emerald => "Pokémon Emerald",
+            GameKind::FireRed => "Pokémon FireRed",
+        }
+    }
+
+    /// Short lowercase name, as `--game` takes it.
+    pub fn id(self) -> &'static str {
+        match self {
+            GameKind::Red => "red",
+            GameKind::Blue => "blue",
+            GameKind::Yellow => "yellow",
+            GameKind::Crystal => "crystal",
+            GameKind::Emerald => "emerald",
+            GameKind::FireRed => "firered",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<GameKind> {
+        let norm = |s: &str| -> String {
+            s.chars().filter(|c| c.is_alphanumeric()).map(|c| if c == 'é' || c == 'É' { 'e' } else { c.to_ascii_lowercase() }).collect()
+        };
+        let s = norm(s);
+        GameKind::ALL.into_iter().find(|g| g.id() == s || norm(g.title()) == s || norm(g.title()).strip_prefix("pokemon") == Some(&s))
+    }
+
+    pub fn is_gba(self) -> bool {
+        self.generation() == 3
+    }
+
+    /// Which game a ROM is, from its cartridge header.
+    pub fn of_rom(rom: &[u8]) -> Option<GameKind> {
+        if rom.len() >= 0xB0 && rom.get(0xB2) == Some(&0x96) {
+            // Game Boy Advance header: title at A0, game code at AC.
+            return match &rom[0xAC..0xAF] {
+                b"BPE" => Some(GameKind::Emerald),
+                b"BPR" => Some(GameKind::FireRed),
+                _ => None,
+            };
+        }
+        Self::of_gb_title(rom.get(0x134..0x144)?)
+    }
+
+    fn of_gb_title(title: &[u8]) -> Option<GameKind> {
+        let t: String = title.iter().take_while(|&&c| c != 0 && c < 0x80).map(|&c| c as char).collect();
+        Some(match t.trim() {
+            "POKEMON RED" => GameKind::Red,
+            "POKEMON BLUE" => GameKind::Blue,
+            "POKEMON YELLOW" => GameKind::Yellow,
+            t if t.starts_with("PM_CRYSTAL") => GameKind::Crystal,
+            _ => return None,
+        })
+    }
+
+    /// Which game a save state belongs to, from the state's own record of its ROM (SameBoy's
+    /// `INFO` block, mGBA's header).
+    pub fn of_state(state: &[u8]) -> Option<GameKind> {
+        if let Some(info) = emu::gba::state_info(state) {
+            return match info.code.get(..3) {
+                Some("BPE") => Some(GameKind::Emerald),
+                Some("BPR") => Some(GameKind::FireRed),
+                _ => None,
+            };
+        }
+        let (title, _) = emu::state_rom_info(state)?;
+        Self::of_gb_title(&title)
+    }
+}
+
+/// A ROM whose symbols ship with the simulator (in `syms/`).
+pub struct KnownRom {
+    pub game: GameKind,
+    pub version: &'static str,
+    pub sha1: &'static str,
+    /// The file name in [`ROMS_DIR`].
+    pub file: &'static str,
+    /// The symbol file in `syms/`.
+    pub sym: &'static str,
+}
+
+/// The ROMs played on this PC, and the decomp builds that reproduce them byte for byte.
+pub const KNOWN_ROMS: &[KnownRom] = &[
+    // stp-pokered, branch 2026 (e2a265f): `make red blue`.
+    KnownRom { game: GameKind::Red, version: "v1.0.1", sha1: "be7e481efdfcb34d2c58c3e8fc844e59695ce792", file: "1-Red v1.0.1.gb", sym: "red-v1.0.1.sym" },
+    KnownRom { game: GameKind::Blue, version: "v1.0.1", sha1: "8796b92963c66ad71be1d6a7db2e68d5b6e47051", file: "1-Blue v1.0.1.gb", sym: "blue-v1.0.1.sym" },
+    // stp-pokeyellow 5908b44a: `make yellow`.
+    KnownRom { game: GameKind::Yellow, version: "v1.0.1", sha1: "9687f73de590bfc90ca677238a6632ce9a63bdd8", file: "1-Yellow v1.0.1.gbc", sym: "yellow-v1.0.1.sym" },
+    // stp-pokecrystal 26e7e82ad.
+    KnownRom { game: GameKind::Crystal, version: "v2.2.1", sha1: "57debaef0830775674faa7150522d28623c1cbb2", file: "2-Crystal v2.2.1.gbc", sym: "crystal-v2.2.1.sym" },
+    // stp-pokeemerald d965f82a1 (agbcc build); symbols: `readelf -sW pokeemerald.elf` through
+    // `syms/elf_syms.py` (likewise FireRed).
+    KnownRom { game: GameKind::Emerald, version: "v1.6.0", sha1: "d0a6a4df592a43ab75215649bb5f2d693510d3be", file: "3-Emerald v1.6.0.gba", sym: "emerald-v1.6.0.syms" },
+    // stp-pokefirered a57e77555.
+    KnownRom { game: GameKind::FireRed, version: "v1.6.0", sha1: "f168cd06a2a5dd464b095f1d7eea2f0dd2a71b97", file: "3-FireRed v1.6.0.gba", sym: "firered-v1.6.0.syms" },
+];
+
+/// Where the ROMs are on this PC.
+pub const ROMS_DIR: &str = "A:/Dropbox/stp-projects/programs/roms";
+
+/// The defaults the tool used when it only knew Crystal.
 pub const DEFAULT_ROM: &str = "A:/Dropbox/stp-projects/programs/roms/2-Crystal v2.2.1.gbc";
 pub const DEFAULT_SYM: &str = "A:/Cygwin/home/scott/stp-pokecrystal/pokecrystal.sym";
+
+/// The directory with the shipped symbol files: `BATTLESIM_SYMS`, `syms` next to the program, or
+/// the source tree's.
+pub fn syms_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("BATTLESIM_SYMS") {
+        return d.into();
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let d = dir.join("syms");
+        if d.is_dir() {
+            return d;
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../syms")
+}
+
+pub fn known_rom(game: GameKind) -> Option<&'static KnownRom> {
+    KNOWN_ROMS.iter().find(|k| k.game == game)
+}
 
 #[derive(Clone, Debug)]
 pub struct GamePaths {
     pub rom: PathBuf,
+    /// The `.sym` (Game Boy) or symbol list (Game Boy Advance) of the build that made the ROM.
     pub sym: PathBuf,
+    /// The Game Boy Color boot ROM (Game Boy games only).
     pub boot_rom: PathBuf,
 }
 
 impl Default for GamePaths {
     fn default() -> Self {
-        GamePaths { rom: DEFAULT_ROM.into(), sym: DEFAULT_SYM.into(), boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() }
+        GamePaths::for_game(GameKind::Crystal)
     }
 }
 
+impl GamePaths {
+    /// The default ROM and symbols for a game on this PC.
+    pub fn for_game(game: GameKind) -> GamePaths {
+        let (rom, sym) = match known_rom(game) {
+            Some(k) => (Path::new(ROMS_DIR).join(k.file), syms_dir().join(k.sym)),
+            None => (PathBuf::new(), PathBuf::new()),
+        };
+        GamePaths { rom, sym, boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() }
+    }
+
+    /// Work out the paths from whatever was given: the ROM if given (else the game's default ROM,
+    /// the game coming from `game` or from the save state), and the symbols the shipped table
+    /// knows for that ROM (or `sym` if given).
+    pub fn resolve(
+        game: Option<GameKind>,
+        rom: Option<PathBuf>,
+        sym: Option<PathBuf>,
+        boot_rom: Option<PathBuf>,
+        state: Option<&[u8]>,
+    ) -> Result<GamePaths> {
+        let rom = match rom {
+            Some(r) => r,
+            None => {
+                let game = match game.or_else(|| state.and_then(GameKind::of_state)) {
+                    Some(g) => g,
+                    None if state.is_some() => bail!(
+                        "cannot tell which game this save state is for; pass --game (red, blue, yellow, crystal, emerald, firered) or --rom"
+                    ),
+                    None => GameKind::Crystal,
+                };
+                GamePaths::for_game(game).rom
+            }
+        };
+        let sym = match sym {
+            Some(s) => s,
+            None => {
+                let bytes = emu::read_file(&rom).context("loading the ROM")?;
+                sym_for_rom(&bytes).ok_or_else(|| {
+                    anyhow!(
+                        "no symbol file is known for {} (SHA-1 {}); pass --sym with the .sym (or symbol list) of the build that made it",
+                        rom.display(),
+                        crate::sha1::sha1_hex(&bytes)
+                    )
+                })?
+            }
+        };
+        Ok(GamePaths { rom, sym, boot_rom: boot_rom.unwrap_or_else(|| emu::DEFAULT_BOOT_ROM_PATH.into()) })
+    }
+}
+
+/// The shipped symbol file for a ROM, by its SHA-1.
+pub fn sym_for_rom(rom: &[u8]) -> Option<PathBuf> {
+    let hash = crate::sha1::sha1_hex(rom);
+    KNOWN_ROMS.iter().find(|k| k.sha1 == hash).map(|k| syms_dir().join(k.sym))
+}
+
 pub struct Game {
+    pub kind: GameKind,
+    pub paths: GamePaths,
     pub rom: Vec<u8>,
-    pub boot_rom: Vec<u8>,
-    pub syms: Symbols,
-    pub addrs: Addrs,
-    pub data: RomData,
-    pub ids: KnownIds,
+    pub data: Dex,
+    pub backend: Box<dyn Backend>,
 }
 
 impl Game {
     pub fn load(paths: &GamePaths) -> Result<Game> {
         let rom = emu::read_file(&paths.rom).context("loading the ROM")?;
-        let boot_rom = emu::read_file(&paths.boot_rom).context("loading the Game Boy Color boot ROM")?;
-        let syms = Symbols::load(&paths.sym)?;
-        let addrs = Addrs::resolve(&syms).with_context(|| format!("{} is missing a symbol the simulator needs", paths.sym.display()))?;
-        let data = RomData::load(&rom, &syms)?;
-        let ids = KnownIds::resolve(&data);
-        Ok(Game { rom, boot_rom, syms, addrs, data, ids })
+        let kind = GameKind::of_rom(&rom).ok_or_else(|| {
+            anyhow!("{} is not a ROM the simulator knows (Red, Blue, Yellow, Crystal, Emerald or FireRed)", paths.rom.display())
+        })?;
+        let backend: Box<dyn Backend> = match kind.generation() {
+            1 => Box::new(crate::gen1::Gen1::load(kind, &rom, paths)?),
+            2 => Box::new(crate::gen2::Gen2::load(&rom, paths)?),
+            _ => Box::new(crate::gen3::Gen3::load(kind, &rom, paths)?),
+        };
+        let data = backend.dex().clone();
+        Ok(Game { kind, paths: paths.clone(), rom, data, backend })
     }
 
-    pub fn emulator(&self) -> Emulator {
-        Emulator::new(&self.rom, &self.boot_rom)
+    pub fn generation(&self) -> u8 {
+        self.kind.generation()
     }
 
-    /// The game's `Random` routine, for the "ideal" RNG mode.
-    pub fn random_range(&self) -> emu::DivOverride {
-        emu::DivOverride { pc_start: self.addrs.Random.addr, pc_end: self.addrs.Random_end.addr }
+    /// A fresh machine of this kind with the ROM inserted.
+    pub fn machine(&self, kind: MachineKind) -> Result<Box<dyn Machine>> {
+        self.backend.new_machine(kind)
     }
+
+    /// The machine a new game (or a fixture) starts on: what Super Shuckie uses on this PC.
+    pub fn default_machine_kind(&self) -> MachineKind {
+        if self.kind.is_gba() { MachineKind::Gba } else { MachineKind::Cgb }
+    }
+}
+
+/// Read a boot ROM for a Game Boy model (the CGB one from `paths`, the DMG one from Super Shuckie).
+pub fn boot_rom_for(kind: MachineKind, paths: &GamePaths) -> Result<Vec<u8>> {
+    let path: PathBuf = match kind {
+        MachineKind::Cgb => paths.boot_rom.clone(),
+        MachineKind::Dmg | MachineKind::Sgb2 => emu::DMG_BOOT_ROM_PATH.into(),
+        MachineKind::Gba => return Ok(Vec::new()),
+    };
+    emu::read_file(&path).with_context(|| format!("loading the boot ROM for {kind:?}"))
 }
 
 pub fn read_state(path: &Path) -> Result<Vec<u8>> {
     emu::read_file(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_names() {
+        assert_eq!(GameKind::parse("FireRed"), Some(GameKind::FireRed));
+        assert_eq!(GameKind::parse("fire-red"), Some(GameKind::FireRed));
+        assert_eq!(GameKind::parse("Pokémon Emerald"), Some(GameKind::Emerald));
+        assert_eq!(GameKind::parse("yellow"), Some(GameKind::Yellow));
+        assert_eq!(GameKind::parse("gold"), None);
+    }
+
+    #[test]
+    fn gb_titles() {
+        let mut rom = vec![0u8; 0x200];
+        rom[0x134..0x134 + 11].copy_from_slice(b"POKEMON RED");
+        assert_eq!(GameKind::of_rom(&rom), Some(GameKind::Red));
+        rom[0x134..0x144].copy_from_slice(b"PM_CRYSTAL\0BYTE\x80");
+        assert_eq!(GameKind::of_rom(&rom), Some(GameKind::Crystal));
+    }
 }

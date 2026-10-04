@@ -4,7 +4,8 @@
 //! start state are also what a Super Shuckie replay file needs, so any watched run can be exported.
 
 use crate::form::display_name;
-use emu::Buttons;
+use emu::{Buttons, Machine};
+use sim::backend::MachineKind;
 use sim::driver::{Driver, RunConfig, RunProgress, RunRecord};
 use sim::game::Game;
 use std::path::PathBuf;
@@ -29,8 +30,9 @@ pub enum Phase {
 
 #[derive(Default)]
 pub struct Shared {
-    /// RGBA, 160x144.
+    /// RGBA, `frame_size` pixels (160x144 Game Boy, 240x160 Game Boy Advance).
     pub frame: Vec<u8>,
+    pub frame_size: (usize, usize),
     /// Bumped whenever `frame` changes.
     pub frame_no: u64,
     pub phase: Phase,
@@ -69,6 +71,7 @@ pub struct ViewerJob {
     pub game: Arc<Game>,
     pub strategy: strategy::Strategy,
     pub snapshot: Arc<Vec<u8>>,
+    pub machine: MachineKind,
     pub config: RunConfig,
     pub seed: u64,
     pub index: u64,
@@ -104,10 +107,11 @@ fn argb_to_rgba(src: &[u32], out: &mut Vec<u8>) {
 
 /// Everything the playback phase needs, owned by the thread.
 struct Player<'g> {
-    emu: emu::Emulator,
+    emu: Box<dyn Machine>,
+    machine: MachineKind,
     game: &'g Game,
     rom_path: PathBuf,
-    inputs: Vec<u8>,
+    inputs: Vec<u16>,
     /// `checkpoints[k]` is the state at position `k * CHECKPOINT_EVERY`; `[0]` is the start state.
     checkpoints: Vec<Vec<u8>>,
     turn_starts: Vec<u64>,
@@ -125,8 +129,10 @@ impl Player<'_> {
 
     fn publish(&mut self) {
         argb_to_rgba(self.emu.frame_pixels(), &mut self.buf);
+        let (w, h) = self.emu.frame_dimensions();
         let mut s = self.shared.lock().unwrap();
         std::mem::swap(&mut s.frame, &mut self.buf);
+        s.frame_size = (w as usize, h as usize);
         s.frame_no += 1;
         s.pos = self.pos;
         s.playing = self.playing;
@@ -198,7 +204,7 @@ impl Player<'_> {
                 self.seek_turn(target);
             }
             Cmd::Export(path) => {
-                let result = sim::replay::write_shuckie_replay(&path, self.game, &self.rom_path, &self.checkpoints[0], &self.inputs);
+                let result = sim::replay::write_shuckie_replay(&path, self.game, self.machine, &self.rom_path, &self.checkpoints[0], &self.inputs);
                 let mut s = self.shared.lock().unwrap();
                 s.message = Some(match result {
                     Ok(()) => format!("Wrote {}", path.display()),
@@ -264,8 +270,9 @@ impl Viewer {
     pub fn ui(&mut self, ui: &mut egui::Ui, game: &Game) {
         let (phase, pos, n, playing, sim_frame, turn, last_turn, message, has_record) = {
             let s = self.shared.lock().unwrap();
-            if s.frame_no != self.last_frame_no && s.frame.len() == 160 * 144 * 4 {
-                let image = egui::ColorImage::from_rgba_unmultiplied([160, 144], &s.frame);
+            let (w, h) = s.frame_size;
+            if s.frame_no != self.last_frame_no && w > 0 && s.frame.len() == w * h * 4 {
+                let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &s.frame);
                 match &mut self.texture {
                     Some(t) => t.set(image, egui::TextureOptions::NEAREST),
                     None => self.texture = Some(ui.ctx().load_texture("viewer-frame", image, egui::TextureOptions::NEAREST)),
@@ -357,7 +364,9 @@ impl Viewer {
             });
         });
         if let Some(t) = &self.texture {
-            ui.add(egui::Image::new(t).fit_to_exact_size(egui::vec2(480.0, 432.0)));
+            // Three times the console's resolution (480x432 Game Boy, 720x480 Game Boy Advance).
+            let size = t.size_vec2() * 3.0;
+            ui.add(egui::Image::new(t).fit_to_exact_size(size));
         } else {
             ui.add_space(432.0);
         }
@@ -452,16 +461,17 @@ fn run_thread(
         game: &job.game,
         strategy: &job.strategy,
         snapshot: &job.snapshot,
+        machine: job.machine,
         config: RunConfig { keep_log: true, keep_inputs: true, ..job.config.clone() },
         master_seed: job.seed,
     };
     let mut emu = driver.emulator();
 
     // Phase 1: simulate, collecting checkpoints and where each turn starts.
-    let start_state = driver.start_state(&mut emu, job.index);
+    let start_state = driver.start_state(emu.as_mut(), job.index);
     let mut checkpoints = vec![start_state];
     let mut turn_starts: Vec<u64> = vec![0];
-    let mut hook = |e: &emu::Emulator, pr: &RunProgress| -> bool {
+    let mut hook = |e: &dyn Machine, pr: &RunProgress| -> bool {
         if stop.load(Ordering::Relaxed) {
             return false;
         }
@@ -478,7 +488,7 @@ fn run_thread(
         }
         true
     };
-    let record = driver.run(&mut emu, job.index, Some(&mut hook));
+    let record = driver.run(emu.as_mut(), job.index, Some(&mut hook));
     if stop.load(Ordering::Relaxed) {
         return;
     }
@@ -495,6 +505,7 @@ fn run_thread(
     emu.set_rendering(true);
     let mut player = Player {
         emu,
+        machine: job.machine,
         game: &job.game,
         rom_path: job.rom_path.clone(),
         inputs,
@@ -557,7 +568,7 @@ fn run_thread(
 
 /// The turn-by-turn table. Returns the turn whose row was clicked, if any; `current` is highlighted.
 pub fn turn_log_ui(ui: &mut egui::Ui, game: &Game, rec: &RunRecord, current: Option<u32>) -> Option<u32> {
-    let mv = |id: u8| if id == 0 { "-".to_string() } else { display_name(game.data.move_name(id)) };
+    let mv = |id: u16| if id == 0 { "-".to_string() } else { display_name(game.data.move_name(id)) };
     let mut clicked = None;
     egui::Grid::new(("turnlog", rec.run)).striped(true).show(ui, |ui| {
         for h in ["Turn", "Enemy", "Your HP", "Foe HP", "You", "Foe", "Why", "Hits"] {

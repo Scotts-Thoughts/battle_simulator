@@ -2,19 +2,23 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use crystal::fixture::{FixtureBuilder, MonSpec};
 use emu::Buttons;
+use sim::backend::{BattleInfo, FixtureSpec};
 use sim::calibrate;
 use sim::driver::{Driver, Outcome, RngMode, RunConfig, RunRecord};
-use sim::game::{Game, GamePaths};
-use sim::prepare::{BattleInfo, Prepared, SetupOptions, prepare};
+use sim::game::{Game, GameKind, GamePaths};
+use sim::prepare::{Prepared, SetupOptions, prepare};
 use sim::runner::{Progress, Runner, StopRule};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Parser)]
-#[command(name = "battlesim", version, about = "Simulate a Pokémon Crystal trainer battle thousands of times with a fixed strategy")]
+#[command(
+    name = "battlesim",
+    version,
+    about = "Simulate a Pokémon trainer battle (Red, Blue, Yellow, Crystal, Emerald, FireRed) thousands of times with a fixed strategy"
+)]
 struct Cli {
     #[command(flatten)]
     game: GameArgs,
@@ -24,15 +28,21 @@ struct Cli {
 
 #[derive(Args)]
 struct GameArgs {
-    /// The ROM (never modified).
-    #[arg(long, global = true, default_value = sim::game::DEFAULT_ROM)]
-    rom: PathBuf,
-    /// The .sym file built with that ROM.
-    #[arg(long, global = true, default_value = sim::game::DEFAULT_SYM)]
-    sym: PathBuf,
+    /// The game (red, blue, yellow, crystal, emerald, firered). Normally detected from the save
+    /// state; needed only for `fixture` or a state that does not say.
+    #[arg(long, global = true)]
+    game: Option<String>,
+    /// The ROM (never modified). Default: this PC's ROM of the detected game.
+    #[arg(long, global = true)]
+    rom: Option<PathBuf>,
+    /// The symbols of the build that made the ROM (.sym for Game Boy games; for Game Boy Advance
+    /// games the list `syms/elf_syms.py` makes from the .elf). Default: the shipped file for that
+    /// ROM (syms/).
+    #[arg(long, global = true)]
+    sym: Option<PathBuf>,
     /// Game Boy Color boot ROM (Super Shuckie's).
-    #[arg(long, global = true, default_value = emu::DEFAULT_BOOT_ROM_PATH)]
-    boot_rom: PathBuf,
+    #[arg(long, global = true)]
+    boot_rom: Option<PathBuf>,
 }
 
 #[derive(Args, Clone)]
@@ -147,22 +157,34 @@ enum Cmd {
         #[arg(long)]
         compare_modes: bool,
     },
-    /// Make a test save state without playing (development and testing).
+    /// Make a test save state without playing (development and testing). Pick the game with --game.
     Fixture {
         /// Battery save to continue from (otherwise a new game is started).
         #[arg(long)]
         sav: Option<PathBuf>,
-        /// Replace the party: SPECIES:LEVEL:MOVE,MOVE,...[:ITEM]; repeat for more.
+        /// An overworld save state to start from instead (skips the new game).
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// Replace the party: SPECIES:LEVEL:MOVE,MOVE,...[:ITEM[:HP[:STATUS]]]; repeat for more.
         #[arg(long)]
         mon: Vec<String>,
-        /// Queue a battle with this trainer (by name, e.g. RED, or CLASS:ID).
+        /// Queue a battle with this trainer: by name (RED, ROXANNE), CLASS:ID (Game Boy games) or number (Game Boy Advance games).
         #[arg(long)]
         trainer: Option<String>,
-        /// Set all 16 badges.
+        /// Give every badge.
         #[arg(long)]
         badges: bool,
+        /// The machine for a new game: cgb (Super Shuckie's "always Game Boy Color"), dmg or sgb2.
+        #[arg(long, default_value = "cgb")]
+        model: String,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// List the trainers in the ROM's party data (CLASS:ID for `fixture --trainer`). Pick the game
+    /// with --game.
+    Trainers {
+        /// Only trainers whose class or party mentions this.
+        filter: Option<String>,
     },
 }
 
@@ -173,8 +195,24 @@ fn main() {
     }
 }
 
-fn paths(g: &GameArgs) -> GamePaths {
-    GamePaths { rom: g.rom.clone(), sym: g.sym.clone(), boot_rom: g.boot_rom.clone() }
+fn game_kind(g: &GameArgs) -> Result<Option<GameKind>> {
+    g.game
+        .as_deref()
+        .map(|n| GameKind::parse(n).ok_or_else(|| anyhow::anyhow!("unknown game `{n}` (red, blue, yellow, crystal, emerald, firered)")))
+        .transpose()
+}
+
+/// Work out the ROM and symbols (from the arguments, else from the save state) and load the game.
+fn load_game(g: &GameArgs, state: Option<&[u8]>) -> Result<Game> {
+    let paths = GamePaths::resolve(game_kind(g)?, g.rom.clone(), g.sym.clone(), g.boot_rom.clone(), state)?;
+    let game = Game::load(&paths)?;
+    if let Some(state) = state
+        && let Some(kind) = GameKind::of_state(state)
+        && kind != game.kind
+    {
+        bail!("the save state is for {}, but {} is {}", kind.title(), paths.rom.display(), game.kind.title());
+    }
+    Ok(game)
 }
 
 fn setup_options(s: &SetupArgs) -> Result<SetupOptions> {
@@ -198,11 +236,12 @@ fn load_prepared(game: &Game, s: &SetupArgs) -> Result<Prepared> {
     Ok(p)
 }
 
-fn mv(game: &Game, id: u8) -> &str {
+fn mv(game: &Game, id: u16) -> &str {
     if id == 0 { "-" } else { game.data.move_name(id) }
 }
 
 fn print_battle(game: &Game, info: &BattleInfo) {
+    println!("Game: {} ({})", info.game, game.paths.rom.display());
     println!(
         "Trainer: {} {} (class {}, id {})",
         info.class_name, info.trainer_name, info.trainer_class, info.trainer_id
@@ -219,6 +258,9 @@ fn print_battle(game: &Game, info: &BattleInfo) {
             if m.item != 0 { format!("  @ {}", game.data.item_name(m.item)) } else { String::new() }
         );
     }
+    let slots = |o: &[u8]| o.iter().map(|&i| format!("#{}", i + 1)).collect::<Vec<_>>().join(" ");
+    let (fixed, rest) = info.foe_order.split_at(info.foe_order_fixed.min(info.foe_order.len()));
+    println!("Send-in order: {}{}", slots(fixed), if rest.is_empty() { String::new() } else { format!(", then {} in an order the battle decides", slots(rest)) });
     let me = &info.me;
     println!(
         "You: {} ({}) L{}  HP {}/{}  Atk {} Def {} Spe {} SpA {} SpD {}{}",
@@ -237,12 +279,12 @@ fn print_battle(game: &Game, info: &BattleInfo) {
     for s in 0..4 {
         if me.moves[s] != 0 {
             let d = &game.data.moves[me.moves[s] as usize];
-            let power = match d.effect {
-                crystal::damage::effect::RETURN | crystal::damage::effect::FRUSTRATION | crystal::damage::effect::HIDDEN_POWER => {
-                    "varies".to_string()
-                }
-                _ if d.power == 0 => "-".to_string(),
-                _ => d.power.to_string(),
+            let power = if d.variable_power {
+                "varies".to_string()
+            } else if d.power == 0 {
+                "-".to_string()
+            } else {
+                d.power.to_string()
             };
             println!(
                 "  {:<13} PP {:>2}   {:<8} power {:>6}  acc {:>3}%",
@@ -250,16 +292,11 @@ fn print_battle(game: &Game, info: &BattleInfo) {
                 me.pp[s],
                 game.data.type_name(d.kind),
                 power,
-                (d.accuracy as u32 * 100 + 128) / 255
+                d.accuracy
             );
         }
     }
-    println!(
-        "Party size {}; badges: {} Johto, {} Kanto",
-        info.my_party_size,
-        info.johto_badges.count_ones(),
-        info.kanto_badges.count_ones()
-    );
+    println!("Party size {}; badges: {}", info.my_party_size, info.badges);
 }
 
 fn run_config(r: &RunArgs, keep_log: bool) -> RunConfig {
@@ -429,17 +466,37 @@ fn write_csv(game: &Game, path: &PathBuf, records: &[RunRecord]) -> Result<()> {
     Ok(())
 }
 
+/// The save state a command works on, read once (also to tell which game it is).
+fn state_of(cmd: &Cmd) -> Option<&PathBuf> {
+    match cmd {
+        Cmd::Inspect { setup } | Cmd::Check { setup, .. } => Some(&setup.state),
+        Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } => Some(&run.setup.state),
+        Cmd::Fixture { .. } | Cmd::Trainers { .. } => None,
+    }
+}
+
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let game = Game::load(&paths(&cli.game))?;
+    let state_bytes = match state_of(&cli.cmd) {
+        Some(p) => Some(sim::read_state(p)?),
+        None => None,
+    };
+    let game = load_game(&cli.game, state_bytes.as_deref())?;
+    if let Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } = &cli.cmd
+        && run.turbo
+        && !game.backend.turbo_supported()
+    {
+        bail!("--turbo is only available for the Game Boy games");
+    }
     match cli.cmd {
         Cmd::Inspect { setup } => {
-            let state = sim::read_state(&setup.state)?;
-            let mut emu = game.emulator();
-            emu.load_state(&state)?;
-            let (lead, size) = sim::prepare::read_lead(&game, &emu);
+            let state = state_bytes.expect("state");
+            let machine = game.backend.machine_kind_for_state(&state)?;
+            let mut emu = game.machine(machine)?;
+            game.backend.load_state(emu.as_mut(), &state)?;
+            let (lead, size) = sim::prepare::read_lead(&game, emu.as_ref());
             println!("Lead Pokémon in the party: {} L{} ({} in party)", lead.species_name, lead.level, size);
-            let p = sim::prepare::prepare_loaded(&game, &mut emu, &setup_options(&setup)?)?;
+            let p = sim::prepare::prepare_loaded(&game, emu.as_mut(), machine, &setup_options(&setup)?)?;
             println!("Battle started after {} frames of opening.\n", p.opening_frames);
             print_battle(&game, &p.info);
         }
@@ -454,7 +511,7 @@ fn real_main() -> Result<()> {
             let s = load_strategy(&game, &p.info, &run.strategy)?;
             let config = run_config(&run, logs);
             let mode = config.rng;
-            let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, config, master_seed: run.seed };
+            let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: run.seed };
             let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
             let runner = Runner { driver: &driver, threads, stop: StopRule { max_runs: runs, until_ci } };
             println!("\nRunning up to {runs} battles on {threads} threads (seed {}, {:?} RNG)...", run.seed, mode);
@@ -493,8 +550,15 @@ fn real_main() -> Result<()> {
             if let Some(out) = &export_shuckie {
                 let p = load_prepared(&game, &run.setup)?;
                 let s = load_strategy(&game, &p.info, &run.strategy)?;
-                let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, config: run_config(&run, false), master_seed: run.seed };
-                sim::replay::export_run(&driver, index, &cli.game.rom, out)?;
+                let driver = Driver {
+                    game: &game,
+                    strategy: &s,
+                    snapshot: &p.snapshot,
+                    machine: p.machine,
+                    config: run_config(&run, false),
+                    master_seed: run.seed,
+                };
+                sim::replay::export_run(&driver, index, &game.paths.rom, out)?;
                 println!("Wrote {}", out.display());
                 println!("Put it in Super Shuckie's <UserData>/<rom file name>-data/replays folder, then use Replays > Play replay.");
                 if !watch {
@@ -519,7 +583,7 @@ fn real_main() -> Result<()> {
                 if let Some(t) = turn {
                     cmd.args(["--turn", &t.to_string()]);
                 }
-                cmd.arg("--rom").arg(&cli.game.rom).arg("--sym").arg(&cli.game.sym).arg("--boot-rom").arg(&cli.game.boot_rom);
+                cmd.arg("--rom").arg(&game.paths.rom).arg("--sym").arg(&game.paths.sym).arg("--boot-rom").arg(&game.paths.boot_rom);
                 let status = cmd.status().with_context(|| format!("starting {}", exe.display()))?;
                 if !status.success() {
                     bail!("the viewer exited with {status}");
@@ -528,9 +592,10 @@ fn real_main() -> Result<()> {
             }
             let p = load_prepared(&game, &run.setup)?;
             let s = load_strategy(&game, &p.info, &run.strategy)?;
-            let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, config: run_config(&run, true), master_seed: run.seed };
+            let driver =
+                Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, true), master_seed: run.seed };
             let mut emu = driver.emulator();
-            let rec = driver.run(&mut emu, index, None);
+            let rec = driver.run(emu.as_mut(), index, None);
             print_log(&game, &rec);
         }
         Cmd::Calibrate { run, runs, threads, compare_modes } => {
@@ -539,7 +604,7 @@ fn real_main() -> Result<()> {
             let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
             let config = run_config(&run, true);
             let mode = config.rng;
-            let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, config, master_seed: run.seed };
+            let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: run.seed };
             println!("Calibrating with {runs} battles ({mode:?} RNG, breakpoints on)...");
             let t = std::time::Instant::now();
             let (damage, gate, records) = calibrate::collect(&driver, runs, threads)?;
@@ -572,26 +637,29 @@ fn real_main() -> Result<()> {
                     r.crits,
                     r.trials,
                     r.crits as f64 * 100.0 / r.trials.max(1) as f64,
-                    r.chance_256 as f64 * 100.0 / 256.0,
+                    r.expected * 100.0,
                     r.z,
                     if ok { "ok" } else { "FAIL" }
                 );
             }
-            // Crystal's damage roll is not uniform on real hardware: it is rejection-sampled from
-            // consecutive `Random` calls that differ by an almost constant `rDIV` step, which
-            // favors the high rolls. So uniformity is required only of ideal mode. Authentic mode
-            // must instead not depend on how long the random waits are (--compare-modes).
-            let roll_ok = mode != RngMode::Ideal || gate.roll_p > 0.001;
+            // The Game Boy games' damage roll is not uniform on real hardware: it is
+            // rejection-sampled from consecutive `Random` calls that differ by an almost constant
+            // `rDIV` step, which favors the high rolls. So there uniformity is required only of
+            // ideal mode, and authentic mode must instead not depend on how long the random waits
+            // are (--compare-modes). Generation 3 rolls `Random() % 16` from an LCG: uniform.
+            let (roll_range, uniform_in_game) = if game.generation() == 3 { ("85-100%", true) } else { ("217-255", false) };
+            let roll_checked = mode == RngMode::Ideal || uniform_in_game;
+            let roll_ok = !roll_checked || gate.roll_p > 0.001;
             gate_ok &= roll_ok;
             println!(
                 "
-Damage rolls (217-255) against uniform over {} rolls: chi2 {:.1} (9 df), p = {:.4} {}",
+Damage rolls ({roll_range}) against uniform over {} rolls: chi2 {:.1} (9 df), p = {:.4} {}",
                 gate.rolls,
                 gate.roll_chi2,
                 gate.roll_p,
-                match (mode, roll_ok) {
-                    (RngMode::Ideal, true) => "ok",
-                    (RngMode::Ideal, false) => "FAIL",
+                match (roll_checked, roll_ok) {
+                    (true, true) => "ok",
+                    (true, false) => "FAIL",
                     _ => "(information: the real game's roll is not uniform; see README)",
                 }
             );
@@ -615,7 +683,8 @@ Enemy AI first-move choices ({mode:?}):");
                 } else {
                     "Authentic".to_string()
                 };
-                let driver2 = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, config: cfg2, master_seed: run.seed ^ 0x5555 };
+                let driver2 =
+                    Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: cfg2, master_seed: run.seed ^ 0x5555 };
                 println!("
 Running {runs} battles in {other_label} mode to compare...");
                 let (_, gate2, records2) = calibrate::collect(&driver2, runs, threads)?;
@@ -665,36 +734,32 @@ Running {runs} battles in {other_label} mode to compare...");
                 bail!("{} calculator mismatches", damage.mismatched);
             }
         }
-        Cmd::Fixture { sav, mon, trainer, badges, out } => {
-            let mut emu = game.emulator();
-            let mut fb = FixtureBuilder { emu: &mut emu, addrs: &game.addrs, rom: &game.data, syms: &game.syms, verbose: false };
-            match &sav {
-                Some(path) => {
-                    fb.emu.load_sram(&emu::read_file(path)?);
-                    fb.continue_game(20_000)?;
+        Cmd::Fixture { sav, base, mon, trainer, badges, model, out } => {
+            let kind = match (model.to_ascii_lowercase().as_str(), game.kind.is_gba()) {
+                (_, true) => sim::backend::MachineKind::Gba,
+                ("cgb" | "gbc", false) => sim::backend::MachineKind::Cgb,
+                ("dmg" | "gb", false) => sim::backend::MachineKind::Dmg,
+                ("sgb2" | "sgb", false) => sim::backend::MachineKind::Sgb2,
+                (m, false) => bail!("unknown model `{m}` (cgb, dmg, sgb2)"),
+            };
+            let base_state = match (&base, &sav) {
+                (Some(path), _) => sim::read_state(path)?,
+                (None, Some(path)) => game.backend.continue_save(&emu::read_file(path)?)?,
+                (None, None) => game.backend.new_game(kind)?,
+            };
+            let spec = FixtureSpec { mons: mon, trainer, badges };
+            let state = game.backend.fixture(&base_state, &spec)?;
+            std::fs::write(&out, state)?;
+            println!("Wrote {} ({})", out.display(), game.kind.title());
+        }
+        Cmd::Trainers { filter } => {
+            let f = filter.map(|f| f.to_ascii_uppercase());
+            for (id, class, party) in game.backend.trainers() {
+                if f.as_ref().is_some_and(|f| !class.to_ascii_uppercase().contains(f) && !party.to_ascii_uppercase().contains(f)) {
+                    continue;
                 }
-                None => fb.new_game(30_000)?,
+                println!("{id:>7}  {class:<24} {party}");
             }
-            if !mon.is_empty() {
-                let specs = mon.iter().map(|m| MonSpec::parse(m, &game.data)).collect::<Result<Vec<_>>>()?;
-                fb.set_party(&specs, &game.rom)?;
-            }
-            if badges {
-                fb.set_badges(0xff, 0xff);
-            }
-            if let Some(t) = trainer {
-                let found = game.data.find_trainers(&t);
-                match found.as_slice() {
-                    [one] => fb.queue_trainer_battle(one.class, one.id),
-                    [] => bail!("no trainer named `{t}`"),
-                    many => bail!(
-                        "`{t}` is ambiguous: {}; use CLASS:ID",
-                        many.iter().map(|x| format!("{}:{} ({})", x.class, x.id, game.data.trainer_class_name(x.class))).collect::<Vec<_>>().join(", ")
-                    ),
-                }
-            }
-            std::fs::write(&out, emu.save_state())?;
-            println!("Wrote {}", out.display());
         }
     }
     Ok(())

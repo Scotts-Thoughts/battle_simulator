@@ -1,22 +1,29 @@
 //! The simulator: load the game, prepare the battle snapshot, drive battles, run them in
-//! parallel, and summarize.
+//! parallel, and summarize. Generation-specific behavior lives behind [`backend::Backend`]
+//! ([`gen1`] for Red, Blue and Yellow, [`gen2`] for Crystal, [`gen3`] for Emerald and FireRed).
 
+pub mod backend;
 pub mod calibrate;
 pub mod driver;
 pub mod game;
+pub mod gen1;
+pub mod gen2;
+pub mod gen3;
+pub mod order;
 pub mod prepare;
 pub mod replay;
 pub mod rng;
 pub mod runner;
+pub mod sha1;
 pub mod stats;
 pub mod view;
 
+use backend::BattleInfo;
 use game::Game;
-use prepare::BattleInfo;
 use strategy::ast::Stat;
 
 pub use driver::{Driver, Outcome, RngMode, RunConfig, RunRecord};
-pub use game::{GamePaths, read_state};
+pub use game::{GameKind, GamePaths, read_state};
 pub use prepare::{Prepared, SetupOptions, prepare};
 
 /// What validation checks a strategy against: this ROM and this battle.
@@ -26,45 +33,35 @@ pub struct Info<'a> {
 }
 
 impl strategy::GameInfo for Info<'_> {
-    fn move_id(&self, name: &str) -> Option<u8> {
+    fn move_id(&self, name: &str) -> Option<u16> {
         self.game.data.find_move(name).map(|m| m.id)
     }
 
-    fn move_name(&self, id: u8) -> String {
+    fn move_name(&self, id: u16) -> String {
         self.game.data.move_name(id).to_string()
     }
 
-    fn species_id(&self, name: &str) -> Option<u8> {
-        self.game.data.find_species(name).map(|s| s.species)
+    fn species_id(&self, name: &str) -> Option<u16> {
+        self.game.data.find_species(name)
     }
 
-    fn species_name(&self, id: u8) -> String {
+    fn species_name(&self, id: u16) -> String {
         self.game.data.species_name(id).to_string()
     }
 
-    fn raised_stat(&self, move_id: u8) -> Option<Stat> {
-        let effect = self.game.data.moves.get(move_id as usize)?.effect;
-        Some(match effect {
-            10 | 50 | 109 | 142 => Stat::Atk, // Attack up (2), Curse, Belly Drum
-            11 | 51 | 156 => Stat::Def,       // Defense up (2), Defense Curl
-            12 | 52 => Stat::Spe,
-            13 | 53 => Stat::Spa,
-            14 | 54 => Stat::Spd,
-            15 | 55 => Stat::Acc,
-            16 | 56 => Stat::Eva,
-            _ => return None,
-        })
+    fn raised_stat(&self, move_id: u16) -> Option<Stat> {
+        self.game.backend.raised_stat(move_id)
     }
 
-    fn damage_supported(&self, move_id: u8) -> Result<(), String> {
-        crystal::damage::is_supported(&self.game.data, move_id).map_err(|e| e.to_string())
+    fn damage_supported(&self, move_id: u16) -> Result<(), String> {
+        self.game.backend.damage_supported(move_id)
     }
 
-    fn my_moves(&self) -> Vec<u8> {
+    fn my_moves(&self) -> Vec<u16> {
         self.battle.me.moves.to_vec()
     }
 
-    fn foe_party(&self) -> Vec<(u8, Vec<u8>)> {
+    fn foe_party(&self) -> Vec<(u16, Vec<u16>)> {
         self.battle.foe_party.iter().map(|m| (m.species, m.moves.iter().copied().filter(|&x| x != 0).collect())).collect()
     }
 }

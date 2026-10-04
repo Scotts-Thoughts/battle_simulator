@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/emu", "crates/crystal", "crates/strategy", "crates/sim", "crates/cli", "crates/gui"]
+members = ["crates/emu", "crates/crystal", "crates/gen1", "crates/gen3", "crates/strategy", "crates/sim", "crates/cli", "crates/gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,8 @@ clap = { version = "4", features = ["derive"] }
 
 emu = { path = "crates/emu" }
 crystal = { path = "crates/crystal" }
+gen1 = { path = "crates/gen1" }
+gen3 = { path = "crates/gen3" }
 strategy = { path = "crates/strategy" }
 sim = { path = "crates/sim" }
 
@@ -35,3 +37,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.emu]
 opt-level = 2
+# Issue screenshots are full-window PNGs; encoding them unoptimized takes seconds.
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3

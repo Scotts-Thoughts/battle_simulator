@@ -72,6 +72,7 @@ impl WeatherKind {
             WeatherKind::Rain => "rain",
             WeatherKind::Sun => "sun",
             WeatherKind::Sand => "sand",
+            WeatherKind::Hail => "hail",
         }
     }
 }
@@ -164,16 +165,17 @@ impl Display for Section {
         if self.interrupts.is_empty() && self.fallback.is_none() && simple {
             return writeln!(f, "{}: {}", self.target, steps.join(", "));
         }
+        // The plan first, then the interrupts that can break into it.
         writeln!(f, "{}:", self.target)?;
-        for i in &self.interrupts {
-            writeln!(f, "  when {}: {}", i.cond, move_name(&i.action))?;
-        }
         if simple {
             writeln!(f, "  {}", steps.join(", "))?;
         } else {
             for s in &steps {
                 writeln!(f, "  {s}")?;
             }
+        }
+        for i in &self.interrupts {
+            writeln!(f, "  when {}: {}", i.cond, move_name(&i.action))?;
         }
         if let Some(fb) = &self.fallback {
             writeln!(f, "  fallback: {}", move_name(fb))?;

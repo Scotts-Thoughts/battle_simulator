@@ -1,0 +1,34 @@
+{
+  "id": 3,
+  "title": "queue",
+  "description": "i want to be able to setup multiple different battles to test at once and then run a long queue (potentially at night) to get all of the results. there needs to be a way to set everything up and then inject that strategy into the queue after which I can clear everything from setup and reset it for another strategy without affecting the strategy that has been placed into the queue.",
+  "status": "fix-applied",
+  "created": "2026-10-03T14:57:24Z",
+  "updated": "2026-10-03T15:32:00Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Nidorina L78 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "run_settings": "battles until ±1 pt (at most 20000), Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\Desktop\\battle simulator\\tests\\fixtures\\nidorina-red.save_state",
+    "screen": "Setup",
+    "status_message": "Issue #2 saved: \"team order logic\" (Issues, Ctrl+4)",
+    "window": "1280×860 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-03T14:57:24Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-03T15:32:00Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "New Queue: add copies of tests and run them one after another"
+    }
+  ]
+}

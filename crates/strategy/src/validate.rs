@@ -8,19 +8,19 @@ use crate::ast::*;
 /// What validation needs to know about the game and this battle.
 pub trait GameInfo {
     /// Move id by (case- and punctuation-insensitive) name.
-    fn move_id(&self, name: &str) -> Option<u8>;
-    fn move_name(&self, id: u8) -> String;
+    fn move_id(&self, name: &str) -> Option<u16>;
+    fn move_name(&self, id: u16) -> String;
     /// Species id by name.
-    fn species_id(&self, name: &str) -> Option<u8>;
-    fn species_name(&self, id: u8) -> String;
+    fn species_id(&self, name: &str) -> Option<u16>;
+    fn species_name(&self, id: u16) -> String;
     /// The stat a move raises, for `Move to +N`.
-    fn raised_stat(&self, move_id: u8) -> Option<Stat>;
+    fn raised_stat(&self, move_id: u16) -> Option<Stat>;
     /// Whether the damage calculator can predict this move (Err explains why not).
-    fn damage_supported(&self, move_id: u8) -> Result<(), String>;
+    fn damage_supported(&self, move_id: u16) -> Result<(), String>;
     /// My mon's moves.
-    fn my_moves(&self) -> Vec<u8>;
+    fn my_moves(&self) -> Vec<u16>;
     /// The enemy party: (species, moves) per slot. Moves may be empty if unknown.
-    fn foe_party(&self) -> Vec<(u8, Vec<u8>)>;
+    fn foe_party(&self) -> Vec<(u16, Vec<u16>)>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,7 +93,7 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
     }
 
     for (si, section) in strategy.sections.iter_mut().enumerate() {
-        let foe_moves: Vec<u8> = if section_slots[si].is_empty() {
+        let foe_moves: Vec<u16> = if section_slots[si].is_empty() {
             party.iter().flat_map(|(_, m)| m.iter().copied()).collect()
         } else {
             section_slots[si].iter().flat_map(|&s| party[s].1.iter().copied()).collect()
@@ -136,7 +136,7 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
     problems
 }
 
-fn species_label(info: &dyn GameInfo, id: u8) -> String {
+fn species_label(info: &dyn GameInfo, id: u16) -> String {
     info.species_name(id)
 }
 
@@ -144,8 +144,8 @@ fn check_expr(
     e: &mut Expr,
     line: usize,
     info: &dyn GameInfo,
-    my_moves: &[u8],
-    foe_moves: &[u8],
+    my_moves: &[u16],
+    foe_moves: &[u16],
     foe_known: bool,
     error: &mut dyn FnMut(usize, String),
 ) {

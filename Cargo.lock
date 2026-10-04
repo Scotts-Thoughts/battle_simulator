@@ -550,7 +550,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "crystal",
  "emu",
  "serde_json",
  "sim",
@@ -878,6 +877,7 @@ name = "emu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "safeboy",
 ]
 
@@ -1115,6 +1115,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gen1"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crystal",
+ "emu",
+ "serde",
+]
+
+[[package]]
+name = "gen3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "emu",
+ "serde",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1232,7 +1251,9 @@ dependencies = [
  "eframe",
  "egui",
  "emu",
+ "image",
  "rfd",
+ "serde",
  "serde_json",
  "sim",
  "strategy",
@@ -1390,6 +1411,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2508,6 +2531,8 @@ dependencies = [
  "blake3",
  "crystal",
  "emu",
+ "gen1",
+ "gen3",
  "rayon",
  "serde",
  "serde_json",

@@ -20,6 +20,8 @@ pub struct Prefs {
     pub rom: String,
     pub sym: String,
     pub boot_rom: String,
+    /// Show the strategy's text beside the cards.
+    pub show_text: bool,
 }
 
 impl Default for Prefs {
@@ -40,15 +42,21 @@ impl Default for Prefs {
             rom: String::new(),
             sym: String::new(),
             boot_rom: String::new(),
+            show_text: false,
         }
     }
 }
 
 const RECENT: usize = 6;
 
-fn file() -> Option<PathBuf> {
+/// Where the app keeps its own files: prefs, saved tests, the queue, past results.
+pub fn dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("battlesim").join("gui.prefs"))
+    Some(base.join("battlesim"))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(dir()?.join("gui.prefs"))
 }
 
 fn list(s: &str) -> Vec<String> {
@@ -78,6 +86,7 @@ impl Prefs {
                 "rom" => p.rom = v.into(),
                 "sym" => p.sym = v.into(),
                 "boot_rom" => p.boot_rom = v.into(),
+                "show_text" => p.show_text = v == "1",
                 _ => {}
             }
         }
@@ -97,7 +106,7 @@ impl Prefs {
         }
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\n",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\n",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -112,7 +121,8 @@ impl Prefs {
             self.seed,
             self.rom,
             self.sym,
-            self.boot_rom
+            self.boot_rom,
+            b(self.show_text)
         );
         let _ = std::fs::write(path, text);
     }

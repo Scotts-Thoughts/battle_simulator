@@ -1,0 +1,12 @@
+[package]
+name = "gen1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pokémon Red, Blue and Yellow knowledge: symbols, ROM tables, battle state, menus, damage, fixtures"
+
+[dependencies]
+emu.workspace = true
+crystal.workspace = true
+anyhow.workspace = true
+serde.workspace = true

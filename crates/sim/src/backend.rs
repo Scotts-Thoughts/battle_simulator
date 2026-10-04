@@ -1,0 +1,450 @@
+//! What differs between the games, behind one trait: [`Backend`]. The driver, the runner, the
+//! statistics and the front ends only see this, the generation-neutral types around it, and
+//! [`emu::Machine`].
+//!
+//! A backend reads everything from RAM through the symbols of the build under test, and drives the
+//! game only with button presses (plus the RNG seed of the authentic mode and the speed options).
+
+use crate::calibrate::{DamageCheck, RngGate};
+use crate::driver::{Driver, Outcome, RngMode, RunRecord};
+use crate::rng::Rng;
+use anyhow::Result;
+use emu::{Buttons, Machine};
+use serde::{Deserialize, Serialize};
+use std::any::Any;
+use std::sync::Arc;
+use strategy::ast::{Flag, Stat, StatusKind, WeatherKind, Who};
+
+/// The emulator (and Game Boy model) a battle runs on: the one its save state was made with.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineKind {
+    /// Game Boy Color (CGB-0), Super Shuckie's model for Color games and, with its "always Game
+    /// Boy Color" setting, for every Game Boy game.
+    Cgb,
+    /// Original Game Boy (DMG-B), for Game Boy games in Game Boy mode.
+    Dmg,
+    /// Super Game Boy 2, for Game Boy games with Super Game Boy enabled.
+    Sgb2,
+    /// Game Boy Advance (mGBA).
+    Gba,
+}
+
+impl MachineKind {
+    pub fn gb_model(self) -> Option<emu::Model> {
+        match self {
+            MachineKind::Cgb => Some(emu::Model::Cgb0),
+            MachineKind::Dmg => Some(emu::Model::DmgB),
+            MachineKind::Sgb2 => Some(emu::Model::Sgb2),
+            MachineKind::Gba => None,
+        }
+    }
+
+    pub fn from_gb_model(model: emu::Model) -> Option<MachineKind> {
+        Some(match model {
+            emu::Model::Cgb0 => MachineKind::Cgb,
+            emu::Model::DmgB => MachineKind::Dmg,
+            emu::Model::Sgb2 => MachineKind::Sgb2,
+            _ => return None,
+        })
+    }
+}
+
+/// One move as the ROM defines it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MoveInfo {
+    pub id: u16,
+    pub name: String,
+    /// Base power (0 for status moves; see `variable_power`).
+    pub power: u8,
+    /// Type id (index into [`Dex::types`]).
+    pub kind: u8,
+    /// Accuracy in percent (100 for moves that cannot miss by accuracy).
+    pub accuracy: u8,
+    pub pp: u8,
+    /// The game's own effect id.
+    pub effect: u16,
+    /// Power computed at battle time (Return, Hidden Power, Magnitude, ...).
+    pub variable_power: bool,
+}
+
+/// The ROM's name tables.
+#[derive(Clone, Debug, Default)]
+pub struct Dex {
+    /// Indexed by move id; index 0 is a placeholder.
+    pub moves: Vec<MoveInfo>,
+    /// Indexed by species id; index 0 is a placeholder.
+    pub species: Vec<String>,
+    /// Indexed by item id; index 0 is a placeholder.
+    pub items: Vec<String>,
+    pub types: Vec<String>,
+    pub trainer_classes: Vec<String>,
+}
+
+/// Normalize a name for lookup: letters and digits only, uppercase ("Body Slam" == "BODY SLAM",
+/// "Nidoran♀" == "NIDORAN").
+pub fn normalize(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_uppercase())
+        .map(|c| if c == 'É' { 'E' } else { c })
+        .collect()
+}
+
+impl Dex {
+    pub fn move_name(&self, id: u16) -> &str {
+        self.moves.get(id as usize).map(|m| m.name.as_str()).unwrap_or("???")
+    }
+
+    pub fn species_name(&self, id: u16) -> &str {
+        self.species.get(id as usize).map(|s| s.as_str()).unwrap_or("???")
+    }
+
+    pub fn item_name(&self, id: u16) -> &str {
+        if id == 0 {
+            return "no item";
+        }
+        self.items.get(id as usize).map(|s| s.as_str()).unwrap_or("???")
+    }
+
+    pub fn type_name(&self, id: u8) -> &str {
+        self.types.get(id as usize).map(|s| s.as_str()).unwrap_or("???")
+    }
+
+    pub fn trainer_class_name(&self, id: u16) -> &str {
+        self.trainer_classes.get(id as usize).map(|s| s.as_str()).unwrap_or("???")
+    }
+
+    pub fn find_move(&self, name: &str) -> Option<&MoveInfo> {
+        let n = normalize(name);
+        self.moves.iter().skip(1).find(|m| normalize(&m.name) == n)
+    }
+
+    pub fn find_species(&self, name: &str) -> Option<u16> {
+        let n = normalize(name);
+        self.species.iter().enumerate().skip(1).find(|(_, s)| normalize(s) == n).map(|(i, _)| i as u16)
+    }
+
+    pub fn find_item(&self, name: &str) -> Option<u16> {
+        let n = normalize(name);
+        self.items.iter().enumerate().skip(1).find(|(_, s)| normalize(s) == n).map(|(i, _)| i as u16)
+    }
+}
+
+/// A Pokémon as `inspect` shows it.
+#[derive(Clone, Debug, Serialize)]
+pub struct MonInfo {
+    pub species: u16,
+    pub species_name: String,
+    pub level: u8,
+    pub item: u16,
+    pub moves: [u16; 4],
+    pub pp: [u8; 4],
+    pub hp: u16,
+    pub max_hp: u16,
+    /// Attack, Defense, Speed, Sp.Atk, Sp.Def (Generation 1: Special twice).
+    pub stats: [u16; 5],
+}
+
+/// The battle as it stands at the top of turn 1.
+#[derive(Clone, Debug, Serialize)]
+pub struct BattleInfo {
+    pub game: String,
+    pub trainer_class: u16,
+    pub trainer_id: u16,
+    pub class_name: String,
+    pub trainer_name: String,
+    pub foe_party: Vec<MonInfo>,
+    /// The party slots (0-based) in the order the trainer sends them out, by the game's own rule
+    /// (see [`crate::order`]).
+    pub foe_order: Vec<u8>,
+    /// How many of `foe_order`'s first entries are certain; the rest come in an order the battle
+    /// decides, listed in party order.
+    pub foe_order_fixed: usize,
+    pub me: MonInfo,
+    pub my_nickname: String,
+    pub my_party_size: u8,
+    /// Badges, as the game shows them (e.g. "8 Johto, 8 Kanto").
+    pub badges: String,
+}
+
+/// One side of the battle, as the strategy sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SideState {
+    pub species: u16,
+    pub level: u8,
+    pub hp: u16,
+    pub max_hp: u16,
+    #[serde(serialize_with = "ser_status")]
+    pub status: StatusKind,
+    /// Attack, Defense, Speed, Sp.Atk, Sp.Def, Accuracy, Evasion: -6..=+6.
+    pub stages: [i8; 7],
+    pub moves: [u16; 4],
+    pub pp: [u8; 4],
+    /// The slot (0-3) of a disabled move.
+    pub disabled_slot: Option<usize>,
+    /// Slots the game will not let this side pick for another reason (Taunt, Torment, Encore,
+    /// Imprison, a Choice Band lock).
+    pub locked: [bool; 4],
+    /// The last move this side used (0 = none since it came in).
+    pub last_move: u16,
+    /// Screens and volatile conditions that hold (bits from [`flag_bit`]).
+    pub flags: u32,
+    pub item: u16,
+}
+
+fn ser_status<S: serde::Serializer>(s: &StatusKind, ser: S) -> Result<S::Ok, S::Error> {
+    ser.serialize_str(s.name())
+}
+
+/// The bit of `flag` in [`SideState::flags`].
+pub fn flag_bit(flag: Flag) -> u32 {
+    1 << (flag as u32)
+}
+
+impl SideState {
+    pub fn has(&self, flag: Flag) -> bool {
+        self.flags & flag_bit(flag) != 0
+    }
+
+    pub fn set(&mut self, flag: Flag, on: bool) {
+        if on {
+            self.flags |= flag_bit(flag);
+        } else {
+            self.flags &= !flag_bit(flag);
+        }
+    }
+
+    pub fn stage(&self, stat: Stat) -> i8 {
+        self.stages[stat.index()]
+    }
+}
+
+/// The battle at a decision point: what the strategy reads, plus the backend's own reading of RAM
+/// for its damage calculator.
+#[derive(Clone)]
+pub struct BattleState {
+    pub me: SideState,
+    pub foe: SideState,
+    pub weather: WeatherKind,
+    /// Enemy party slot of the mon on the field.
+    pub foe_slot: u8,
+    pub foe_party_hp: Vec<u16>,
+    pub foe_party_species: Vec<u16>,
+    pub raw: Arc<dyn Any + Send + Sync>,
+}
+
+impl BattleState {
+    pub fn side(&self, who: Who) -> &SideState {
+        match who {
+            Who::Me => &self.me,
+            Who::Foe => &self.foe,
+        }
+    }
+}
+
+/// The damage one use of a move can do.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DamageRange {
+    /// Lowest and highest damage of a single hit (after the random roll).
+    pub min: u16,
+    pub max: u16,
+    /// How many times the move hits (lowest, highest).
+    pub hits: (u8, u8),
+    /// Guaranteed knockout regardless of damage (one-hit KO moves that can connect).
+    pub ohko: bool,
+}
+
+impl DamageRange {
+    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false };
+
+    pub fn fixed(v: u16) -> DamageRange {
+        DamageRange { min: v, max: v, hits: (1, 1), ohko: false }
+    }
+
+    pub fn total_max(&self) -> u32 {
+        if self.ohko { u32::MAX } else { self.max as u32 * self.hits.1 as u32 }
+    }
+
+    pub fn total_min(&self) -> u32 {
+        if self.ohko { u32::MAX } else { self.min as u32 * self.hits.0 as u32 }
+    }
+}
+
+/// The attack being carried out right now, for telling which move took HP away.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AttackInfo {
+    /// The player's mon is the attacker.
+    pub by_me: bool,
+    pub move_id: u16,
+    /// The damage the game computed for it (0 when none is set).
+    pub damage: u16,
+    pub crit: bool,
+}
+
+/// What the driver reads every frame (a few bytes of RAM).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FrameInfo {
+    /// A counter that goes up by one every battle turn (see [`TurnCounting`]).
+    pub turn_counter: u32,
+    pub my_hp: u16,
+    pub foe_hp: u16,
+    pub foe_slot: u8,
+    pub attack: AttackInfo,
+    /// The game has decided the battle.
+    pub ended: Option<Outcome>,
+    /// Enemy mons with HP left (the party structs, and live HP for the one out).
+    pub foes_left: u8,
+}
+
+/// When [`FrameInfo::turn_counter`] goes up relative to the player's choice of move.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TurnCounting {
+    /// At the start of the turn, before the battle menu (Crystal; Generation 3).
+    BeforeChoice,
+    /// After both sides have chosen, before the moves run (Generation 1).
+    AfterChoice,
+}
+
+/// What is on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// The battle menu; cursor 0 is FIGHT.
+    BattleMenu { cursor: Option<u8> },
+    /// The move list; the cursor is the move slot it is on.
+    MoveMenu { cursor: Option<u8> },
+    /// A yes/no question: whether the answer should be yes, and where the cursor is.
+    YesNo { want_yes: bool, yes_selected: bool, text: String },
+    /// Text, animations, transitions: press B.
+    Other,
+}
+
+/// When the driver asks which move the enemy chose (see [`Backend::foe_choice`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ChoicePoint {
+    /// At the battle menu, as the player decides.
+    Decision,
+    /// When the turn counter goes up.
+    Counter,
+    /// Every frame of the turn.
+    Frame,
+}
+
+/// What `calibrate` reports.
+pub struct Calibration {
+    pub damage: DamageCheck,
+    pub gate: RngGate,
+    pub records: Vec<RunRecord>,
+}
+
+/// How a battle is written as a Super Shuckie replay.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ReplayFormat {
+    /// `ReplayConsoleType` in Super Shuckie's replay header.
+    pub console: u32,
+    /// The core version string Super Shuckie writes.
+    pub core: &'static str,
+    /// Bytes per input packet (1 for the Game Boy's mask, 2 for the GBA's KEYINPUT).
+    pub input_bytes: u8,
+}
+
+/// A test battle to build without playing (see [`Backend::fixture`]).
+#[derive(Clone, Debug, Default)]
+pub struct FixtureSpec {
+    /// Replace the party: `SPECIES:LEVEL:MOVE,MOVE,...[:ITEM[:HP[:STATUS]]]` per mon.
+    pub mons: Vec<String>,
+    /// Queue a battle with this trainer (by name, e.g. `RED`, or `CLASS:ID`).
+    pub trainer: Option<String>,
+    /// Give every badge.
+    pub badges: bool,
+}
+
+/// Everything game-specific.
+pub trait Backend: Send + Sync {
+    fn generation(&self) -> u8;
+    fn dex(&self) -> &Dex;
+
+    /// The machine a save state needs (and a clear error if it cannot be one of this game's).
+    fn machine_kind_for_state(&self, state: &[u8]) -> Result<MachineKind>;
+    /// A fresh machine with the ROM inserted.
+    fn new_machine(&self, kind: MachineKind) -> Result<Box<dyn Machine>>;
+    /// Load a user's save state (with checks).
+    fn load_state(&self, m: &mut dyn Machine, state: &[u8]) -> Result<()>;
+
+    /// Instant text, animations off, SET battle style: timing only.
+    fn apply_speed_flags(&self, m: &mut dyn Machine);
+    fn in_battle(&self, m: &dyn Machine) -> bool;
+    /// In battle and waiting at one of the player's menus (the state was saved mid-battle).
+    fn at_menu(&self, m: &dyn Machine) -> bool;
+    /// From the start of the battle, press B through the intro until the very top of turn 1,
+    /// before anything random happens.
+    fn reach_first_turn(&self, m: &mut dyn Machine) -> Result<()>;
+    /// Refuse what the simulator cannot handle (wild battles, link battles, double battles).
+    fn check_battle(&self, m: &dyn Machine) -> Result<()>;
+    fn battle_info(&self, m: &dyn Machine) -> BattleInfo;
+    /// The lead party mon and the party size, before the battle.
+    fn lead(&self, m: &dyn Machine) -> (MonInfo, u8);
+
+    /// Set a machine up for a run mode: the ideal mode's hooks, the turbo patch.
+    fn configure(&self, m: &mut dyn Machine, rng: RngMode, turbo: bool) -> Result<()>;
+    /// Whether a battle whose last enemy has fainted waits for the game's own verdict
+    /// ([`FrameInfo::ended`]) instead of counting as won at once: in Generation 3 the same action
+    /// can still knock the player's Pokémon out (recoil, the enemy's Explosion, Destiny Bond, Rough
+    /// Skin), and the game then calls it a draw, which it treats as a defeat.
+    fn waits_for_verdict(&self) -> bool {
+        false
+    }
+    /// Whether `--turbo` (fixed waits shortened in ROM) exists for this game.
+    fn turbo_supported(&self) -> bool {
+        true
+    }
+    /// Seed a run that starts from the snapshot.
+    fn seed(&self, m: &mut dyn Machine, rng: &mut Rng, mode: RngMode);
+    /// Called before every frame of a run (the GBA's ideal mode reseeds its RNG here).
+    fn before_frame(&self, _m: &mut dyn Machine, _rng: &mut Rng, _mode: RngMode) {}
+
+    fn turn_counting(&self) -> TurnCounting;
+    /// The turn counter at the snapshot, from which runs count turns: by default what
+    /// [`Backend::frame`] reads there. (Generation 3 counts finished turns, so its frame reading
+    /// runs one ahead of the game's counter.)
+    fn turn_base(&self, m: &dyn Machine) -> u32 {
+        self.frame(m).turn_counter
+    }
+    fn frame(&self, m: &dyn Machine) -> FrameInfo;
+    /// The screen, and whether the game's cursor variables agree with what is drawn.
+    fn screen(&self, m: &dyn Machine) -> (Screen, bool);
+    fn state(&self, m: &dyn Machine) -> BattleState;
+    /// Which way to press from `cursor` on the battle menu to reach FIGHT (A when on it).
+    fn battle_menu_press(&self, cursor: u8) -> Buttons;
+    /// Which way to press from `cursor` on the move list to reach `slot` (A when on it).
+    fn move_menu_press(&self, cursor: u8, slot: u8) -> Buttons;
+    /// The move the enemy chose this turn, if the game has it at this point.
+    fn foe_choice(&self, m: &dyn Machine, at: ChoicePoint) -> Option<u16>;
+
+    /// The stat a move raises, for `Move to +N`.
+    fn raised_stat(&self, move_id: u16) -> Option<Stat>;
+    /// Whether the damage calculator can predict this move.
+    fn damage_supported(&self, move_id: u16) -> Result<(), String>;
+    /// The damage `move_id` can do from `attacker` to the other side, as things stand.
+    fn damage(&self, state: &BattleState, attacker: Who, move_id: u16, crit: bool) -> DamageRange;
+
+    /// Check the damage calculator and the RNG against the game over `runs` battles.
+    fn calibrate(&self, driver: &Driver, runs: u64, threads: usize) -> Result<Calibration>;
+
+    fn replay_format(&self, kind: MachineKind) -> ReplayFormat;
+
+    /// Power on and play a new game's intro until the player stands in the overworld; the state
+    /// there, on a machine of `kind`.
+    fn new_game(&self, kind: MachineKind) -> Result<Vec<u8>>;
+    /// Power on with battery save data and continue until the player stands in the overworld.
+    fn continue_save(&self, sav: &[u8]) -> Result<Vec<u8>>;
+    /// From an overworld state: set up the party and badges and queue a trainer battle, so the
+    /// battle starts by itself (the opener's presses are harmless); the resulting state.
+    fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>>;
+    /// Every trainer in the ROM's party data: (`CLASS:ID`, class name, party as text).
+    fn trainers(&self) -> Vec<(String, String, String)>;
+}
+
+/// The status a strategy condition compares against.
+pub fn status_name(s: StatusKind) -> &'static str {
+    s.name()
+}

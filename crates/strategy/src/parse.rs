@@ -3,17 +3,17 @@
 //! ```text
 //! # Nidorina vs Red
 //! Pikachu:
+//!   Attract, Curse to +2, Return
 //!   when in_ko_range(Thunder): Rest
 //!   when my.atk < +2 and foe.used(Charm): Curse
-//!   Attract, Curse to +2, Return
 //! Espeon:    Return
 //! default:   Return
 //! ```
 //!
 //! A line ending in `Name:` (or `Name: steps`) at the start of a line opens a section; indented
-//! lines continue it. `when <condition>: Move` adds an interrupt, `fallback: Move` sets the
-//! fallback move, anything else is a comma-separated list of steps. `#` starts a comment, except
-//! `#3:` which names an enemy party slot.
+//! lines continue it. `when <condition>: Move` adds an interrupt (after the steps or before
+//! them), `fallback: Move` sets the fallback move, anything else is a comma-separated list of
+//! steps. `#` starts a comment, except `#3:` which names an enemy party slot.
 
 use crate::ast::*;
 use std::fmt;
@@ -154,9 +154,6 @@ fn parse_body(section: &mut Section, body: &str, n: usize) -> Result<(), ParseEr
         let action = parts[1].trim();
         if action.is_empty() || action.contains(',') {
             return err(n, "an interrupt uses exactly one move");
-        }
-        if !section.steps.is_empty() {
-            return err(n, "interrupts (`when ...`) go before the section's steps");
         }
         section.interrupts.push(Interrupt { cond, action: MoveRef::new(action), line: n });
         return Ok(());
@@ -653,6 +650,16 @@ Blastoise: Return
         assert_eq!(snorlax.steps[0].action.name, "Curse");
         assert_eq!(snorlax.steps[1].repeat, Repeat::Once);
         assert_eq!(s.sections[1].steps.iter().map(|s| s.action.name.as_str()).collect::<Vec<_>>(), ["Attract", "Return"]);
+    }
+
+    #[test]
+    fn interrupts_after_the_steps() {
+        let before = parse("Snorlax:\n  when in_ko_range(Body Slam): Rest\n  Curse x6, Return\n").unwrap();
+        let after = parse("Snorlax:\n  Curse x6, Return\n  when in_ko_range(Body Slam): Rest\n").unwrap();
+        let shape = |s: &Strategy| (s.sections[0].steps.iter().map(|x| x.to_string()).collect::<Vec<_>>(), s.sections[0].interrupts.iter().map(|i| i.cond.clone()).collect::<Vec<_>>());
+        assert_eq!(shape(&before), shape(&after));
+        // Printed with the steps first.
+        assert_eq!(before.to_string(), "Snorlax:\n  Curse x6, Return\n  when in_ko_range(Body Slam): Rest\n");
     }
 
     #[test]

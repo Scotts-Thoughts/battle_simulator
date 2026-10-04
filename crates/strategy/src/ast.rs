@@ -71,7 +71,7 @@ pub enum Repeat {
 pub struct MoveRef {
     pub name: String,
     /// Filled in by validation.
-    pub id: u8,
+    pub id: u16,
 }
 
 impl MoveRef {
@@ -123,8 +123,9 @@ impl Stat {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StatusKind {
+    #[default]
     None,
     Par,
     Slp,
@@ -158,12 +159,15 @@ impl StatusKind {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WeatherKind {
+    #[default]
     None,
     Rain,
     Sun,
     Sand,
+    /// Generation 3 on.
+    Hail,
 }
 
 impl WeatherKind {
@@ -173,6 +177,7 @@ impl WeatherKind {
             "rain" => WeatherKind::Rain,
             "sun" => WeatherKind::Sun,
             "sand" | "sandstorm" => WeatherKind::Sand,
+            "hail" => WeatherKind::Hail,
             _ => return None,
         })
     }

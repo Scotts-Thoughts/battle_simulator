@@ -1,0 +1,11 @@
+[package]
+name = "gen3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pokémon Emerald and FireRed knowledge: symbols, ROM tables, battle state, menus, damage, fixtures"
+
+[dependencies]
+emu.workspace = true
+anyhow.workspace = true
+serde.workspace = true

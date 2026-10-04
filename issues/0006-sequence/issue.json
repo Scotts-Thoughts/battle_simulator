@@ -1,0 +1,35 @@
+{
+  "id": 6,
+  "title": "sequence",
+  "description": "we should use tabs along the time with prepended numbers for each step in the process of defining a test. on the left we can have tabs for 'settings' where the user can setup defaults etc, 'tests' where they can view tests that they've saved, 'results' where they can see the results from previously run tests and reload them if they need to, 'queue' where they can stack a bunch of tests one after another to run in once giant batch, 'issues' where they can see these issues submitted by users.",
+  "status": "fix-applied",
+  "created": "2026-10-03T15:01:39Z",
+  "updated": "2026-10-03T15:32:00Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/strategy.strat"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Nidorina L78 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "run_settings": "battles 5000, Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\Desktop\\battle simulator\\tests\\fixtures\\nidorina-red.save_state",
+    "screen": "Setup",
+    "window": "1280×860 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-03T15:01:39Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-03T15:32:00Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Numbered step tabs (1 Battle, 2 Strategy, 3 Run) and a rail with Tests, Results, Queue, Issues, Settings"
+    }
+  ]
+}

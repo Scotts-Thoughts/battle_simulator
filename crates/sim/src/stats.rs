@@ -85,7 +85,7 @@ pub fn pick_examples(game: &Game, records: &[RunRecord]) -> Vec<Example> {
     let losses: Vec<&RunRecord> = records.iter().filter(|r| r.outcome == Outcome::Loss).collect();
 
     // One loss per enemy mon on the field at the end: the most common (non-crit) way to lose to it.
-    let mut foes: Vec<(u8, u8)> = losses.iter().map(|r| (r.foe_slot, r.foe_species)).collect();
+    let mut foes: Vec<(u8, u16)> = losses.iter().map(|r| (r.foe_slot, r.foe_species)).collect();
     foes.sort();
     foes.dedup();
     for (slot, species) in foes {

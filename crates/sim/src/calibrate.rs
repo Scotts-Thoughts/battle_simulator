@@ -1,20 +1,13 @@
-//! Checks that need the real game:
+//! Checks that need the real game. Each backend gathers the evidence its own way (Game Boy games
+//! with breakpoints, Game Boy Advance games frame by frame); this module holds what is common:
 //!
-//! - **Damage calculator vs the game.** A breakpoint at the entry of
-//!   `BattleCommand_DamageVariation` copies RAM at the moment `wCurDamage` holds the whole
-//!   formula except the random roll. The calculator, fed the same RAM, must produce exactly that
-//!   value for every hit.
-//! - **RNG gate.** Critical-hit rates per crit stage against the game's own chance table (stage
-//!   read from register C at `BattleCommand_Critical.Tally`), uniformity of the 39 damage rolls
-//!   (pre- and post-roll damage paired across the routine), and the enemy AI's move choices in
-//!   "authentic" mode compared with "ideal" mode.
+//! - **Damage calculator vs the game.** At the moment the game holds a hit's damage with everything
+//!   but the random roll applied, the calculator, fed the same RAM, must produce exactly that value.
+//! - **RNG gate.** Critical-hit rates against the game's own chances, where the damage rolls land in
+//!   their range, and the enemy AI's choices in one mode compared with another.
 
 use crate::driver::{Driver, RunRecord};
 use crate::game::Game;
-use crystal::damage::Attack;
-use crystal::state::BattleState;
-use emu::{Breakpoint, Mem, RamCopy};
-use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -24,8 +17,8 @@ pub struct Mismatch {
     pub attacker_is_me: bool,
     pub move_name: String,
     pub crit: bool,
-    pub game: u16,
-    pub calculator: Option<u16>,
+    pub game: u32,
+    pub calculator: Option<u32>,
     pub detail: String,
 }
 
@@ -42,14 +35,34 @@ pub struct DamageCheck {
     pub mismatches: Vec<Mismatch>,
 }
 
+impl DamageCheck {
+    pub fn merge(&mut self, other: DamageCheck) {
+        self.hits += other.hits;
+        self.matched += other.matched;
+        self.mismatched += other.mismatched;
+        self.unsupported += other.unsupported;
+        self.missed += other.missed;
+        self.mismatches.extend(other.mismatches);
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CritRow {
     pub stage: u8,
-    pub chance_256: u8,
+    /// The game's chance of a critical hit at this stage.
+    pub expected: f64,
     pub trials: u64,
     pub crits: u64,
     /// Two-sided binomial z-score of the observed count.
     pub z: f64,
+}
+
+impl CritRow {
+    pub fn new(stage: u8, expected: f64, trials: u64, crits: u64) -> CritRow {
+        let p = expected;
+        let sd = (trials as f64 * p * (1.0 - p)).sqrt().max(1e-9);
+        CritRow { stage, expected, trials, crits, z: (crits as f64 - trials as f64 * p) / sd }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -62,196 +75,39 @@ pub struct RngGate {
     pub rolls: u64,
 }
 
-#[derive(Default)]
-struct Collected {
-    damage: DamageCheck,
-    crit: BTreeMap<u8, (u64, u64)>,
-    roll_positions: Vec<f64>,
-}
-
-const HRAM_ROM_BANK: usize = 0x1d;
-
-fn breakpoints(game: &Game) -> anyhow::Result<Vec<Breakpoint>> {
-    let s = &game.syms;
-    let dv = s.require("BattleCommand_DamageVariation")?;
-    let check_hit = s.require("BattleCommand_CheckHit")?;
-    let tally = s.require("BattleCommand_Critical.Tally")?;
-    let ret = check_hit.offset(0xffff); // the `ret` just before the next routine
-    if game.rom[ret.rom_offset()] != 0xc9 {
-        anyhow::bail!("expected `ret` at the end of BattleCommand_DamageVariation");
-    }
-    Ok(vec![
-        Breakpoint { bank: dv.bank, addr: dv.addr },
-        Breakpoint { bank: ret.bank, addr: ret.addr },
-        Breakpoint { bank: tally.bank, addr: tally.addr },
-    ])
-}
-
-fn process(game: &Game, run: u64, hits: Vec<(usize, RamCopy)>, out: &mut Collected, mismatch_limit: usize) {
-    let a = &game.addrs;
-    let mut pending_pre: Option<u16> = None;
-    let mut pending_stage: Option<u8> = None;
-    for (bp, ram) in hits {
-        let r = |s: crystal::Sym| ram.read(s.bank, s.addr);
-        match bp {
-            2 => {
-                // BattleCommand_Critical.Tally: crit stage in C.
-                pending_stage = Some((ram.regs[1] & 0xff) as u8);
-            }
-            0 => {
-                let observed = ram.read_u16_be(a.wCurDamage.bank, a.wCurDamage.addr);
-                let me = r(a.hBattleTurn) == 0;
-                let crit = r(a.wCriticalHit) != 0;
-                let move_id = if me { r(a.wCurPlayerMove) } else { r(a.wCurEnemyMove) };
-                if let Some(stage) = pending_stage.take() {
-                    let e = out.crit.entry(stage).or_default();
-                    e.0 += 1;
-                    if crit {
-                        e.1 += 1;
-                    }
-                }
-                pending_pre = Some(observed);
-                out.damage.hits += 1;
-                if r(a.wAttackMissed) != 0 {
-                    out.damage.missed += 1;
-                    pending_pre = None;
-                    continue;
-                }
-                if crystal::damage::is_supported(&game.data, move_id).is_err() {
-                    out.damage.unsupported += 1;
-                    continue;
-                }
-                let state = BattleState::read(&ram, a);
-                let (att, def) = if me { (&state.me, &state.foe) } else { (&state.foe, &state.me) };
-                let attack = Attack {
-                    rom: &game.data,
-                    ids: &game.ids,
-                    attacker: att,
-                    defender: def,
-                    attacker_is_player: me,
-                    field: crystal::damage::Field {
-                        weather: state.weather_byte(),
-                        johto_badges: state.johto_badges,
-                        kanto_badges: state.kanto_badges,
-                    },
-                };
-                let predicted = attack.pre_variation(move_id, crit).ok().flatten();
-                if predicted == Some(observed) {
-                    out.damage.matched += 1;
-                    continue;
-                }
-                out.damage.mismatched += 1;
-                if out.damage.mismatches.len() < mismatch_limit {
-                    out.damage.mismatches.push(Mismatch {
-                        run,
-                        attacker_is_me: me,
-                        move_name: game.data.move_name(move_id).to_string(),
-                        crit,
-                        game: observed,
-                        calculator: predicted,
-                        detail: format!(
-                            "attacker L{} stats {:?} stages {:?} item {}; defender stats {:?} stages {:?} screens {:02x}; weather {}",
-                            att.mon.level,
-                            att.mon.stats,
-                            att.stat_levels,
-                            game.data.item_name(att.mon.item),
-                            def.mon.stats,
-                            def.stat_levels,
-                            def.screens,
-                            state.weather_byte()
-                        ),
-                    });
-                }
-            }
-            1 => {
-                // End of the roll: the final damage for the pre-roll value seen at entry.
-                let Some(pre) = pending_pre.take() else { continue };
-                if pre < 2 {
-                    continue;
-                }
-                let fin = ram.read_u16_be(a.wCurDamage.bank, a.wCurDamage.addr);
-                let rolls = Attack::rolls(pre);
-                let below = rolls.iter().filter(|&&v| v < fin).count();
-                let equal = rolls.iter().filter(|&&v| v == fin).count();
-                if equal == 0 {
-                    continue;
-                }
-                // Randomized probability-integral transform: uniform if the roll is uniform.
-                // The jitter comes from a hash of (run, sample) so the check is reproducible.
-                let mut h = run.wrapping_mul(1 << 20).wrapping_add(out.roll_positions.len() as u64);
-                let jitter = (crate::rng::splitmix64(&mut h) >> 11) as f64 / (1u64 << 53) as f64;
-                out.roll_positions.push((below as f64 + jitter * equal as f64) / rolls.len() as f64);
-            }
-            _ => {}
+impl RngGate {
+    /// Bin roll positions (uniform on [0,1) if the rolls are uniform) and test them.
+    pub fn from_positions(crit: Vec<CritRow>, positions: &[f64], bins: usize) -> RngGate {
+        let mut counts = vec![0u64; bins];
+        for &u in positions {
+            counts[((u * bins as f64) as usize).min(bins - 1)] += 1;
         }
+        let n = positions.len() as f64;
+        let expect = n / bins as f64;
+        let chi2 = if n > 0.0 { counts.iter().map(|&b| (b as f64 - expect).powi(2) / expect).sum() } else { 0.0 };
+        RngGate { crit, roll_bins: counts, roll_chi2: chi2, roll_p: chi2_sf(chi2, (bins - 1) as f64), rolls: positions.len() as u64 }
     }
 }
 
-/// Run `runs` battles with the breakpoints on and gather both checks.
+/// Where a damage roll landed among the values the roll can produce, as a uniform [0,1) number when
+/// the roll is uniform (a randomized probability-integral transform; ties share their interval). The
+/// jitter comes from a hash of (run, sample), so the check is reproducible. `None` if `observed` is
+/// not one of the values.
+pub fn roll_position(values: &[u16], observed: u16, run: u64, sample: usize) -> Option<f64> {
+    let below = values.iter().filter(|&&v| v < observed).count();
+    let equal = values.iter().filter(|&&v| v == observed).count();
+    if equal == 0 {
+        return None;
+    }
+    let mut h = run.wrapping_mul(1 << 20).wrapping_add(sample as u64);
+    let jitter = (crate::rng::splitmix64(&mut h) >> 11) as f64 / (1u64 << 53) as f64;
+    Some((below as f64 + jitter * equal as f64) / values.len() as f64)
+}
+
+/// Run `runs` battles with the game's own checks on, and gather them.
 pub fn collect(driver: &Driver, runs: u64, threads: usize) -> anyhow::Result<(DamageCheck, RngGate, Vec<RunRecord>)> {
-    let bps = breakpoints(driver.game)?;
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build()?;
-    let chunks: Vec<Vec<u64>> = (0..runs).collect::<Vec<_>>().chunks(((runs as usize) / threads.max(1)).max(1)).map(|c| c.to_vec()).collect();
-    let results: Vec<(Collected, Vec<RunRecord>)> = pool.install(|| {
-        chunks
-            .par_iter()
-            .map(|chunk| {
-                let mut emu = driver.emulator();
-                emu.set_breakpoints(bps.clone(), HRAM_ROM_BANK);
-                let mut c = Collected::default();
-                let mut recs = Vec::new();
-                for &i in chunk {
-                    let rec = driver.run(&mut emu, i, None);
-                    let hits = emu.take_hits();
-                    process(driver.game, i, hits, &mut c, 50);
-                    recs.push(rec);
-                }
-                (c, recs)
-            })
-            .collect()
-    });
-
-    let mut damage = DamageCheck::default();
-    let mut crit: BTreeMap<u8, (u64, u64)> = BTreeMap::new();
-    let mut positions = Vec::new();
-    let mut records = Vec::new();
-    for (c, recs) in results {
-        damage.hits += c.damage.hits;
-        damage.matched += c.damage.matched;
-        damage.mismatched += c.damage.mismatched;
-        damage.unsupported += c.damage.unsupported;
-        damage.missed += c.damage.missed;
-        damage.mismatches.extend(c.damage.mismatches);
-        for (k, (t, n)) in c.crit {
-            let e = crit.entry(k).or_default();
-            e.0 += t;
-            e.1 += n;
-        }
-        positions.extend(c.roll_positions);
-        records.extend(recs);
-    }
-    records.sort_by_key(|r| r.run);
-    damage.mismatches.truncate(50);
-
-    let chances = &driver.game.data.crit_chances;
-    let crit_rows = crit
-        .into_iter()
-        .map(|(stage, (trials, crits))| {
-            let chance = chances.get(stage as usize).copied().unwrap_or(0);
-            let p = chance as f64 / 256.0;
-            let sd = (trials as f64 * p * (1.0 - p)).sqrt().max(1e-9);
-            CritRow { stage, chance_256: chance, trials, crits, z: (crits as f64 - trials as f64 * p) / sd }
-        })
-        .collect();
-    let mut bins = vec![0u64; 10];
-    for &u in &positions {
-        bins[((u * 10.0) as usize).min(9)] += 1;
-    }
-    let n = positions.len() as f64;
-    let expect = n / 10.0;
-    let chi2 = if n > 0.0 { bins.iter().map(|&b| (b as f64 - expect).powi(2) / expect).sum() } else { 0.0 };
-    let gate = RngGate { crit: crit_rows, roll_bins: bins, roll_chi2: chi2, roll_p: chi2_sf(chi2, 9.0), rolls: positions.len() as u64 };
-    Ok((damage, gate, records))
+    let c = driver.game.backend.calibrate(driver, runs, threads)?;
+    Ok((c.damage, c.gate, c.records))
 }
 
 /// Contingency-table chi-square test that two samples of categories come from one distribution.
@@ -383,5 +239,13 @@ mod tests {
         assert!((chi2_sf(16.919, 9.0) - 0.05).abs() < 1e-3);
         assert!((chi2_sf(3.841, 1.0) - 0.05).abs() < 1e-3);
         assert!((chi2_sf(0.0, 4.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn crit_row_z() {
+        let r = CritRow::new(0, 0.5, 100, 50);
+        assert!(r.z.abs() < 1e-9);
+        let r = CritRow::new(0, 0.5, 100, 60);
+        assert!((r.z - 2.0).abs() < 1e-9);
     }
 }

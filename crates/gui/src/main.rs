@@ -6,12 +6,15 @@
 mod app;
 mod charts;
 mod form;
+mod issues;
+mod issues_screen;
+mod library;
 mod prefs;
+mod report;
 mod theme;
 mod viewer;
 
 use sim::driver::RngMode;
-use sim::game::GamePaths;
 use std::path::PathBuf;
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -20,16 +23,11 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    let mut paths = GamePaths::default();
-    if let Some(p) = arg(&args, "--rom") {
-        paths.rom = p.into();
-    }
-    if let Some(p) = arg(&args, "--sym") {
-        paths.sym = p.into();
-    }
-    if let Some(p) = arg(&args, "--boot-rom") {
-        paths.boot_rom = p.into();
-    }
+    let paths = app::PathOverrides {
+        rom: arg(&args, "--rom").map(PathBuf::from),
+        sym: arg(&args, "--sym").map(PathBuf::from),
+        boot_rom: arg(&args, "--boot-rom").map(PathBuf::from),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 860.0])

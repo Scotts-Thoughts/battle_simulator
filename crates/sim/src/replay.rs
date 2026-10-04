@@ -1,24 +1,25 @@
 //! Writing a battle as a Super Shuckie `.replay` file: the seeded start state as the first
 //! keyframe, then one packet per frame carrying the buttons the driver pressed. Super Shuckie
-//! plays it back on the same SameBoy core, so the battle plays out exactly as simulated.
+//! plays it back on the same core (SameBoy or mGBA), so the battle plays out exactly as simulated.
 //!
 //! Format (from `supershuckie-replay-recorder`): a 2048-byte header, then a packet stream.
 //! Integers are little-endian; a "varint" is one length byte (0..=8) followed by that many bytes.
 
+use crate::backend::{MachineKind, ReplayFormat};
 use crate::driver::{Driver, RngMode, RunConfig};
-use crate::game::Game;
+use crate::game::{Game, boot_rom_for};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const HEADER_LEN: usize = 2048;
 const REPLAY_VERSION: u32 = 7;
-const CONSOLE_GAME_BOY_COLOR: u32 = 3;
 /// What Super Shuckie's recorder writes per frame (59.7275 Hz, rounded up).
 const FRAME_MILLIS: u64 = 17;
 
 const PACKET_NEXT_FRAME: u8 = 0x80;
 const PACKET_CHANGE_INPUT_8: u8 = 0x81;
+const PACKET_CHANGE_INPUT_16: u8 = 0x82;
 const PACKET_KEYFRAME: u8 = 0xF0;
 
 fn varint(out: &mut Vec<u8>, v: u64) {
@@ -42,13 +43,13 @@ fn fixed_str(dst: &mut [u8], s: &str) {
     dst[..n].copy_from_slice(&s.as_bytes()[..n]);
 }
 
-/// The 2048-byte header for a GBC replay of `rom` with `boot_rom`.
-fn header(rom: &[u8], boot_rom: &[u8], rom_file_name: &str) -> Vec<u8> {
+/// The 2048-byte header for a replay of `rom` with `boot_rom` (empty for the GBA's skipped BIOS).
+fn header(format: ReplayFormat, rom: &[u8], boot_rom: &[u8], rom_file_name: &str) -> Vec<u8> {
     let mut h = vec![0u8; HEADER_LEN];
     h[0x000..0x004].copy_from_slice(b"NIDO");
     h[0x004..0x008].copy_from_slice(&REPLAY_VERSION.to_le_bytes());
-    h[0x008..0x00C].copy_from_slice(&CONSOLE_GAME_BOY_COLOR.to_le_bytes());
-    fixed_str(&mut h[0x010..0x110], emu::CORE_VERSION);
+    h[0x008..0x00C].copy_from_slice(&format.console.to_le_bytes());
+    fixed_str(&mut h[0x010..0x110], format.core);
     // patch_data_length (u64 @0x110) = 0, patch_format (u32 @0x118) = 0 (unpatched).
     let rom_name = rom_file_name.rsplit_once('.').map(|(n, _)| n).unwrap_or(rom_file_name);
     fixed_str(&mut h[0x140..0x240], rom_name);
@@ -60,12 +61,21 @@ fn header(rom: &[u8], boot_rom: &[u8], rom_file_name: &str) -> Vec<u8> {
     h
 }
 
-/// The packet stream: a keyframe holding `start_state`, then the frames of `inputs`.
-fn packets(start_state: &[u8], inputs: &[u8]) -> Vec<u8> {
+/// One frame's input as the console's replay encoding stores it.
+fn encode_input(format: ReplayFormat, mask: u16) -> Vec<u8> {
+    match format.input_bytes {
+        1 => vec![mask as u8],
+        _ => emu::Buttons(mask).to_gba_keys().to_le_bytes().to_vec(),
+    }
+}
+
+/// The packet stream: a keyframe holding `start_state`, then the frames of `inputs` (button masks
+/// as the driver pressed them).
+fn packets(format: ReplayFormat, start_state: &[u8], inputs: &[u16]) -> Vec<u8> {
     let mut p = Vec::with_capacity(start_state.len() + inputs.len() * 5 + 64);
     let first = inputs.first().copied().unwrap_or(0);
     p.push(PACKET_KEYFRAME);
-    bytes(&mut p, &[first]); // input
+    bytes(&mut p, &encode_input(format, first)); // input
     p.extend_from_slice(&0x0100u16.to_le_bytes()); // speed 1.0
     varint(&mut p, 0); // elapsed_frames
     varint(&mut p, 0); // elapsed_millis
@@ -74,8 +84,9 @@ fn packets(start_state: &[u8], inputs: &[u8]) -> Vec<u8> {
     let mut last = first;
     for &mask in inputs {
         if mask != last {
-            p.push(PACKET_CHANGE_INPUT_8);
-            p.push(mask);
+            let data = encode_input(format, mask);
+            p.push(if data.len() == 1 { PACKET_CHANGE_INPUT_8 } else { PACKET_CHANGE_INPUT_16 });
+            p.extend_from_slice(&data);
             last = mask;
         }
         p.push(PACKET_NEXT_FRAME);
@@ -84,12 +95,22 @@ fn packets(start_state: &[u8], inputs: &[u8]) -> Vec<u8> {
     p
 }
 
-/// Write `inputs` (one button mask per frame) played from `start_state` as a replay of `game`'s ROM.
-pub fn write_shuckie_replay(path: &Path, game: &Game, rom_path: &Path, start_state: &[u8], inputs: &[u8]) -> Result<()> {
+/// Write `inputs` (one button mask per frame) played from `start_state` as a replay of `game`'s ROM
+/// on `machine`.
+pub fn write_shuckie_replay(
+    path: &Path,
+    game: &Game,
+    machine: MachineKind,
+    rom_path: &Path,
+    start_state: &[u8],
+    inputs: &[u16],
+) -> Result<()> {
     let rom_file_name = rom_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let format = game.backend.replay_format(machine);
+    let boot_rom = boot_rom_for(machine, &game.paths)?;
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
-    f.write_all(&header(&game.rom, &game.boot_rom, &rom_file_name))?;
-    f.write_all(&packets(start_state, inputs))?;
+    f.write_all(&header(format, &game.rom, &boot_rom, &rom_file_name))?;
+    f.write_all(&packets(format, start_state, inputs))?;
     f.flush()?;
     Ok(())
 }
@@ -110,10 +131,10 @@ pub fn export_run(driver: &Driver, index: u64, rom_path: &Path, path: &Path) -> 
     }
     let driver = Driver { config: RunConfig { keep_inputs: true, ..driver.config.clone() }, ..*driver };
     let mut emu = driver.emulator();
-    let start = driver.start_state(&mut emu, index);
-    let rec = driver.run(&mut emu, index, None);
+    let start = driver.start_state(emu.as_mut(), index);
+    let rec = driver.run(emu.as_mut(), index, None);
     let inputs = rec.inputs.as_deref().unwrap_or_default();
-    write_shuckie_replay(path, driver.game, rom_path, &start, inputs)
+    write_shuckie_replay(path, driver.game, driver.machine, rom_path, &start, inputs)
 }
 
 /// Where Super Shuckie looks for replays of this ROM, if `state_path` is inside its data folder
@@ -131,7 +152,10 @@ pub fn replays_dir_for(state_path: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    /// A tiny reader of what we write: (keyframe input, state, input per frame).
+    const GBC: ReplayFormat = ReplayFormat { console: 3, core: emu::CORE_VERSION, input_bytes: 1 };
+    const GBA: ReplayFormat = ReplayFormat { console: 4, core: emu::gba::CORE_NAME, input_bytes: 2 };
+
+    /// A tiny reader of what we write (Game Boy encoding): (keyframe input, state, input per frame).
     fn decode(stream: &[u8]) -> (u8, Vec<u8>, Vec<u8>) {
         let read_var = |i: &mut usize| -> u64 {
             let n = stream[*i] as usize;
@@ -186,12 +210,12 @@ mod tests {
 
     #[test]
     fn header_layout() {
-        let h = header(b"rom bytes", b"boot", "crystal.gbc");
+        let h = header(GBC, b"rom bytes", b"boot", "crystal.gbc");
         assert_eq!(h.len(), HEADER_LEN);
         assert_eq!(&h[0..4], b"NIDO");
         assert_eq!(&h[0x7FC..], b"RINA");
         assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()), REPLAY_VERSION);
-        assert_eq!(u32::from_le_bytes(h[8..12].try_into().unwrap()), CONSOLE_GAME_BOY_COLOR);
+        assert_eq!(u32::from_le_bytes(h[8..12].try_into().unwrap()), 3);
         assert!(h[0x010..0x110].starts_with(emu::CORE_VERSION.as_bytes()));
         assert!(h[0x140..0x240].starts_with(b"crystal\0"));
         assert!(h[0x240..0x340].starts_with(b"crystal.gbc\0"));
@@ -203,14 +227,24 @@ mod tests {
     #[test]
     fn packets_round_trip() {
         let state: Vec<u8> = (0..300u32).map(|x| x as u8).collect();
-        let inputs = [0, 0, 0x10, 0x10, 0, 0x20, 0x20, 0x20, 0];
-        let (first, st, frames) = decode(&packets(&state, &inputs));
+        let inputs = [0u16, 0, 0x10, 0x10, 0, 0x20, 0x20, 0x20, 0];
+        let (first, st, frames) = decode(&packets(GBC, &state, &inputs));
         assert_eq!(first, 0);
         assert_eq!(st, state);
-        assert_eq!(frames, inputs);
-        let (first, _, frames) = decode(&packets(&state, &[0x10, 0x10, 0]));
+        assert_eq!(frames, inputs.map(|x| x as u8));
+        let (first, _, frames) = decode(&packets(GBC, &state, &[0x10, 0x10, 0]));
         assert_eq!(first, 0x10);
         assert_eq!(frames, [0x10, 0x10, 0]);
+    }
+
+    #[test]
+    fn gba_inputs_are_keyinput_words() {
+        // A (driver bit 4) is KEYINPUT bit 0; Start (bit 7) is bit 3.
+        let p = packets(GBA, &[1, 2, 3], &[0, 0x10, 0x80]);
+        // keyframe: F0, varint 2, [00 00], speed, 0, 0, 0, state
+        assert_eq!(&p[..4], &[PACKET_KEYFRAME, 1, 2, 0]);
+        let tail = &p[p.len() - 15..];
+        assert_eq!(tail, &[0x80, 1, 17, 0x82, 1, 0, 0x80, 1, 17, 0x82, 8, 0, 0x80, 1, 17][..]);
     }
 
     #[test]

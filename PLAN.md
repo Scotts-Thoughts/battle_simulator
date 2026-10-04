@@ -2,6 +2,11 @@
 
 Written 2026-10-02. MVP target: Pokémon Crystal (your patched build, `2-Crystal v2.2.1.gbc`).
 
+(Since then the tool also covers Red, Blue and Yellow on SameBoy and Emerald and FireRed on mGBA,
+each game behind the `Backend` trait in `crates/sim/src/backend.rs`, built the way this plan lays
+out for Crystal. What differs per game is in the README; the measurements are in
+`docs/verification.md`.)
+
 ## 1. What we are building
 
 A Rust tool that takes

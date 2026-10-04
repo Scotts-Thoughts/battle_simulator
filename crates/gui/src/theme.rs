@@ -129,6 +129,62 @@ pub fn segmented(ui: &mut egui::Ui, items: &[(String, bool)], height: f32) -> Op
     clicked
 }
 
+/// A number between − and + buttons; the number itself can be clicked and typed into.
+pub fn stepper(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str) -> bool {
+    let mut changed = false;
+    egui::Frame::new().stroke(Stroke::new(1.0, BORDER2)).corner_radius(6).fill(GROUND).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.horizontal(|ui| {
+            let button = |ui: &mut egui::Ui, plus: bool, enabled: bool| {
+                let b = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(egui::vec2(24.0, 24.0));
+                let r = ui.add_enabled(enabled, b);
+                let c = r.rect.center();
+                let color = if !enabled { BORDER2 } else if r.hovered() { TEXT } else { MUTED };
+                let stroke = Stroke::new(1.5, color);
+                ui.painter().line_segment([c - egui::vec2(4.5, 0.0), c + egui::vec2(4.5, 0.0)], stroke);
+                if plus {
+                    ui.painter().line_segment([c - egui::vec2(0.0, 4.5), c + egui::vec2(0.0, 4.5)], stroke);
+                }
+                r.clicked()
+            };
+            if button(ui, false, *value > *range.start()) {
+                *value -= 1;
+                changed = true;
+            }
+            let field = egui::DragValue::new(value).range(range.clone()).speed(0.05).prefix(prefix).suffix(suffix);
+            changed |= ui.add_sized([34.0 + 7.0 * (prefix.len() + suffix.len()) as f32, 24.0], field).on_hover_text("click to type a number").changed();
+            if button(ui, true, *value < *range.end()) {
+                *value += 1;
+                changed = true;
+            }
+        });
+    });
+    *value = (*value).clamp(*range.start(), *range.end());
+    changed
+}
+
+/// A one-click choice among stat stages; `values` are the stages offered. Returns true if the
+/// stage changed.
+pub fn stage_toggle(ui: &mut egui::Ui, stage: &mut i64, values: std::ops::RangeInclusive<i64>) -> bool {
+    let mut values: Vec<i64> = values.collect();
+    if !values.contains(stage) {
+        values.push(*stage);
+        values.sort();
+    }
+    let items: Vec<(String, bool)> = values.iter().map(|&v| (if v > 0 { format!("+{v}") } else { v.to_string() }, v == *stage)).collect();
+    let picked = ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 6.0;
+        segmented(ui, &items, 24.0)
+    });
+    match picked.inner {
+        Some(i) if values[i] != *stage => {
+            *stage = values[i];
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.to_owned()).color(GROUND).strong()).fill(ACCENT).stroke(Stroke::NONE).corner_radius(8).min_size(egui::vec2(0.0, 36.0))
 }

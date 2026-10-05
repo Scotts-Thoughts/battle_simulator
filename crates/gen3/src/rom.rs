@@ -217,7 +217,7 @@ pub struct RomData {
     pub known: Known,
 }
 
-fn bytes<'a>(rom: &'a [u8], sym: Sym) -> Result<&'a [u8]> {
+fn bytes(rom: &[u8], sym: Sym) -> Result<&[u8]> {
     let off = sym.rom_offset();
     rom.get(off..off + sym.size as usize).ok_or_else(|| anyhow!("a table lies outside the ROM"))
 }

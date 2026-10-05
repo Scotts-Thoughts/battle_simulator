@@ -1,8 +1,8 @@
 # Verification results
 
 Measured on this PC (Intel Core Ultra 9 285K, 24 cores: 8 P + 16 E). Each game has its section:
-Crystal (the first game, 2026-10-02), Red/Blue/Yellow and Emerald/FireRed (2026-10-03). Raw
-output is in `runs/` (git-ignored).
+Crystal (the first game, 2026-10-02), Red/Blue/Yellow and Emerald/FireRed (2026-10-03),
+Platinum/HeartGold/SoulSilver (2026-10-04). Raw output is in `runs/` (git-ignored).
 
 ## Pokémon Crystal
 
@@ -346,3 +346,115 @@ Analytic test (Raichu L100 at 1 HP and poisoned against a lone weak Pokémon; Th
 
 `calibrate` (RAM copied at every hooked hit) ran 2.7 battles/s on the Wallace battle, about 2.2x
 slower than `run`.
+
+## Pokémon Platinum, HeartGold and SoulSilver
+
+Measured 2026-10-03 and the night to 2026-10-04 with your v6 builds (`4-Platinum v6.nds`,
+`4-HeartGold v6.nds`, byte-identical to the stp decomp builds; `syms/platinum-v6.syms`,
+`syms/heartgold-v6.syms`) and the original SoulSilver and Platinum (revision 0) cartridges
+(`syms/soulsilver.syms`, `syms/platinum.syms`, from pret's builds). States: every trainer battle
+of your Torterra (Platinum, 122 battles up to Cynthia) and Meganium (HeartGold, 158) Super
+Shuckie replays, saved with `battlesim battles --save` into `tests/fixtures/gen4`, plus fixtures
+(`battlesim fixture`) from new games and your battery saves.
+
+### Damage calculator vs the game
+
+melonDS has no hooks in Super Shuckie's build, so the check is frame by frame: on the frame a
+Pokémon's HP drops, the calculator gets the battle as it stood the frame before, with the move's
+power, type and multipliers as the game's battle context holds them, and the game's damage after
+the type chart must be one of the 16 values of its random roll (85–100%). Both sides' attacks.
+
+| Battles | Hits | Mismatches |
+|---|---|---|
+| Platinum: your Rival battle (Burmy vs Starly, Chimchar) | 354 | 0 |
+| HeartGold: Bugsy (your Bayleef) | 157 | 0 |
+| SoulSilver (original): Croconaw vs Falkner, a fixture | 59 | 0 |
+| Platinum (original): Infernape vs Roark, a fixture | 48 | 0 |
+| `cargo test` fixtures, all four ROMs and both bases (Roark, Falkner), 100 battles each | 300–372 each, 2,016 in all | 0 |
+| The night's sweep: the first 27 battle states (Bugsy and 26 of your Meganium run), 24 battles each | 7,640 | 0 |
+
+The sweep over all 283 battle states was stopped after those 27 (see Memory below); the rest wait
+for another night.
+
+### RNG
+
+The battle has its own LCG (BattleSystem+0x2448) that advances only on battle logic, never per
+frame, and Quick Claw's rolls for turn 1 are drawn before the turn. Authentic mode reseeds both
+at the snapshot (before the enemy AI's first choice); ideal mode reseeds every frame.
+
+Analytic test (Picnicker Diana's lone Bidoof against your battler made into a Thunder user at 1
+HP and poisoned; Thunder decides it, `RandNext() % 100 + 1 <= 70`, so 45,886/65,536 = 70.02%):
+
+| Run | Battles | Win rate | z |
+|---|---|---|---|
+| Authentic | 3,000 | 69.40% | −0.74 |
+| Ideal | 3,000 | 69.57% | −0.54 |
+| Daytime check, authentic / ideal | 400 each | 71.50% / 67.50% | +0.65 / −1.10 |
+
+Menu waits change nothing in Generation 4 (the LCG ignores time): waits of 0 and 300 frames give
+the same outcome in every one of the paired battles, so Generation 4 runs without waits.
+
+Critical hits: Platinum Rival 6.21% at stage 0 (the game's 1 in 16 = 6.25%); HeartGold stages 0,
+1 and 2 within their expected rates. Damage rolls uniform (HeartGold Bugsy p = 0.897; fixtures
+p = 0.26–0.71).
+
+### Driver
+
+- **Menus** are answered on the touch screen (FIGHT, the four moves, YES/NO at fixed
+  rectangles); battle text advances by itself.
+- **Send-in order** after a knockout is the trainer AI's (`BattleAI_PostKOSwitchIn`), ported:
+  Wake sends Floatzel after Gyarados, Gardenia Roserade after Turtwig, in every run.
+- **Stalls:** 1,000 battles each of your Rival and Bugsy battles (all cores, 507 s for the 2,000):
+  every one ended in a win or a loss (Rival 432 wins; the Bugsy test strategy always loses), none
+  stalled.
+- **The other generations:** the Generation 1-3 emulator suite (27 tests) passes with the shared
+  changes Generation 4 made (32-bit buttons with the touch screen, ROM choice by cartridge header,
+  the DS state reader).
+- **Reused cores:** a core that played three other battles first ends the same battle with the
+  same 4 MiB of main RAM as a fresh core, on Platinum and HeartGold (HeartGold's 9-byte leak
+  seen in Super Shuckie's report does not show here).
+- **Replays:** your replays play back exactly (5 of 5 keyframes matched byte for byte); a
+  simulated battle exported as a Super Shuckie replay reads back with Super Shuckie's replay
+  reader and plays on melonDS to byte-identical RAM.
+- **Fixtures:** from a new game (the intros driven by their state, touch screen included) or your
+  battery saves; the trainer battle is started by a one-frame routine in place of the
+  trainer-sight check, so the game builds the trainer's party. Every single-battle trainer of
+  your v6 builds: Platinum 899 and HeartGold 712, 0 failures (SoulSilver's and the original
+  Platinum's wait for a night). The stat formula matches all 730 trainer Pokémon in the 283
+  battle states.
+- **Viewer:** seeks show exactly the frames of a straight playback (a stale 3D layer right after
+  a checkpoint was found and fixed).
+
+### Memory
+
+melonDS gives each core one of four static slices of JIT code memory (even with the JIT off) and
+any further core a 32 MB `VirtualAlloc`, which `ARMJIT_Global::FreeCodeMem` hands back with a
+`VirtualFree` call Windows refuses (a size with `MEM_RELEASE`, and `MEM_DECOMMIT` with it). So
+every core destroyed while more than four exist leaks 32 MB. The night's sweep, making 24 cores
+per battle state, grew to 23 GB in six minutes before Claude Code stopped it. Measured: exactly 32
+MB per round for each concurrent core beyond the fourth (5 cores 32 MB, 6 64 MB, 8 128 MB), on
+plain threads or rayon alike. The Generation 4 backend now keeps its cores in a pool and reuses
+them: repeated `calibrate` calls on 6 threads stay at 1,864 MB (before: +64 MB per call), and a
+walk through 20 battle states levels off at 2,024 MB.
+
+### Performance
+
+19,440 frames of your Rival battle per thread from your replay, both screens drawn as Super
+Shuckie draws them, PC idle (2:05am):
+
+| Threads | Per thread | Total |
+|---|---|---|
+| 1 | 460 frames/s (482 with the EcoQoS opt-out) | 460 |
+| 12 | 427–443 frames/s | 5,090 |
+| 24 | 297–345 frames/s | 7,064 |
+
+The simulator draws nothing, which is faster. One thread, with the night's tests using the other
+cores:
+
+| Battle (authentic) | Frames per battle | One thread |
+|---|---|---|
+| Platinum: Burmy vs your Rival | 4,015 | 0.18 battles/s (about 720 frames/s) |
+| HeartGold: Bayleef vs Bugsy | 2,013 | 0.34 battles/s (about 680 frames/s) |
+
+The all-core battle speed was to be measured at the end of the night; that job was stopped with
+the others.

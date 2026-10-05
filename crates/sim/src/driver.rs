@@ -31,8 +31,9 @@ pub struct RunConfig {
     pub rng: RngMode,
     pub max_frames: u64,
     pub max_turns: u32,
-    /// Longest random wait (frames) before acting on a menu in authentic mode (default 120;
-    /// results do not depend on it, see docs/verification.md). Ideal mode does not wait.
+    /// Longest random wait (frames) before acting on a menu in authentic mode (default: the
+    /// backend's, 120 frames, none in Generation 4; results do not depend on it, see
+    /// docs/verification.md). Ideal mode does not wait.
     pub max_delay: Option<u16>,
     /// Keep the per-turn log in each record.
     pub keep_log: bool,
@@ -130,7 +131,7 @@ pub struct RunRecord {
     pub log: Vec<TurnLog>,
     /// The button mask held on each frame, in order (only with `keep_inputs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inputs: Option<Vec<u16>>,
+    pub inputs: Option<Vec<u32>>,
 }
 
 /// Button cadence: hold 4 frames, release 4. A 2-frame tap can be missed by the games' menus.
@@ -403,7 +404,7 @@ impl Driver<'_> {
                         pending = Some((counter, d));
                         menu_visits = 0;
                         delay_left = match self.config.rng {
-                            RngMode::Authentic => rng.below(self.config.max_delay.unwrap_or(120) as u64 + 1),
+                            RngMode::Authentic => rng.below(self.config.max_delay.unwrap_or(backend.default_max_delay()) as u64 + 1),
                             RngMode::Ideal => 0,
                         };
                     }

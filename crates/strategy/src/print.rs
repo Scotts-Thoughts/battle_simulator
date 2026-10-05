@@ -37,10 +37,22 @@ impl Flag {
             Flag::Protected => "protected",
             Flag::Flinched => "flinched",
             Flag::Trapped => "trapped",
+            Flag::StealthRock => "stealth_rock",
+            Flag::ToxicSpikes => "toxic_spikes",
+            Flag::Tailwind => "tailwind",
+            Flag::LuckyChant => "lucky_chant",
+            Flag::Gravity => "gravity",
+            Flag::TrickRoom => "trick_room",
+            Flag::HealBlock => "heal_block",
+            Flag::Embargo => "embargo",
+            Flag::MagnetRise => "magnet_rise",
+            Flag::AquaRing => "aqua_ring",
+            Flag::Ingrain => "ingrain",
+            Flag::Taunted => "taunted",
         }
     }
 
-    pub const ALL: [Flag; 21] = [
+    pub const ALL: [Flag; 33] = [
         Flag::Reflect,
         Flag::LightScreen,
         Flag::Safeguard,
@@ -62,6 +74,18 @@ impl Flag {
         Flag::Protected,
         Flag::Flinched,
         Flag::Trapped,
+        Flag::StealthRock,
+        Flag::ToxicSpikes,
+        Flag::Tailwind,
+        Flag::LuckyChant,
+        Flag::Gravity,
+        Flag::TrickRoom,
+        Flag::HealBlock,
+        Flag::Embargo,
+        Flag::MagnetRise,
+        Flag::AquaRing,
+        Flag::Ingrain,
+        Flag::Taunted,
     ];
 }
 
@@ -73,6 +97,7 @@ impl WeatherKind {
             WeatherKind::Sun => "sun",
             WeatherKind::Sand => "sand",
             WeatherKind::Hail => "hail",
+            WeatherKind::Fog => "fog",
         }
     }
 }

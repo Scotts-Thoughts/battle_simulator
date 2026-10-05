@@ -1,0 +1,11 @@
+[package]
+name = "gen4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pokémon Platinum and HeartGold/SoulSilver knowledge: ROM file system, symbols, ROM tables, battle state, menus, damage, fixtures"
+
+[dependencies]
+emu.workspace = true
+anyhow.workspace = true
+serde.workspace = true

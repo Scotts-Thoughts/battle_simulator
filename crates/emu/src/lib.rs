@@ -3,20 +3,24 @@
 //!
 //! - [`Emulator`]: SameBoy (Game Boy and Game Boy Color), through the vendored `safeboy` crate.
 //! - [`gba::Gba`]: mGBA (Game Boy Advance), the same static library Super Shuckie links.
+//! - [`nds::Nds`]: melonDS (Nintendo DS), through Super Shuckie's own wrapper and library.
 //!
 //! Both implement [`Machine`], the part the battle driver and the viewer need regardless of console.
 
 mod gb;
 pub mod gba;
+pub mod nds;
 
 pub use gb::*;
 
 use anyhow::{Context, Result};
 
 /// Joypad state, one bit per button. The low byte is SameBoy's key order (what Super Shuckie's Game
-/// Boy replays store); L and R exist only on the Game Boy Advance.
+/// Boy replays store); L and R exist only on the Game Boy Advance and the DS; X, Y and the touch
+/// screen only on the DS, laid out as in Super Shuckie's DS input word (pen down at bit 12, the
+/// bottom-screen point in bits 16-23 and 24-31).
 #[derive(Copy, Clone, Default, PartialEq, Eq, Debug, Hash)]
-pub struct Buttons(pub u16);
+pub struct Buttons(pub u32);
 
 impl Buttons {
     pub const NONE: Buttons = Buttons(0);
@@ -30,6 +34,20 @@ impl Buttons {
     pub const START: Buttons = Buttons(1 << 7);
     pub const L: Buttons = Buttons(1 << 8);
     pub const R: Buttons = Buttons(1 << 9);
+    pub const X: Buttons = Buttons(1 << 10);
+    pub const Y: Buttons = Buttons(1 << 11);
+    /// The pen is on the touch screen (at [`Buttons::touch_point`]).
+    pub const PEN: Buttons = Buttons(1 << 12);
+
+    /// A touch at (x, y) on the bottom screen (0-255, 0-191).
+    pub fn touch(x: u8, y: u8) -> Buttons {
+        Buttons(Self::PEN.0 | (x as u32) << 16 | (y as u32) << 24)
+    }
+
+    /// Where the pen touches, if it does.
+    pub fn touch_point(self) -> Option<(u8, u8)> {
+        self.contains(Self::PEN).then_some(((self.0 >> 16) as u8, (self.0 >> 24) as u8))
+    }
 
     pub fn contains(self, other: Buttons) -> bool {
         self.0 & other.0 == other.0 && other.0 != 0
@@ -47,6 +65,8 @@ impl Buttons {
             "right" => Self::RIGHT,
             "l" => Self::L,
             "r" => Self::R,
+            "x" => Self::X,
+            "y" => Self::Y,
             "none" | "wait" | "-" => Self::NONE,
             _ => return None,
         })
@@ -67,6 +87,23 @@ impl Buttons {
             (Self::L, 9),
         ];
         map.iter().filter(|(b, _)| self.contains(*b)).fold(0, |acc, (_, bit)| acc | 1 << bit)
+    }
+
+    /// Super Shuckie's Nintendo DS input word (`melonds-rs`'s `set_input`, the replays'
+    /// `ChangeInput32`): the GBA's bits 0-9, X, Y, pen down, and the touch point.
+    pub fn to_nds_input(self) -> u32 {
+        self.to_gba_keys() as u32 | (self.0 & 0xFFFF_1C00)
+    }
+
+    /// The buttons of a Game Boy Advance KEYINPUT word (the inverse of [`Buttons::to_gba_keys`]).
+    pub fn from_gba_keys(keys: u16) -> Buttons {
+        let order = [Self::A, Self::B, Self::SELECT, Self::START, Self::RIGHT, Self::LEFT, Self::UP, Self::DOWN, Self::R, Self::L];
+        Buttons(order.iter().enumerate().filter(|(k, _)| keys & (1 << k) != 0).fold(0, |acc, (_, b)| acc | b.0))
+    }
+
+    /// The buttons of a Nintendo DS input word (the inverse of [`Buttons::to_nds_input`]).
+    pub fn from_nds_input(word: u32) -> Buttons {
+        Buttons(Self::from_gba_keys(word as u16 & 0x3FF).0 | (word & 0xFFFF_1C00))
     }
 }
 
@@ -112,5 +149,19 @@ mod tests {
         assert_eq!(Buttons::L.to_gba_keys(), 1 << 9);
         assert_eq!(Buttons::R.to_gba_keys(), 1 << 8);
         assert_eq!(Buttons::NONE.to_gba_keys(), 0);
+    }
+
+    #[test]
+    fn nds_input_word() {
+        assert_eq!((Buttons::A | Buttons::Y).to_nds_input(), 1 | 1 << 11);
+        assert_eq!(Buttons::X.to_nds_input(), 1 << 10);
+        let t = Buttons::touch(0x80, 0x34);
+        assert_eq!(t.to_nds_input(), 1 << 12 | 0x80 << 16 | 0x34 << 24);
+        assert_eq!(t.touch_point(), Some((0x80, 0x34)));
+        assert_eq!(Buttons::B.touch_point(), None);
+        for b in [Buttons::A | Buttons::Y, Buttons::touch(3, 191), Buttons::DOWN | Buttons::L | Buttons::X] {
+            assert_eq!(Buttons::from_nds_input(b.to_nds_input()), b);
+            assert_eq!(Buttons::from_gba_keys(b.to_gba_keys()).0, b.0 & 0x3FF);
+        }
     }
 }

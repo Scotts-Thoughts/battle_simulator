@@ -1,6 +1,7 @@
 //! Writing a battle as a Super Shuckie `.replay` file: the seeded start state as the first
 //! keyframe, then one packet per frame carrying the buttons the driver pressed. Super Shuckie
-//! plays it back on the same core (SameBoy or mGBA), so the battle plays out exactly as simulated.
+//! plays it back on the same core (SameBoy, mGBA or melonDS), so the battle plays out exactly as
+//! simulated.
 //!
 //! Format (from `supershuckie-replay-recorder`): a 2048-byte header, then a packet stream.
 //! Integers are little-endian; a "varint" is one length byte (0..=8) followed by that many bytes.
@@ -20,7 +21,10 @@ const FRAME_MILLIS: u64 = 17;
 const PACKET_NEXT_FRAME: u8 = 0x80;
 const PACKET_CHANGE_INPUT_8: u8 = 0x81;
 const PACKET_CHANGE_INPUT_16: u8 = 0x82;
+const PACKET_CHANGE_INPUT_32: u8 = 0x83;
 const PACKET_KEYFRAME: u8 = 0xF0;
+/// `ReplayConsoleType::NintendoDS`.
+pub const CONSOLE_NDS: u32 = 5;
 
 fn varint(out: &mut Vec<u8>, v: u64) {
     if v == 0 {
@@ -44,6 +48,8 @@ fn fixed_str(dst: &mut [u8], s: &str) {
 }
 
 /// The 2048-byte header for a replay of `rom` with `boot_rom` (empty for the GBA's skipped BIOS).
+/// For the DS, Super Shuckie writes the ROM's name with its extension and a BIOS checksum of
+/// zeros (melonDS runs its built-in FreeBIOS).
 fn header(format: ReplayFormat, rom: &[u8], boot_rom: &[u8], rom_file_name: &str) -> Vec<u8> {
     let mut h = vec![0u8; HEADER_LEN];
     h[0x000..0x004].copy_from_slice(b"NIDO");
@@ -51,27 +57,31 @@ fn header(format: ReplayFormat, rom: &[u8], boot_rom: &[u8], rom_file_name: &str
     h[0x008..0x00C].copy_from_slice(&format.console.to_le_bytes());
     fixed_str(&mut h[0x010..0x110], format.core);
     // patch_data_length (u64 @0x110) = 0, patch_format (u32 @0x118) = 0 (unpatched).
-    let rom_name = rom_file_name.rsplit_once('.').map(|(n, _)| n).unwrap_or(rom_file_name);
+    let nds = format.console == CONSOLE_NDS;
+    let rom_name = if nds { rom_file_name } else { rom_file_name.rsplit_once('.').map(|(n, _)| n).unwrap_or(rom_file_name) };
     fixed_str(&mut h[0x140..0x240], rom_name);
     fixed_str(&mut h[0x240..0x340], rom_file_name);
     h[0x340..0x360].copy_from_slice(blake3::hash(rom).as_bytes());
-    h[0x360..0x380].copy_from_slice(blake3::hash(boot_rom).as_bytes());
+    if !nds {
+        h[0x360..0x380].copy_from_slice(blake3::hash(boot_rom).as_bytes());
+    }
     // Crop fields, timer offset and packet_stream_end stay 0.
     h[0x7FC..0x800].copy_from_slice(b"RINA");
     h
 }
 
 /// One frame's input as the console's replay encoding stores it.
-fn encode_input(format: ReplayFormat, mask: u16) -> Vec<u8> {
+fn encode_input(format: ReplayFormat, mask: u32) -> Vec<u8> {
     match format.input_bytes {
         1 => vec![mask as u8],
-        _ => emu::Buttons(mask).to_gba_keys().to_le_bytes().to_vec(),
+        2 => emu::Buttons(mask).to_gba_keys().to_le_bytes().to_vec(),
+        _ => emu::Buttons(mask).to_nds_input().to_le_bytes().to_vec(),
     }
 }
 
 /// The packet stream: a keyframe holding `start_state`, then the frames of `inputs` (button masks
 /// as the driver pressed them).
-fn packets(format: ReplayFormat, start_state: &[u8], inputs: &[u16]) -> Vec<u8> {
+fn packets(format: ReplayFormat, start_state: &[u8], inputs: &[u32]) -> Vec<u8> {
     let mut p = Vec::with_capacity(start_state.len() + inputs.len() * 5 + 64);
     let first = inputs.first().copied().unwrap_or(0);
     p.push(PACKET_KEYFRAME);
@@ -85,7 +95,11 @@ fn packets(format: ReplayFormat, start_state: &[u8], inputs: &[u16]) -> Vec<u8> 
     for &mask in inputs {
         if mask != last {
             let data = encode_input(format, mask);
-            p.push(if data.len() == 1 { PACKET_CHANGE_INPUT_8 } else { PACKET_CHANGE_INPUT_16 });
+            p.push(match data.len() {
+                1 => PACKET_CHANGE_INPUT_8,
+                2 => PACKET_CHANGE_INPUT_16,
+                _ => PACKET_CHANGE_INPUT_32,
+            });
             p.extend_from_slice(&data);
             last = mask;
         }
@@ -103,7 +117,7 @@ pub fn write_shuckie_replay(
     machine: MachineKind,
     rom_path: &Path,
     start_state: &[u8],
-    inputs: &[u16],
+    inputs: &[u32],
 ) -> Result<()> {
     let rom_file_name = rom_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let format = game.backend.replay_format(machine);
@@ -227,7 +241,7 @@ mod tests {
     #[test]
     fn packets_round_trip() {
         let state: Vec<u8> = (0..300u32).map(|x| x as u8).collect();
-        let inputs = [0u16, 0, 0x10, 0x10, 0, 0x20, 0x20, 0x20, 0];
+        let inputs = [0u32, 0, 0x10, 0x10, 0, 0x20, 0x20, 0x20, 0];
         let (first, st, frames) = decode(&packets(GBC, &state, &inputs));
         assert_eq!(first, 0);
         assert_eq!(st, state);
@@ -245,6 +259,19 @@ mod tests {
         assert_eq!(&p[..4], &[PACKET_KEYFRAME, 1, 2, 0]);
         let tail = &p[p.len() - 15..];
         assert_eq!(tail, &[0x80, 1, 17, 0x82, 1, 0, 0x80, 1, 17, 0x82, 8, 0, 0x80, 1, 17][..]);
+    }
+
+    #[test]
+    fn nds_header_and_inputs() {
+        const NDS: ReplayFormat = ReplayFormat { console: CONSOLE_NDS, core: "melonDS", input_bytes: 4 };
+        let h = header(NDS, b"rom", b"", "4-Platinum v6.nds");
+        assert!(h[0x140..0x240].starts_with(b"4-Platinum v6.nds "));
+        assert!(h[0x360..0x380].iter().all(|&b| b == 0));
+        // A touch at (0x80, 0x30): pen bit 12, x and y in the top bytes.
+        let t = emu::Buttons::touch(0x80, 0x30).0;
+        let p = packets(NDS, &[9], &[0, t]);
+        let tail = &p[p.len() - 11..];
+        assert_eq!(tail, &[0x80, 1, 17, 0x83, 0x00, 0x10, 0x80, 0x30, 0x80, 1, 17][..]);
     }
 
     #[test]

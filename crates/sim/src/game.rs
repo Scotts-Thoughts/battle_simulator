@@ -16,17 +16,30 @@ pub enum GameKind {
     Crystal,
     Emerald,
     FireRed,
+    Platinum,
+    HeartGold,
+    SoulSilver,
 }
 
 impl GameKind {
-    pub const ALL: [GameKind; 6] =
-        [GameKind::Red, GameKind::Blue, GameKind::Yellow, GameKind::Crystal, GameKind::Emerald, GameKind::FireRed];
+    pub const ALL: [GameKind; 9] = [
+        GameKind::Red,
+        GameKind::Blue,
+        GameKind::Yellow,
+        GameKind::Crystal,
+        GameKind::Emerald,
+        GameKind::FireRed,
+        GameKind::Platinum,
+        GameKind::HeartGold,
+        GameKind::SoulSilver,
+    ];
 
     pub fn generation(self) -> u8 {
         match self {
             GameKind::Red | GameKind::Blue | GameKind::Yellow => 1,
             GameKind::Crystal => 2,
             GameKind::Emerald | GameKind::FireRed => 3,
+            GameKind::Platinum | GameKind::HeartGold | GameKind::SoulSilver => 4,
         }
     }
 
@@ -38,6 +51,9 @@ impl GameKind {
             GameKind::Crystal => "Pokémon Crystal",
             GameKind::Emerald => "Pokémon Emerald",
             GameKind::FireRed => "Pokémon FireRed",
+            GameKind::Platinum => "Pokémon Platinum",
+            GameKind::HeartGold => "Pokémon HeartGold",
+            GameKind::SoulSilver => "Pokémon SoulSilver",
         }
     }
 
@@ -50,6 +66,9 @@ impl GameKind {
             GameKind::Crystal => "crystal",
             GameKind::Emerald => "emerald",
             GameKind::FireRed => "firered",
+            GameKind::Platinum => "platinum",
+            GameKind::HeartGold => "heartgold",
+            GameKind::SoulSilver => "soulsilver",
         }
     }
 
@@ -65,8 +84,26 @@ impl GameKind {
         self.generation() == 3
     }
 
+    pub fn is_nds(self) -> bool {
+        self.generation() == 4
+    }
+
+    /// A Nintendo DS game by its 4-character game code (`CPUE`).
+    fn of_nds_code(code: &str) -> Option<GameKind> {
+        match code.get(..3)? {
+            "CPU" => Some(GameKind::Platinum),
+            "IPK" => Some(GameKind::HeartGold),
+            "IPG" => Some(GameKind::SoulSilver),
+            _ => None,
+        }
+    }
+
     /// Which game a ROM is, from its cartridge header.
     pub fn of_rom(rom: &[u8]) -> Option<GameKind> {
+        // Nintendo DS header: the logo's CRC16 (0xCF56) at 0x15C, the game code at 0x0C.
+        if rom.len() >= 0x200 && rom[0x15C..0x15E] == [0x56, 0xCF] {
+            return Self::of_nds_code(&String::from_utf8_lossy(&rom[0x0C..0x10]));
+        }
         if rom.len() >= 0xB0 && rom.get(0xB2) == Some(&0x96) {
             // Game Boy Advance header: title at A0, game code at AC.
             return match &rom[0xAC..0xAF] {
@@ -92,6 +129,9 @@ impl GameKind {
     /// Which game a save state belongs to, from the state's own record of its ROM (SameBoy's
     /// `INFO` block, mGBA's header).
     pub fn of_state(state: &[u8]) -> Option<GameKind> {
+        if let Some(info) = emu::nds::state_info(state) {
+            return Self::of_nds_code(&info.code);
+        }
         if let Some(info) = emu::gba::state_info(state) {
             return match info.code.get(..3) {
                 Some("BPE") => Some(GameKind::Emerald),
@@ -129,6 +169,17 @@ pub const KNOWN_ROMS: &[KnownRom] = &[
     KnownRom { game: GameKind::Emerald, version: "v1.6.0", sha1: "d0a6a4df592a43ab75215649bb5f2d693510d3be", file: "3-Emerald v1.6.0.gba", sym: "emerald-v1.6.0.syms" },
     // stp-pokefirered a57e77555.
     KnownRom { game: GameKind::FireRed, version: "v1.6.0", sha1: "f168cd06a2a5dd464b095f1d7eea2f0dd2a71b97", file: "3-FireRed v1.6.0.gba", sym: "firered-v1.6.0.syms" },
+    // stp-pokeplatinum fe8acf6fe (the release embeds patch version 5; HEAD makes a different ROM);
+    // symbols: `syms/nds_syms.py` on build/main.nef.xMAP (likewise HeartGold).
+    KnownRom { game: GameKind::Platinum, version: "v6", sha1: "0f9af20791aaee73a7b70d3edc1ef12b74e99648", file: "4-Platinum v6.nds", sym: "platinum-v6.syms" },
+    // stp-pokeheartgold 2026-05-30 build (build/heartgold.us/main.elf.xMAP).
+    KnownRom { game: GameKind::HeartGold, version: "v6", sha1: "bcff2568156694db0b19b09d96ec286b66aee0c6", file: "4-HeartGold v6.nds", sym: "heartgold-v6.syms" },
+    // The original cartridges. SoulSilver: pret pokeheartgold's soulsilver.us build has the same
+    // ARM9, ARM7, overlays and files (the ROM files differ outside them). Platinum (revision 0):
+    // pret pokeplatinum builds revision 1, which differs only in overlay 94 (the GTS), so its
+    // symbols hold for everything else.
+    KnownRom { game: GameKind::SoulSilver, version: "original", sha1: "0959fe9e64dc749382460f1ccf90996f5ef4088d", file: "originals/4-SoulSilver.nds", sym: "soulsilver.syms" },
+    KnownRom { game: GameKind::Platinum, version: "original", sha1: "c5072bf51a5ecc51ade99d3506c023f5bac3eeb3", file: "originals/4-Platinum.nds", sym: "platinum.syms" },
 ];
 
 /// Where the ROMs are on this PC.
@@ -177,11 +228,33 @@ impl Default for GamePaths {
 impl GamePaths {
     /// The default ROM and symbols for a game on this PC.
     pub fn for_game(game: GameKind) -> GamePaths {
-        let (rom, sym) = match known_rom(game) {
-            Some(k) => (Path::new(ROMS_DIR).join(k.file), syms_dir().join(k.sym)),
-            None => (PathBuf::new(), PathBuf::new()),
-        };
-        GamePaths { rom, sym, boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() }
+        match known_rom(game) {
+            Some(k) => GamePaths::for_known(k),
+            None => GamePaths { rom: PathBuf::new(), sym: PathBuf::new(), boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() },
+        }
+    }
+
+    pub fn for_known(k: &KnownRom) -> GamePaths {
+        GamePaths { rom: Path::new(ROMS_DIR).join(k.file), sym: syms_dir().join(k.sym), boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() }
+    }
+
+    /// The ROM and symbols a save state was made with: for a Nintendo DS game with several known
+    /// ROMs (your build and the original cartridge), the one whose cartridge header is the copy in
+    /// the state's RAM; otherwise the game's default.
+    pub fn for_state(game: GameKind, state: &[u8]) -> GamePaths {
+        let header = emu::nds::main_ram_of(state).map(|ram| &ram[0x3F_FE00..0x3F_FE00 + 0x160]);
+        let candidates: Vec<&KnownRom> = KNOWN_ROMS.iter().filter(|k| k.game == game).collect();
+        if let (Some(header), true) = (header, candidates.len() > 1) {
+            for k in &candidates {
+                let path = Path::new(ROMS_DIR).join(k.file);
+                let mut start = [0u8; 0x160];
+                let read = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start));
+                if read.is_ok() && start[..] == header[..] {
+                    return GamePaths::for_known(k);
+                }
+            }
+        }
+        GamePaths::for_game(game)
     }
 
     /// Work out the paths from whatever was given: the ROM if given (else the game's default ROM,
@@ -200,11 +273,14 @@ impl GamePaths {
                 let game = match game.or_else(|| state.and_then(GameKind::of_state)) {
                     Some(g) => g,
                     None if state.is_some() => bail!(
-                        "cannot tell which game this save state is for; pass --game (red, blue, yellow, crystal, emerald, firered) or --rom"
+                        "cannot tell which game this save state is for; pass --game (red, blue, yellow, crystal, emerald, firered, platinum, heartgold, soulsilver) or --rom"
                     ),
                     None => GameKind::Crystal,
                 };
-                GamePaths::for_game(game).rom
+                match state {
+                    Some(st) if state.and_then(GameKind::of_state) == Some(game) => GamePaths::for_state(game, st).rom,
+                    _ => GamePaths::for_game(game).rom,
+                }
             }
         };
         let sym = match sym {
@@ -242,12 +318,13 @@ impl Game {
     pub fn load(paths: &GamePaths) -> Result<Game> {
         let rom = emu::read_file(&paths.rom).context("loading the ROM")?;
         let kind = GameKind::of_rom(&rom).ok_or_else(|| {
-            anyhow!("{} is not a ROM the simulator knows (Red, Blue, Yellow, Crystal, Emerald or FireRed)", paths.rom.display())
+            anyhow!("{} is not a ROM the simulator knows (Red, Blue, Yellow, Crystal, Emerald, FireRed, Platinum, HeartGold or SoulSilver)", paths.rom.display())
         })?;
         let backend: Box<dyn Backend> = match kind.generation() {
             1 => Box::new(crate::gen1::Gen1::load(kind, &rom, paths)?),
             2 => Box::new(crate::gen2::Gen2::load(&rom, paths)?),
-            _ => Box::new(crate::gen3::Gen3::load(kind, &rom, paths)?),
+            3 => Box::new(crate::gen3::Gen3::load(kind, &rom, paths)?),
+            _ => Box::new(crate::gen4::Gen4::load(kind, &rom, paths)?),
         };
         let data = backend.dex().clone();
         Ok(Game { kind, paths: paths.clone(), rom, data, backend })
@@ -264,7 +341,13 @@ impl Game {
 
     /// The machine a new game (or a fixture) starts on: what Super Shuckie uses on this PC.
     pub fn default_machine_kind(&self) -> MachineKind {
-        if self.kind.is_gba() { MachineKind::Gba } else { MachineKind::Cgb }
+        if self.kind.is_nds() {
+            MachineKind::Nds
+        } else if self.kind.is_gba() {
+            MachineKind::Gba
+        } else {
+            MachineKind::Cgb
+        }
     }
 }
 
@@ -273,7 +356,7 @@ pub fn boot_rom_for(kind: MachineKind, paths: &GamePaths) -> Result<Vec<u8>> {
     let path: PathBuf = match kind {
         MachineKind::Cgb => paths.boot_rom.clone(),
         MachineKind::Dmg | MachineKind::Sgb2 => emu::DMG_BOOT_ROM_PATH.into(),
-        MachineKind::Gba => return Ok(Vec::new()),
+        MachineKind::Gba | MachineKind::Nds => return Ok(Vec::new()),
     };
     emu::read_file(&path).with_context(|| format!("loading the boot ROM for {kind:?}"))
 }

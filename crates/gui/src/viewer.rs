@@ -19,6 +19,19 @@ pub const SPEEDS: [(u32, &str); 6] = [(1, "1x"), (2, "2x"), (4, "4x"), (8, "8x")
 
 /// Frames between checkpoints (about two seconds of game time; 116 KB each).
 const CHECKPOINT_EVERY: u64 = 120;
+/// For machines whose states are large (a melonDS state is about 20 MB), fewer checkpoints: a
+/// seek then re-emulates up to this many frames, about a second.
+const CHECKPOINT_EVERY_LARGE: u64 = 600;
+
+/// Frames emulated after restoring a checkpoint before a frame is shown: melonDS draws the 3D
+/// layer (Generation 4 draws battle Pokémon with it) a frame late, so the first frame after a
+/// restore lacks it.
+const SETTLE: u64 = 2;
+
+/// How often to keep a checkpoint for states of `state_len` bytes.
+fn checkpoint_every(state_len: usize) -> u64 {
+    if state_len > 4 << 20 { CHECKPOINT_EVERY_LARGE } else { CHECKPOINT_EVERY }
+}
 const FRAME_RATE: f64 = 59.7275;
 
 #[derive(Copy, Clone, PartialEq, Eq, Default)]
@@ -111,9 +124,10 @@ struct Player<'g> {
     machine: MachineKind,
     game: &'g Game,
     rom_path: PathBuf,
-    inputs: Vec<u16>,
-    /// `checkpoints[k]` is the state at position `k * CHECKPOINT_EVERY`; `[0]` is the start state.
+    inputs: Vec<u32>,
+    /// `checkpoints[k]` is the state at position `k * every`; `[0]` is the start state.
     checkpoints: Vec<Vec<u8>>,
+    every: u64,
     turn_starts: Vec<u64>,
     pos: u64,
     playing: bool,
@@ -146,12 +160,13 @@ impl Player<'_> {
         self.pos += 1;
     }
 
-    /// Jump to position `p` (clamped to `1..=n`): restore the checkpoint before it and run up to it.
+    /// Jump to position `p` (clamped to `1..=n`): restore the checkpoint at least [`SETTLE`]
+    /// frames before it (or the start) and run up to it.
     fn seek(&mut self, p: u64) {
         let p = p.clamp(1, self.n().max(1));
-        let k = ((p - 1) / CHECKPOINT_EVERY) as usize;
+        let k = (p.saturating_sub(SETTLE) / self.every) as usize;
         self.emu.restore(&self.checkpoints[k]);
-        self.pos = k as u64 * CHECKPOINT_EVERY;
+        self.pos = k as u64 * self.every;
         while self.pos < p {
             self.advance();
         }
@@ -469,6 +484,7 @@ fn run_thread(
 
     // Phase 1: simulate, collecting checkpoints and where each turn starts.
     let start_state = driver.start_state(emu.as_mut(), job.index);
+    let every = checkpoint_every(start_state.len());
     let mut checkpoints = vec![start_state];
     let mut turn_starts: Vec<u64> = vec![0];
     let mut hook = |e: &dyn Machine, pr: &RunProgress| -> bool {
@@ -479,7 +495,7 @@ fn run_thread(
         while turn_starts.len() <= pr.turn as usize {
             turn_starts.push(pr.frame - 1);
         }
-        if pr.frame.is_multiple_of(CHECKPOINT_EVERY) {
+        if pr.frame.is_multiple_of(every) {
             checkpoints.push(e.save_state());
         }
         if pr.frame.is_multiple_of(64) {
@@ -510,6 +526,7 @@ fn run_thread(
         rom_path: job.rom_path.clone(),
         inputs,
         checkpoints,
+        every,
         turn_starts,
         pos: 0,
         playing: true,
@@ -603,4 +620,96 @@ pub fn turn_log_ui(ui: &mut egui::Ui, game: &Game, rec: &RunRecord, current: Opt
         }
     });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::game::GamePaths;
+
+    /// The viewer's player without a window, on a Generation 4 battle (both screens, 20 MB states,
+    /// a checkpoint every 600 frames): pause, then seek as the controls do, including just after
+    /// a checkpoint; every published frame must be the one a straight playback of the recorded
+    /// buttons shows at that position. (Not position 1: the first frame after the start state
+    /// shows whatever 3D layer the emulator drew last, there and in the straight playback alike.)
+    /// Skips without the ROM or the battle state.
+    #[test]
+    fn ds_seeks_show_the_frames_of_a_straight_playback() {
+        let state_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gen4/platinum-rival-burmy.save_state");
+        let Ok(state) = std::fs::read(&state_path) else {
+            eprintln!("skipping: {} is missing", state_path.display());
+            return;
+        };
+        let paths = GamePaths::resolve(None, None, None, None, Some(&state)).unwrap();
+        let Ok(game) = Game::load(&paths) else {
+            eprintln!("skipping: no Platinum ROM");
+            return;
+        };
+        let p = sim::prepare(&game, &state, &Default::default()).unwrap();
+        let (strategy, _) = sim::load_strategy("Starly: Tackle\nChimchar: Tackle", &game, &p.info).unwrap();
+        let game = Arc::new(game);
+        let snapshot = Arc::new(p.snapshot);
+        let job = ViewerJob {
+            game: game.clone(),
+            strategy: strategy.clone(),
+            snapshot: snapshot.clone(),
+            machine: p.machine,
+            config: RunConfig::default(),
+            seed: 3,
+            index: 0,
+            rom_path: paths.rom.clone(),
+            state_path,
+        };
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = {
+            let (shared, stop, speed) = (shared.clone(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+            std::thread::spawn(move || run_thread(job, shared, speed, stop, rx, egui::Context::default(), None))
+        };
+        let wait = |done: &dyn Fn(&Shared) -> bool| {
+            let t = Instant::now();
+            while !done(&shared.lock().unwrap()) {
+                assert!(t.elapsed() < Duration::from_secs(300), "the viewer thread did not get there");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&|s| s.phase == Phase::Playing);
+        tx.send(Cmd::Toggle).unwrap();
+        wait(&|s| !s.playing);
+        let (n, inputs) = {
+            let s = shared.lock().unwrap();
+            (s.n, s.record.as_ref().unwrap().inputs.clone().unwrap())
+        };
+        assert!(n > 1300, "a battle of {n} frames is too short for this test");
+        let positions = [2, 3, 599, 600, 601, 602, 1200, 1201, 1202, 1203, n / 2, n];
+
+        // The straight playback: the same start state, rendering on throughout.
+        let driver = Driver { game: &game, strategy: &strategy, snapshot: &snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 3 };
+        let mut emu = driver.emulator();
+        let start = driver.start_state(emu.as_mut(), 0);
+        emu.restore(&start);
+        emu.set_rendering(true);
+        let mut want = std::collections::BTreeMap::new();
+        let mut buf = Vec::new();
+        for (pos, &b) in (1..=n).zip(&inputs) {
+            emu.run_frame(Buttons(b));
+            if positions.contains(&pos) {
+                argb_to_rgba(emu.frame_pixels(), &mut buf);
+                want.insert(pos, buf.clone());
+            }
+        }
+
+        // Seek in an order that goes back and forth.
+        for &pos in positions.iter().rev().chain(positions.iter()) {
+            let before = shared.lock().unwrap().frame_no;
+            tx.send(Cmd::Seek(pos)).unwrap();
+            wait(&|s| s.frame_no > before);
+            let s = shared.lock().unwrap();
+            assert_eq!((s.pos, s.frame_size), (pos, (256, 384)));
+            let differing = s.frame.chunks_exact(4).zip(want[&pos].chunks_exact(4)).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "after seeking to {pos} of {n}, {differing} pixels differ from the straight playback");
+        }
+        drop(tx);
+        thread.join().unwrap();
+    }
 }

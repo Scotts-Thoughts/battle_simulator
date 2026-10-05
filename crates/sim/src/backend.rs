@@ -27,6 +27,8 @@ pub enum MachineKind {
     Sgb2,
     /// Game Boy Advance (mGBA).
     Gba,
+    /// Nintendo DS (melonDS).
+    Nds,
 }
 
 impl MachineKind {
@@ -35,7 +37,7 @@ impl MachineKind {
             MachineKind::Cgb => Some(emu::Model::Cgb0),
             MachineKind::Dmg => Some(emu::Model::DmgB),
             MachineKind::Sgb2 => Some(emu::Model::Sgb2),
-            MachineKind::Gba => None,
+            MachineKind::Gba | MachineKind::Nds => None,
         }
     }
 
@@ -188,7 +190,7 @@ pub struct SideState {
     /// The last move this side used (0 = none since it came in).
     pub last_move: u16,
     /// Screens and volatile conditions that hold (bits from [`flag_bit`]).
-    pub flags: u32,
+    pub flags: u64,
     pub item: u16,
 }
 
@@ -197,7 +199,7 @@ fn ser_status<S: serde::Serializer>(s: &StatusKind, ser: S) -> Result<S::Ok, S::
 }
 
 /// The bit of `flag` in [`SideState::flags`].
-pub fn flag_bit(flag: Flag) -> u32 {
+pub fn flag_bit(flag: Flag) -> u64 {
     1 << (flag as u32)
 }
 
@@ -373,6 +375,11 @@ pub trait Backend: Send + Sync {
     /// Instant text, animations off, SET battle style: timing only.
     fn apply_speed_flags(&self, m: &mut dyn Machine);
     fn in_battle(&self, m: &dyn Machine) -> bool;
+    /// The trainer id of the trainer battle running, if one is (for finding battles in replays;
+    /// `None` where not supported).
+    fn battle_trainer(&self, _m: &dyn Machine) -> Option<u16> {
+        None
+    }
     /// In battle and waiting at one of the player's menus (the state was saved mid-battle).
     fn at_menu(&self, m: &dyn Machine) -> bool;
     /// From the start of the battle, press B through the intro until the very top of turn 1,
@@ -392,6 +399,12 @@ pub trait Backend: Send + Sync {
     /// Skin), and the game then calls it a draw, which it treats as a defeat.
     fn waits_for_verdict(&self) -> bool {
         false
+    }
+    /// The longest random wait at a menu in authentic mode when `--max-delay` is not given. The
+    /// waits spread presses over the RNG states a player hits where the RNG moves with time;
+    /// Generation 4's battle RNG ignores time, so it does not wait.
+    fn default_max_delay(&self) -> u16 {
+        120
     }
     /// Whether `--turbo` (fixed waits shortened in ROM) exists for this game.
     fn turbo_supported(&self) -> bool {

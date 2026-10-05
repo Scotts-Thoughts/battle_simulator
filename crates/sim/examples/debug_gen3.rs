@@ -43,7 +43,7 @@ fn main() -> anyhow::Result<()> {
             println!("frame {}: {line}", pr.frame);
             last = line;
         }
-        if pr.frame >= from && pr.frame % 600 == 0 {
+        if pr.frame >= from && pr.frame.is_multiple_of(600) {
             let ip = g.read_u32(instr);
             println!(
                 "  frame {}: callback2 {} main {} controller0 {} controller1 {} exec flags {:08x} script {} op {:02x} (at {})",

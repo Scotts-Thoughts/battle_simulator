@@ -10,20 +10,28 @@ why. Built for solo-challenge planning against your patched builds:
 | Pokémon Yellow | `1-Yellow v1.0.1.gbc` | the same |
 | Pokémon Crystal | `2-Crystal v2.2.1.gbc` | Game Boy Color, SameBoy |
 | Pokémon Emerald, FireRed | `3-Emerald v1.6.0.gba`, `3-FireRed v1.6.0.gba` | Game Boy Advance, mGBA |
+| Pokémon Platinum, HeartGold | `4-Platinum v6.nds`, `4-HeartGold v6.nds` | Nintendo DS, melonDS |
+| Pokémon SoulSilver, Platinum (original cartridges) | `originals-SoulSilver.nds`, `originals-Platinum.nds` | the same; symbols from the pret decomps' builds |
 
-See `PLAN.md` for the design (written for Crystal; the other games follow it).
+See `PLAN.md` for the design (written for Crystal; the other games follow it) and `PLAN-gen4.md`
+for Generation 4.
 
 The emulators are Super Shuckie's own, set up the same way, so a Super Shuckie `.save_state` loads
 as it is: SameBoy through the vendored `safeboy` crate (CGB-0 with Super Shuckie's fast boot ROM,
 accurate RTC; DMG-B and SGB2 for Game Boy games saved in those modes), and mGBA 0.10.5 linked
 from the same `libmgba.a` Super Shuckie builds (BIOS skipped with mGBA's built-in BIOS, RTC on a
-fake epoch). Trainer AI, AI item use, badge boosts, mid-battle level-ups and every bug and patch
-change come from the ROM itself.
+fake epoch), and melonDS 1.1 through Super Shuckie's own `melonds-rs` wrapper and the
+`libcore.a` its build made (FreeBIOS, generated firmware, direct boot, JIT off). Trainer AI, AI
+item use, badge boosts, mid-battle level-ups and every bug and patch change come from the ROM
+itself.
 
 **Which game** is read from the save state (the ROM title SameBoy records, the game code in
-mGBA's header), so `--game` is only needed where there is no state (`fixture`, `trainers`). The
+mGBA's header, the copy of the cartridge header a DS keeps in RAM), so `--game` is only needed
+where there is no state (`fixture`, `trainers`). The
 ROM is then this PC's copy of that game, and its symbols the file in `syms/` that matches the
-ROM's SHA-1. `--rom` and `--sym` override both (see Commands).
+ROM's SHA-1. For Platinum, with two ROMs, a state picks the one whose cartridge header it holds;
+without a state `--game platinum` means your v6 build, and `--rom originals-Platinum.nds` the
+original. `--rom` and `--sym` override both (see Commands).
 
 ## Quick start
 
@@ -79,8 +87,10 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. |
 | `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer, `--turn T` starts playback at turn *T*. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
-| `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. |
+| `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
+| `battlesim battles --replay R [--save DIR]` | Generation 4: every trainer battle in a Super Shuckie replay (trainer number, name, party, when); `--save` also writes each battle's start state into DIR. |
+| `battlesim from-replay --replay R --trainer N [--nth K] --out S` | Generation 4: a save state at the start of the battle against trainer *N* (the *K*th if you fought them more than once), exactly as you played up to it: your party, items and levels, the trainer's real party. Then `inspect`/`run` it like any state. |
 
 `--rom`, `--sym` and `--boot-rom` override the default paths on this PC (the ROMs in
 `A:\Dropbox\stp-projects\programs\roms`, the symbol files in `syms/`, Super Shuckie's
@@ -266,11 +276,16 @@ Per game:
 | Red, Blue, Yellow | `hRandomAdd`/`hRandomSub`, and the divider's phase (below) | every `rDIV` read inside `Random` returns a host random byte | the first `MainInBattleLoop`; the enemy picks its move after you |
 | Crystal | `hRandomAdd`/`hRandomSub` | the same | `BattleTurn`, before the enemy AI picks its first move |
 | Emerald, FireRed | `gRngValue` (the 32-bit LCG state), and `gRandomTurnNumber` (turn 1's Quick Claw roll, drawn before the snapshot) | a hook on `Random` replaces `gRngValue` with a host random value before every call | `gBattleMainFunc` becoming `HandleTurnActionSelectionState`, before the AI chooses |
+| Platinum, HeartGold | the battle's own LCG (`BattleSystem+0x2448`), and `speedRand` (turn 1's Quick Claw rolls) | the battle's LCG gets a fresh host random seed before every frame | the controller starting command selection with turn 0, before the AI chooses |
 
 The Game Boy Advance games advance their RNG every frame (their VBlank handler calls `Random`),
 so the waits there spread the battle over the whole RNG cycle; on the Game Boy the RNG bytes
-accumulate the divider every frame. Each battle's host PRNG is derived from (seed, battle index)
-only, so results do not depend on thread scheduling.
+accumulate the divider every frame. Generation 4 is different: the battle has its own LCG that
+moves only when the battle logic draws from it, never with time, so when you press a button
+cannot change what happens. The waits would add nothing there, so Generation 4 does not wait
+(`--max-delay` still adds them), and the same seed gives the same battle, roll for roll, whatever
+the waits. Each battle's host PRNG is derived from (seed, battle index) only, so results do not
+depend on thread scheduling.
 
 ### What the gate found (this changed the design)
 
@@ -326,6 +341,25 @@ Explosion/Self-Destruct, fixed damage (Seismic Toss, Night Shade, Dragon Rage, S
 Fang), OHKO moves and multi-hit moves are handled. Refused: Psywave, Present, Magnitude,
 Reversal/Flail, Counter, Mirror Coat, Triple Kick, Rollout, Fury Cutter, Future Sight, Beat Up.
 
+**Platinum, HeartGold** (`crates/gen4/src/damage.rs`): Platinum's `BattleSystem_CalcMoveDamage`
+step for step (HeartGold's copy has the same arithmetic): power modifiers (Technician after Charge,
+type-boosting items and plates, Muscle Band/Wise Glasses, the orbs, Thick Fat, Heatproof, Dry
+Skin, Rivalry, Iron Fist, Mud/Water Sport, the pinch abilities), stat modifiers (Choice items,
+Soul Dew, DeepSeaTooth/Scale, Light Ball, Metal Powder, Thick Club, Huge/Pure Power, Slow Start,
+Hustle, Guts, Marvel Scale, Solar Power, Flower Gift, sandstorm for Rock types), Simple and
+Unaware, critical hits skipping the attacker's drops, the defender's boosts and both screens,
+burn, weather, Flash Fire; then ×crit (×3 with Sniper), Life Orb, the Metronome item; **then the
+roll**, and only after it STAB (Adaptability) and the type chart row by row in the game's order
+with its own rounding (Foresight/Scrappy, Iron Ball, Roost, Gravity, Miracle Eye, Levitate,
+Magnet Rise, Wonder Guard, Filter/Solid Rock, Expert Belt, Tinted Lens). Variable power: Flail,
+Reversal, Return, Frustration, Hidden Power, Eruption, Water Spout, Wring Out, Crush Grip, Gyro
+Ball, Low Kick, Grass Knot, Punishment, Trump Card, Brine, Facade, Weather Ball (fog included),
+Rollout, Ice Ball, Fury Cutter, Natural Gift, Fling, SmellingSalt, Wake-Up Slap, hits on Fly,
+Dig, Dive and Minimize targets, Reckless; as ranges Magnitude, Present, Psywave and the moves
+doubled by what happens earlier in the turn (Payback, Revenge, Avalanche, Assurance, Pursuit).
+Fixed damage, OHKO moves, multi-hit moves and Spit Up (no roll) are handled. Refused: Counter,
+Mirror Coat, Metal Burst, Bide, Future Sight, Doom Desire, Beat Up.
+
 **Red, Blue, Yellow**: the same structure with Generation 1's rules: one Special stat, critical
 hits on the party's unmodified stats (doubling the level), Reflect/Light Screen doubling the
 defense, Explosion halving it, the /4 scaling of large stats, STAB, the type chart entry by entry
@@ -374,7 +408,22 @@ and agree with what the script set.
   comparisons). Details and every RNG measurement are in `docs/verification.md`.
 - Super Shuckie: an exported Emerald replay parses in Super Shuckie's own replay reader, and plays
   through Super Shuckie's own mGBA wrapper to the same RAM as in the simulator (compared every
-  1,000 frames to the end).
+  1,000 frames to the end). An exported Platinum battle reads back with Super Shuckie's replay
+  reader (console, core, inputs) and plays on melonDS to byte-identical RAM.
+- Generation 4 (`cargo test --release -p sim --test gen4`; the battle states come from your
+  replays, see `battles --save`): the analytic Thunder test in both modes, with the same seed
+  giving identical battles whatever the menu waits; battles finishing, replaying from their inputs
+  alone and from (seed, index); a reused core playing a battle to the same RAM as a fresh one;
+  fixtures on all four DS ROMs, from a new game and (your v6 builds) from your battery save (the
+  trainer's party as in the ROM, ours as specified, battles to the end, every hit matching the
+  calculator); the export check above; and, as long runs (`-- --ignored`), 1,000 battles without
+  a stall, the calculator against the game on every trainer battle of your Torterra and Meganium
+  runs, and `fixture` against every single-battle trainer of every DS ROM (your v6 builds so far:
+  Platinum 899, HeartGold 712, no failures). `cargo test -p gen4` also checks the stat formula against every trainer
+  Pokémon in those battle states (730, all equal), and `cargo test -p gui` plays a Platinum
+  battle in the viewer without a window: every seek shows exactly the frame of a straight
+  playback (both screens). Calibration so far: Platinum's Rival battle 354/354 hits,
+  HeartGold's Bugsy 157/157, 0 mismatches.
 
 ## Performance
 
@@ -392,7 +441,13 @@ authentic mode, all cores:
 - One thread runs SameBoy at 2,000–2,500 frames/s (Crystal, Red: 35–40x real time) and mGBA at
   about 3,200 (about 50x); all 24 cores give about 17.5x (Game Boy) to 19x (Game Boy Advance) one
   thread.
-- `--turbo` (opt-in, Game Boy games): cuts every fixed `DelayFrames` wait to one frame in the
+- Generation 4 is far slower: melonDS runs a battle at about 700 frames/s on one thread (one
+  thread: Platinum's Rival battle, 4,015 frames, 0.18 battles/s; HeartGold's Bugsy, 2,013 frames,
+  0.34 battles/s). With both screens drawn, as Super Shuckie does, 24 threads give 7,064 frames/s,
+  15.4x one thread; the all-core battle speed is still to be measured. Each core takes about
+  220 MB (about 5 GB on every core).
+- `--turbo` (opt-in, Game Boy games; not for Generation 4, where instant battle text hung every
+  battle): cuts every fixed `DelayFrames` wait to one frame in the
   in-memory ROM; 1.15–1.28x faster, and its win rate fell inside normal mode's 95% interval on
   all three Crystal examples (the plan's condition for shipping it).
 - Ideal mode: about 20% slower on the Game Boy (a callback on every divider read), no slower in
@@ -413,25 +468,34 @@ Details: `docs/verification.md`.
   (`A:\Programs\supershuckie\mgba-rs\mgba\include`, or `BATTLESIM_MGBA_SRC`) and linked with the
   `libmgba.a` Super Shuckie builds (`A:\Programs\supershuckie\build\mgba`, or
   `BATTLESIM_MGBA_LIB`), so both tools always run the same mGBA.
+- melonDS: Super Shuckie's `melonds-rs` crate by path with its `link-cores` feature, which links
+  the `libcore.a`/`libteakra.a` in `A:\Programs\supershuckie\build\melonDS` (or
+  `SUPERSHUCKIE_BUILD_DIR`) and the C++ runtime. Super Shuckie's replay reader
+  (`supershuckie-replay-recorder`) is used by path the same way.
 
 ## Layout
 
 ```
 crates/
   emu/       the machines: SameBoy (gb.rs: state, frames, input, memory views, breakpoints, RNG
-             override) and mGBA (gba.rs and shim/gba_shim.c: state, frames, input, memory,
-             code hooks), behind one Machine trait
+             override), mGBA (gba.rs and shim/gba_shim.c: state, frames, input, memory,
+             code hooks) and melonDS (nds.rs: state, frames, buttons and touch, memory), behind
+             one Machine trait
   gen1/      Red/Blue/Yellow: .sym lookups, ROM tables, battle state, menu detection, damage
              calculator, fixture builder
   crystal/   Crystal: the same
   gen3/      Emerald/FireRed: symbol list, ROM tables, Pokémon data, battle state, menus (the
              battle controllers), damage calculator, fixture builder
+  gen4/      Platinum/HeartGold/SoulSilver: the DS ROM's file system (NARC, overlays, backward LZ), message
+             banks, overlay-aware symbol list, ROM tables, Pokémon data, battle state, damage
+             calculator, fixture builder
   strategy/  .strat parser, syntax tree, printer, validator, executor (no emulator dependency)
   sim/       the Backend trait and one backend per generation, battle driver, opening/snapshot,
              parallel runner, statistics, calibration, Super Shuckie replays
   cli/       battlesim
   gui/       battlesim-gui (egui)
-syms/        the symbols of the shipped ROMs, and elf_syms.py
+syms/        the symbols of the shipped ROMs, elf_syms.py (GBA) and nds_syms.py (DS, from the
+             build's xMAP, with each symbol's overlay)
 strategies/  the three examples from the brief
 issues/      issues reported from the app (F12), and Claude's fix notes
 .claude/skills/issues/  the /issues skill that works through them
@@ -456,5 +520,23 @@ tests/fixtures/  states built from your save (git-ignored; see its README)
 - The stp Game Boy Advance builds store Pokémon data unencrypted and in a fixed order; the tool
   reads which way a build does it from its code (`DecryptBoxMon`, `GetSubstruct`), so retail-style
   builds work too.
-- License: `safeboy`/SameBoy are GPL-3.0 and mGBA is MPL-2.0, so this tool is GPL-3.0 if
-  distributed.
+- Generation 4: menus are answered on the touch screen. Double and tag battles are refused. After
+  a knockout the trainer's AI picks the replacement, so `inspect` lists only the lead as certain.
+  `fixture --trainer` starts the battle the way a trainer who spots you does: for one frame the
+  game's trainer-sight check is replaced by a short routine that sets the battle up through the
+  game's own functions (`Encounter_NewVsTrainer`'s calls), so the trainer's party is the one the
+  game builds; the original code is back before the state is saved. Platinum and HeartGold are
+  the stp v6 builds; SoulSilver and Platinum also run as the original cartridges (encrypted
+  Pokémon data; symbols from pret's builds, which match their code: SoulSilver in every file,
+  Platinum revision 1 against your revision 0 in all but the GTS overlay). HeartGold's original
+  cartridge has no matching build on this PC, and Diamond/Pearl are not set up (see
+  `PLAN-gen4.md`).
+- Generation 4 memory: a melonDS core takes about 220 MB, so a run on every core holds about 5 GB.
+  The cores are kept and reused once a run ends (the GUI holds them until you switch to another
+  game): melonDS leaks 32 MB for every core destroyed while more than four exist (its JIT code
+  memory, allocated even with the JIT off, is freed with a call Windows refuses), which tore
+  through 23 GB in a few minutes of the night's calibration sweep before pooling. Generation 4 strategy conditions include
+  `stealth_rock`, `toxic_spikes`, `tailwind`, `lucky_chant`, `gravity`, `trick_room`,
+  `heal_block`, `embargo`, `magnet_rise`, `aqua_ring`, `ingrain`, `taunted` and `weather == fog`.
+- License: `safeboy`/SameBoy and melonDS are GPL-3.0 and mGBA is MPL-2.0, so this tool is
+  GPL-3.0 if distributed.

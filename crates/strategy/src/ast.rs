@@ -168,6 +168,8 @@ pub enum WeatherKind {
     Sand,
     /// Generation 3 on.
     Hail,
+    /// Generation 4 (Platinum's fog; Weather Ball doubles in it, Solar Beam halves).
+    Fog,
 }
 
 impl WeatherKind {
@@ -178,6 +180,7 @@ impl WeatherKind {
             "sun" => WeatherKind::Sun,
             "sand" | "sandstorm" => WeatherKind::Sand,
             "hail" => WeatherKind::Hail,
+            "fog" => WeatherKind::Fog,
             _ => return None,
         })
     }
@@ -207,6 +210,19 @@ pub enum Flag {
     Protected,
     Flinched,
     Trapped,
+    // Generation 4 on.
+    StealthRock,
+    ToxicSpikes,
+    Tailwind,
+    LuckyChant,
+    Gravity,
+    TrickRoom,
+    HealBlock,
+    Embargo,
+    MagnetRise,
+    AquaRing,
+    Ingrain,
+    Taunted,
 }
 
 impl Flag {
@@ -233,6 +249,18 @@ impl Flag {
             "protected" | "protect" => Flag::Protected,
             "flinched" => Flag::Flinched,
             "trapped" | "cant_run" => Flag::Trapped,
+            "stealth_rock" => Flag::StealthRock,
+            "toxic_spikes" => Flag::ToxicSpikes,
+            "tailwind" => Flag::Tailwind,
+            "lucky_chant" => Flag::LuckyChant,
+            "gravity" => Flag::Gravity,
+            "trick_room" => Flag::TrickRoom,
+            "heal_block" | "heal_blocked" => Flag::HealBlock,
+            "embargo" | "embargoed" => Flag::Embargo,
+            "magnet_rise" => Flag::MagnetRise,
+            "aqua_ring" => Flag::AquaRing,
+            "ingrain" | "ingrained" => Flag::Ingrain,
+            "taunted" | "taunt" => Flag::Taunted,
             _ => return None,
         })
     }

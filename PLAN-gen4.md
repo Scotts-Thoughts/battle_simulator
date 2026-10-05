@@ -13,7 +13,7 @@ covers what Generation 4 adds or changes.
 | HeartGold (your patch) | `4-HeartGold v6.nds` | `A:\decomps\stp-pokeheartgold\build\heartgold.us` (byte-identical) | Second: same engine, less decompiled |
 | SoulSilver | `originals\4-SoulSilver.nds` (unpatched) | `A:\decomps\pokeheartgold\build\soulsilver.us` (pret target) | Third: unpatched, so encrypted party data |
 | Platinum (unpatched) | `originals\4-Platinum.nds` (rev 0; matches neither pret hash) | `A:\decomps\pokeplatinum\build` is rev 1; the revisions differ only in the GTS overlay, so battle addresses are the same | Third |
-| Diamond, Pearl | `originals\4-Diamond.nds`, `4-Pearl.nds` (rev 5) | **none on this PC** | Last, and only with a decomp (§9, decision 2) |
+| Diamond, Pearl | `originals\4-Diamond.nds`, `4-Pearl.nds` (rev 5) | **none on this PC** | Not yet (§9, decision 2) |
 
 The tool surface stays the same for every game: `inspect`, `check`, `run`, `replay`, `calibrate`,
 `fixture`, `trainers`, the GUI, and Super Shuckie replays. Trainer battles only, single battles
@@ -103,9 +103,9 @@ Generation 4 is the simplest case so far, because the battle RNG ignores time.
   enemy's command state is already 13 or 14) and warns, rather than silently fixing the enemy's
   first move.
 - **Waits:** timing cannot change outcomes (the LCG only moves on logic), so the random waits at
-  menus buy nothing here. I propose a default wait of 0 for Generation 4 (decision 4). This also
-  allows a stronger test than `calibrate --compare-modes`: the same seed played with different
-  waits must give the same battle, roll for roll.
+  menus buy nothing here. Generation 4 defaults to no waits (decision 4). This also allows a
+  stronger test than `calibrate --compare-modes`: the same seed played with different waits must
+  give the same battle, roll for roll.
 - **Ideal**: reseed BattleSystem+0x2448 with fresh host randomness before every frame (the
   existing `before_frame` hook). Calls within one frame then follow the game's own LCG, and every
   frame is independent. No code patch is needed. If the statistical gate ever asks for one fresh
@@ -256,6 +256,12 @@ must be torn down first, through the encounter task.
   `tests\fixtures`; decision 3), `fixture --sav`, and a new game if mashing through the intro works
   as it did in Generation 3. Your patch already shortens the intro (title-screen and info-menu
   changes, Rowan's Poké Ball on any key, default names "Scott").
+- **States from your replays:** a Super Shuckie replay holds keyframes (full states) and every
+  input. Super Shuckie's own `supershuckie-replay-recorder` crate (by path, like `melonds-rs`)
+  reads them, so playing a replay's inputs from the keyframe before a battle up to the battle's
+  first turn gives a state at that battle with your real party. Your 26 Platinum and 4 HeartGold
+  replays cover the gym leaders and other bosses of your solo runs. That is the best source for
+  the calibration sweep and for real-battle tests.
 - **Party writer:** Generation 4's 236-byte party format. Plaintext A,B,C,D in your builds,
   encrypted for unpatched ROMs, with the checksum and the stats (nature included) computed. Badges
   are bitmasks at known save offsets (Platinum one byte; HGSS Johto and Kanto).
@@ -284,10 +290,11 @@ The levers, all timing-only:
 - **Random waits:** none (§3.3).
 - **Turbo (opt-in):** instant text and faster HP bars as in-memory patches. In Generation 4 timing
   cannot touch the RNG, so this is safer than on the Game Boy. It still must keep the win rate
-  inside normal mode's interval, and replays need it off.
+  inside normal mode's interval, and replays need it off. Built only if it comes out clean
+  (decision 5).
 - **Threads:** as many as memory allows.
 
-Long runs use every core; I will ask before starting any (decision 6).
+Long runs that use every core happen only between 2am and 6am (decision 6).
 
 ### 3.11 Replays and the viewer
 
@@ -325,7 +332,9 @@ recorded before the change.
 
 ## 5. Phases
 
-Each phase ends with something runnable and an acceptance check.
+Each phase ends with something runnable and an acceptance check. Checks that need long all-core
+runs (Phase 2's 1,000 runs, Phase 4's sweep, Phase 8's comparisons, the full test suite) run
+between 2am and 6am.
 
 **Phase 0 — Spike and measurements (Platinum).**
 Link `melonds-rs`, boot `4-Platinum v6.nds` headless, load your `quick-1.save_state`, play
@@ -341,6 +350,44 @@ frames. Measure:
 Read the BattleSystem through the pointer chain in a real battle.
 *Accept:* the state loads and plays; the numbers above recorded; the per-run core decision made
 on data; the throughput estimate in §3.10 replaced with a measured one.
+
+*Results so far (2026-10-03, scratch program `nds_spike` on `melonds-rs` + Super Shuckie's
+replay crate, built offline in 9 s with MSYS2's toolchain):*
+- Your `quick-1`/`quick-2` states load; the header copy reads `POKEMON PL`/`CPUE`, and
+  `gPatchVersion` reads version 5. Both states are on the overworld (`sFieldSystem` → no child
+  application). Both screens render headlessly to PNG.
+- Per core: created in about 110 ms, 221 MiB private memory. Saving a state takes 4 ms, loading
+  one 13 ms.
+- Determinism on Platinum: two fresh cores, and a fresh and a warm core (one that played 2,000
+  other frames first), are identical over 3,000 frames. No byte of main RAM, shared WRAM or ARM7
+  WRAM differs right after the load. 4 cores on 4 threads match the single run. HeartGold's
+  9-byte leak is still to be checked in Phase 6. **Decision: reuse cores, as on the GBA.**
+- Your replays play back exactly. Playing the recorded inputs from a keyframe matched each later
+  keyframe's 4 MiB of main RAM byte for byte (5 of 5). Replays also contain `WriteMemory` packets:
+  your tooling writes `stpVars.starterSpecies` (0x021C3E58) every frame, applied as Super Shuckie
+  does.
+- Battle-start states come straight out of replays: `p-wormadam-line-roark` yields the Rival
+  battle (trainer 248) at the first turn's command selection, with Burmy L12 vs Starly L7. That
+  battle took you 19,300 frames for 11 turns.
+- Speed (daytime, PC in use): 340 frames/s on the overworld, 440–480 in battle, one thread.
+- Speed (2026-10-04, 2:05am, PC idle; 19,440 frames of your Rival battle per thread from your
+  replay, both screens drawn as in Super Shuckie, the end state identical on every thread):
+
+  | Threads | EcoQoS opt-out | Per thread (frames/s) | Total (frames/s) |
+  |---|---|---|---|
+  | 1 | no | 460 | 458 |
+  | 1 | yes | 482 | 480 |
+  | 12 | yes | 427–443 | 5,090 |
+  | 24 | no | 303–342 | 7,064 |
+  | 24 | yes | 297–345 | 7,063 |
+
+  All 24 threads give 15.4 times one thread (the 16 efficiency cores run each core at about 70%
+  of a performance core's speed). The opt-out helps one thread by 5% and makes no difference
+  when every core is busy, so the simulator does without it. The simulator draws nothing, which
+  is faster: one thread played your Rival battle at 0.18 battles/s (4,015 frames each, about 720
+  frames/s) and Bugsy at 0.34 battles/s (2,013 frames each, about 680 frames/s), while the night's
+  tests had the other cores busy. The all-core battle speed was not measured (the job was
+  stopped with the others).
 
 **Phase 1 — Game knowledge (Platinum).**
 Overlay-aware symbols, NitroFS/NARC/message readers, ROM tables, the party format, the battle
@@ -395,7 +442,7 @@ battles, or it is not shipped.
 
 **Phase 9 — More ROMs.**
 SoulSilver and unpatched Platinum (encrypted parties, symbols from the pret builds on disk,
-identity by code hashes); Diamond and Pearl if decision 2 says so.
+identity by code hashes). Diamond and Pearl wait until you want them (decision 2).
 
 The largest phases are 1 (file formats), 4 (the calculator has many more modifiers than Generation
 3) and 5 (starting battles).
@@ -453,20 +500,145 @@ The largest phases are 1 (file formats), 4 (the calculator has many more modifie
   regeneration, whose script says the old file had wrong natures, so they may have the same
   problem.
 
-## 9. Decisions I need from you
+## 9. Decisions (answered 2026-10-03)
 
-1. **Order:** Platinum, then HeartGold, then SoulSilver and unpatched Platinum, then Diamond/Pearl.
-   I recommend this; Platinum has the most complete decomp and your real states.
-2. **Diamond/Pearl:** do you play them? There is no decomp on this PC. The public pret
-   `pokediamond` (both games) would have to be cloned and built to get symbols. I have not checked
-   whether it matches your rev 5 dumps or how complete its battle code is. Your PokeAByte mappers
-   include an ST Diamond/Pearl mapper, but no matching ROM is on this PC. If you have a patched
-   Diamond/Pearl decomp elsewhere, point me to it.
-3. **Test bases:** may I copy your Platinum save states and saves from `supershuckie 2\UserData`
-   into the git-ignored `tests\fixtures`? A HeartGold save state next to a trainer would help too.
-4. **Waits:** default the random menu waits to 0 for Generation 4, since timing cannot change
-   outcomes there? It saves frames on every turn.
-5. **Turbo:** an opt-in instant-text mode for Generation 4, verified as on the Game Boy?
-6. **Your PC:** long runs (calibration sweeps, the full test suite) use every core for minutes at a
-   time. Tell me when they are welcome; until then I will keep to builds, short checks and
-   single-thread runs.
+1. **Order:** Platinum, then HeartGold, then SoulSilver and unpatched Platinum. *Agreed.*
+2. **Diamond/Pearl:** *not yet.* There is no decomp on this PC. The public pret `pokediamond` (both
+   games) would have to be cloned and built to get symbols, and whether it matches your rev 5
+   dumps is unchecked. Your PokeAByte mappers include an ST Diamond/Pearl mapper, but no matching
+   ROM is on this PC.
+3. **Test bases:** *yes.* Copy your Platinum states and saves into the git-ignored
+   `tests\fixtures`, or make states from your replay files where needed (§3.9).
+4. **Waits:** before each turn's menu press the simulator waits a random 0–120 frames
+   (`--max-delay`), which on the Game Boy and GBA spreads presses over the RNG states real players
+   hit. In Generation 4 timing cannot change the battle's random numbers, so the waits only make
+   battles longer. *Recommended, and the default unless you say otherwise:* no waits for
+   Generation 4, `--max-delay` still available, and a test that waits change nothing.
+5. **Turbo:** *yes, if it comes out clean;* if it would be janky, it is not built (Phase 8).
+6. **Long runs:** *only between 2am and 6am.* The rest of the time, work stays headless: builds,
+   short checks and a few threads.
+
+## 10. Progress
+
+**2026-10-03, evening (built and checked by day; long runs scheduled for 2am-6am):**
+
+- **Phase 0 (spike)** done; results under Phase 0.
+- **Phase 1 (game knowledge)** done for Platinum and HeartGold:
+  - `crates/gen4`: NitroFS, NARC, the ARM9 and overlays with backward-LZ decompression (HeartGold's
+    are compressed), message banks with the 9-bit trainer names, an overlay-aware symbol list
+    (`syms/nds_syms.py`, from the build's xMAP: `syms/platinum-v6.syms`, `syms/heartgold-v6.syms`),
+    ROM tables, the party format (plain and encrypted), the battle state.
+  - `emu::nds::Nds` on Super Shuckie's own `melonds-rs`. `emu::Buttons` is now 32 bits: X, Y and the
+    touch screen in Super Shuckie's DS layout; Game Boy and GBA encodings are unchanged.
+  - `inspect` works on both games.
+- **States from your replays:** `battlesim battles --replay FILE [--save DIR]` lists (and saves)
+  every trainer battle in a replay; `battlesim from-replay --replay FILE --trainer N --out FILE`
+  saves one. Playback reproduces the recording exactly (checked against its keyframes).
+- **Phase 2 (driver)** works on both games. Menus are answered on the touch screen; the snapshot
+  comes before the enemy AI's turn-1 choice. A switch's half-done frame is read from the party,
+  not the battler. Real battles run to a win or a loss.
+- **Phase 3 (randomness):**
+  - Authentic seeding: the battle LCG plus Quick Claw's rolls. Ideal mode: a fresh seed every
+    frame.
+  - Same seed and index give the same battle, across threads and reused cores.
+  - The analytic Thunder test passes in both modes (400 battles each).
+  - Waits of 0 or 300 frames give identical battles.
+  - Generation 4 defaults to no menu waits (decision 4).
+- **Phase 4 (calculator):** `gen4::damage` ports Platinum's formula, roll and type chart. It is
+  calibrated frame by frame against the game: Platinum's Rival battle 354/354 hits, HeartGold's
+  Bugsy 157/157, 0 mismatches. Crit rates per stage and the roll's uniformity pass.
+- **Phase 7 (replays):** a simulated battle exported as a Super Shuckie replay reads back with
+  Super Shuckie's own replay reader and plays to byte-identical RAM.
+
+**Scheduled for 2:05am-6am:** speed with 1/12/24 threads (and the EcoQoS opt-out); the full
+Generation 4 tests (analytic at 3,000 battles per mode); the calibration sweep over every trainer
+battle of your Torterra and Meganium runs; 1,000 battles each without a stall; the Generation 1-3
+suite (regression check for the shared changes). Then `fixture` against every single-battle
+trainer of all four DS ROMs, and the Generation 1-3 suite once more on the 1:49am build. All
+stop at 5:55am.
+
+**Later that night (before 2am):**
+- **Send-in order** after a knockout: `BattleAI_PostKOSwitchIn` ported. First the Pokémon with a
+  super effective move on yours whose types score best (with the game's byte overflow), then a
+  damage estimate that depends on the battle. Checked on real battles: Wake sends Floatzel (Ice
+  Fang) after Gyarados, Gardenia sends Roserade (Poison Sting) after Turtwig, in every run.
+- **Strategy conditions:** `stealth_rock`, `toxic_spikes`, `tailwind`, `lucky_chant`, `gravity`,
+  `trick_room`, `heal_block`, `embargo`, `magnet_rise`, `aqua_ring`, `ingrain`, `taunted`, and
+  `weather == fog`.
+- **Reused cores:** a fresh core and one that played three other battles first end the same
+  battle with identical main RAM, on HeartGold and Platinum. HeartGold's 9-byte leak does not
+  show here.
+- **Battle states for the sweep:** every trainer battle of your Torterra run (122, up to Cynthia)
+  and your Meganium run (158), in the git-ignored `tests/fixtures/gen4`.
+- **Viewer:** checkpoints every 600 frames for 20 MB states (every 120 before), about 3 GB less
+  memory on a long battle.
+- **Turbo (Phase 8): not built.** With instant battle text (the battle's text-speed function
+  returning `TEXT_SPEED_INSTANT`) every battle hung in turn 1. The likely cause: an instant printer
+  returns ID 8, one past the printer table, and the battle waits until `sTextPrinterTasks[8]` is
+  empty. A clean turbo would need more patches (the printer and every wait on it); by decision 5
+  it is left out.
+
+**Phase 5 (fixtures), 2026-10-04 1-2am:** `fixture` works for Platinum and HeartGold.
+- **Bases:** a new game from power-on (the intros are driven by their state: Platinum's info menu
+  by DOWN to "No info needed", Rowan's Poké Ball by a touch, HeartGold's info menu by a touch on
+  NO INFO NEEDED, the naming screens by A, START, A), your battery saves (CONTINUE; START closes
+  Platinum's journal; a blank save is refused), or an overworld state.
+- **Party writer:** the 236-byte format, plain for your builds and encrypted for the originals,
+  with the checksum and stats. The stat formula matches all 730 trainer Pokémon in the 283 battle
+  states (your own Pokémon differ only where EVs were gained since the last level-up, which the
+  game does not recompute until then).
+- **Trainer battles:** not by rewriting the battle's setup data (the plan's way 2), which would
+  have needed our own copy of the party builder. Instead the field's trainer-sight check (called
+  every frame the player is free) is replaced for one frame by a 112-byte Thumb routine making
+  `Encounter_NewVsTrainer`'s calls (setup data, `Trainer_Encounter`, the encounter task) and
+  returning TRUE as if a trainer had seen the player. So the game builds the trainer's party
+  itself, and the original code is back before the state is saved. Double-battle trainers are
+  refused.
+- **Checked:** new game and battery save, both games: the trainer's party as in the ROM, ours as
+  specified (stats from the formula), badges set, battles won to the end with the calculator
+  matching every hit (Empoleon vs Roark, Quilava vs Falkner). Every single-battle trainer in the
+  ROMs set up by `fixture` on a new game: Platinum 899 and HeartGold 712, all starting with the
+  ROM's party (0 failures, 11 minutes on 4 threads).
+
+**Phase 9 (more ROMs), 2026-10-04 1:30am:** SoulSilver and the original Platinum run.
+- **Symbols:** `syms/soulsilver.syms` and `syms/platinum.syms` from the pret builds on this PC.
+  Compared file by file: pret's SoulSilver has the same ARM9, ARM7, 129 overlays and 513 files as
+  your cartridge (the ROM files differ only outside them); pret's Platinum (revision 1) differs
+  from your revision 0 only in overlay 94 (the GTS), same size and address.
+- **Which ROM:** both Platinums are `CPUE`, so a state picks the ROM whose cartridge header is the
+  copy in its RAM; `--game platinum` without a state means v6, `--rom` the original.
+- **Checked:** new games through the original intros (Rowan's touch-screen Poké Ball, both
+  naming screens), fixtures with encrypted Pokémon data, the trainer's party as in the ROM, and
+  the calculator against the game: SoulSilver 59/59 hits, original Platinum 48/48.
+- The original HeartGold has no matching build on this PC; Diamond/Pearl wait (decision 2).
+
+**Viewer (2026-10-04, 1:45am):** its player is now tested without a window (`cargo test -p
+gui`): on your Rival battle, seeks (around checkpoints, back and forth) must show exactly the
+frames of a straight playback. That found a bug: melonDS draws the 3D layer a frame late, so the
+frame right after a restored checkpoint lacked the battle Pokémon (2,412 pixels off). Seeks now
+restore a checkpoint at least two frames back, and every frame matches.
+
+**The night of 2026-10-04:** the benchmark, the Generation 4 tests (analytic at 3,000 battles per
+mode: authentic 69.40%, ideal 69.57%, expected 70.02%), the Generation 1-3 suite (27 of 27) and
+2,000 battles without a stall all passed. Then the calibration sweep's process grew to 23 GB in
+six minutes (27 battle states done, 7,640 hits, 0 mismatched), and Claude Code stopped the night
+jobs for low memory; their scripts outlived the stop and were ended by hand.
+- **Cause:** a melonDS bug. Each core takes one of four static 32 MB slices of JIT code memory
+  (even with the JIT off); any further core gets a `VirtualAlloc`'d slice, which
+  `ARMJIT_Global::FreeCodeMem` returns with `VirtualFree(ptr, size, MEM_RELEASE |
+  MEM_DECOMMIT)`, a call Windows refuses. So every core destroyed while more than four exist
+  leaks 32 MB: measured exactly 32 MB per round for each core beyond the fourth (5 cores 32 MB, 6
+  64 MB, 8 128 MB), whether on plain threads or rayon, fresh or reused. Super Shuckie runs one core
+  and never meets it; the simulator's runner made 24 cores per call.
+- **Fix (ours; melonDS is Super Shuckie's and stays untouched):** the Generation 4 backend keeps
+  its cores in a pool and hands them out again instead of destroying them (`PooledNds`). A state
+  load replaces everything, the cartridge's save memory included, and reused cores were already
+  shown to play like fresh ones. After the fix, repeated `calibrate` calls stay flat (6 threads:
+  1,864 MB every round; before, +64 MB a round), and a walk through 20 battle states levels off
+  at 2,024 MB.
+- **To rerun when you say so:** the calibration sweep, `fixture` against every trainer of the
+  four ROMs, the Generation 1-3 suite on the current build, and the all-core speed of two battles.
+
+**Not done yet:**
+- The viewer's window itself has not been looked at (no GUI runs while you use the PC).
+- Diamond/Pearl (not yet, decision 2).

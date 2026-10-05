@@ -61,7 +61,7 @@ fn main() -> anyhow::Result<()> {
                 varint(&rep, &mut i);
                 g.run_frame(buttons(keys));
                 frames += 1;
-                if frames % 1000 == 0 {
+                if frames.is_multiple_of(1000) {
                     println!("frame {frames}: {:016x}", fnv(&[g.ewram(), g.iwram()]));
                 }
             }

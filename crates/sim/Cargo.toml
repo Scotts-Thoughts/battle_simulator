@@ -10,9 +10,13 @@ emu.workspace = true
 crystal.workspace = true
 gen1.workspace = true
 gen3.workspace = true
+gen4.workspace = true
 strategy.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
 blake3.workspace = true
+# Super Shuckie's own replay reader, for states made from your replays (`from_replay`).
+supershuckie-replay-recorder = { path = "A:/Programs/supershuckie/supershuckie-replay-recorder" }
+memmap2 = "0.9"

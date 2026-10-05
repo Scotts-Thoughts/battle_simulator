@@ -1,14 +1,17 @@
 //! The simulator: load the game, prepare the battle snapshot, drive battles, run them in
 //! parallel, and summarize. Generation-specific behavior lives behind [`backend::Backend`]
-//! ([`gen1`] for Red, Blue and Yellow, [`gen2`] for Crystal, [`gen3`] for Emerald and FireRed).
+//! ([`gen1`] for Red, Blue and Yellow, [`gen2`] for Crystal, [`gen3`] for Emerald and FireRed,
+//! [`gen4`] for Platinum and HeartGold/SoulSilver).
 
 pub mod backend;
 pub mod calibrate;
 pub mod driver;
+pub mod from_replay;
 pub mod game;
 pub mod gen1;
 pub mod gen2;
 pub mod gen3;
+pub mod gen4;
 pub mod order;
 pub mod prepare;
 pub mod replay;

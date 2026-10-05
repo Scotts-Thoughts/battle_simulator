@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 #[command(
     name = "battlesim",
     version,
-    about = "Simulate a Pokémon trainer battle (Red, Blue, Yellow, Crystal, Emerald, FireRed) thousands of times with a fixed strategy"
+    about = "Simulate a Pokémon trainer battle (Red, Blue, Yellow, Crystal, Emerald, FireRed, Platinum, HeartGold) thousands of times with a fixed strategy"
 )]
 struct Cli {
     #[command(flatten)]
@@ -28,8 +28,9 @@ struct Cli {
 
 #[derive(Args)]
 struct GameArgs {
-    /// The game (red, blue, yellow, crystal, emerald, firered). Normally detected from the save
-    /// state; needed only for `fixture` or a state that does not say.
+    /// The game (red, blue, yellow, crystal, emerald, firered, platinum, heartgold, soulsilver).
+    /// Normally detected from the save state; needed only for `fixture` or a state that does not
+    /// say.
     #[arg(long, global = true)]
     game: Option<String>,
     /// The ROM (never modified). Default: this PC's ROM of the detected game.
@@ -86,7 +87,7 @@ struct RunArgs {
     /// Experimental: cut the game's fixed delays to one frame (faster; see README).
     #[arg(long)]
     turbo: bool,
-    /// Longest random wait at each menu in authentic mode, in frames (default 120).
+    /// Longest random wait at each menu in authentic mode, in frames (default 120; none in Generation 4, whose battle RNG ignores time).
     #[arg(long)]
     max_delay: Option<u16>,
 }
@@ -168,7 +169,7 @@ enum Cmd {
         /// Replace the party: SPECIES:LEVEL:MOVE,MOVE,...[:ITEM[:HP[:STATUS]]]; repeat for more.
         #[arg(long)]
         mon: Vec<String>,
-        /// Queue a battle with this trainer: by name (RED, ROXANNE), CLASS:ID (Game Boy games) or number (Game Boy Advance games).
+        /// Queue a battle with this trainer: by name (RED, ROXANNE), CLASS:ID (Game Boy games) or number (Game Boy Advance and Nintendo DS games).
         #[arg(long)]
         trainer: Option<String>,
         /// Give every badge.
@@ -186,6 +187,31 @@ enum Cmd {
         /// Only trainers whose class or party mentions this.
         filter: Option<String>,
     },
+    /// List the trainer battles in a Super Shuckie replay (Generation 4), for `from-replay`.
+    Battles {
+        /// The replay file.
+        #[arg(long)]
+        replay: PathBuf,
+        /// Also save every battle's start state into this folder (trainer-ID[-N].save_state).
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
+    /// Make a save state at the start of a trainer battle in a Super Shuckie replay (Generation 4),
+    /// exactly as you played up to it: your party, your items, the trainer's real party.
+    FromReplay {
+        /// The replay file.
+        #[arg(long)]
+        replay: PathBuf,
+        /// The trainer's number, as `battles` lists it.
+        #[arg(long)]
+        trainer: u16,
+        /// Which battle against that trainer, if the replay has several (1 = the first).
+        #[arg(long, default_value_t = 1)]
+        nth: usize,
+        /// Where to write the save state.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() {
@@ -198,7 +224,10 @@ fn main() {
 fn game_kind(g: &GameArgs) -> Result<Option<GameKind>> {
     g.game
         .as_deref()
-        .map(|n| GameKind::parse(n).ok_or_else(|| anyhow::anyhow!("unknown game `{n}` (red, blue, yellow, crystal, emerald, firered)")))
+        .map(|n| {
+            GameKind::parse(n)
+                .ok_or_else(|| anyhow::anyhow!("unknown game `{n}` (red, blue, yellow, crystal, emerald, firered, platinum, heartgold, soulsilver)"))
+        })
         .transpose()
 }
 
@@ -471,15 +500,21 @@ fn state_of(cmd: &Cmd) -> Option<&PathBuf> {
     match cmd {
         Cmd::Inspect { setup } | Cmd::Check { setup, .. } => Some(&setup.state),
         Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } => Some(&run.setup.state),
-        Cmd::Fixture { .. } | Cmd::Trainers { .. } => None,
+        Cmd::Fixture { .. } | Cmd::Trainers { .. } | Cmd::Battles { .. } | Cmd::FromReplay { .. } => None,
     }
 }
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let state_bytes = match state_of(&cli.cmd) {
-        Some(p) => Some(sim::read_state(p)?),
-        None => None,
+    let mut replay = match &cli.cmd {
+        Cmd::Battles { replay, .. } | Cmd::FromReplay { replay, .. } => Some(sim::from_replay::open(replay)?),
+        _ => None,
+    };
+    let state_bytes = match (state_of(&cli.cmd), replay.as_mut()) {
+        (Some(p), _) => Some(sim::read_state(p)?),
+        // A replay's game: its first keyframe's.
+        (None, Some(player)) => Some(sim::from_replay::first_state(player)?),
+        _ => None,
     };
     let game = load_game(&cli.game, state_bytes.as_deref())?;
     if let Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } = &cli.cmd
@@ -605,7 +640,7 @@ fn real_main() -> Result<()> {
             let config = run_config(&run, true);
             let mode = config.rng;
             let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: run.seed };
-            println!("Calibrating with {runs} battles ({mode:?} RNG, breakpoints on)...");
+            println!("Calibrating with {runs} battles ({mode:?} RNG, watching every hit)...");
             let t = std::time::Instant::now();
             let (damage, gate, records) = calibrate::collect(&driver, runs, threads)?;
             println!("  done in {:.1}s", t.elapsed().as_secs_f64());
@@ -646,8 +681,8 @@ fn real_main() -> Result<()> {
             // rejection-sampled from consecutive `Random` calls that differ by an almost constant
             // `rDIV` step, which favors the high rolls. So there uniformity is required only of
             // ideal mode, and authentic mode must instead not depend on how long the random waits
-            // are (--compare-modes). Generation 3 rolls `Random() % 16` from an LCG: uniform.
-            let (roll_range, uniform_in_game) = if game.generation() == 3 { ("85-100%", true) } else { ("217-255", false) };
+            // are (--compare-modes). Generations 3 and 4 roll `% 16` from an LCG: uniform.
+            let (roll_range, uniform_in_game) = if game.generation() >= 3 { ("85-100%", true) } else { ("217-255", false) };
             let roll_checked = mode == RngMode::Ideal || uniform_in_game;
             let roll_ok = !roll_checked || gate.roll_p > 0.001;
             gate_ok &= roll_ok;
@@ -676,7 +711,7 @@ Enemy AI first-move choices ({mode:?}):");
                 let mut cfg2 = run_config(&run, true);
                 cfg2.rng = other;
                 if mode == RngMode::Authentic {
-                    cfg2.max_delay = Some(cfg2.max_delay.unwrap_or(120) * 5 / 2);
+                    cfg2.max_delay = Some((cfg2.max_delay.unwrap_or(game.backend.default_max_delay()) * 5 / 2).max(300));
                 }
                 let other_label = if mode == RngMode::Authentic {
                     format!("Authentic with waits up to {} frames", cfg2.max_delay.unwrap())
@@ -735,8 +770,8 @@ Running {runs} battles in {other_label} mode to compare...");
             }
         }
         Cmd::Fixture { sav, base, mon, trainer, badges, model, out } => {
-            let kind = match (model.to_ascii_lowercase().as_str(), game.kind.is_gba()) {
-                (_, true) => sim::backend::MachineKind::Gba,
+            let kind = match (model.to_ascii_lowercase().as_str(), game.kind.is_gba() || game.kind.is_nds()) {
+                (_, true) => game.default_machine_kind(),
                 ("cgb" | "gbc", false) => sim::backend::MachineKind::Cgb,
                 ("dmg" | "gb", false) => sim::backend::MachineKind::Dmg,
                 ("sgb2" | "sgb", false) => sim::backend::MachineKind::Sgb2,
@@ -751,6 +786,52 @@ Running {runs} battles in {other_label} mode to compare...");
             let state = game.backend.fixture(&base_state, &spec)?;
             std::fs::write(&out, state)?;
             println!("Wrote {} ({})", out.display(), game.kind.title());
+        }
+        Cmd::Battles { save, .. } => {
+            let player = replay.as_mut().expect("replay");
+            let found = sim::from_replay::battles(&game, player, &|p| eprint!("\r  reading keyframes {:>3.0}%", p * 100.0))?;
+            eprintln!();
+            if found.is_empty() {
+                println!("No trainer battles found (only Generation 4 replays are read so far).");
+            }
+            let mut seen = std::collections::HashMap::<u16, usize>::new();
+            for b in &found {
+                let n = seen.entry(b.trainer).or_default();
+                *n += 1;
+                let t = game.backend.trainers().into_iter().find(|t| t.0 == b.trainer.to_string());
+                let (who, party) = t.map(|t| (t.1, t.2)).unwrap_or_default();
+                println!(
+                    "  trainer {:>4}{}  {:<28} frames {:>8}-{:<8} ({:.0} s)  {}",
+                    b.trainer,
+                    if *n > 1 { format!(" #{n}") } else { "   ".into() },
+                    who,
+                    b.first,
+                    b.last,
+                    (b.last - b.first) as f64 / 59.8261,
+                    party
+                );
+                if let Some(dir) = &save {
+                    std::fs::create_dir_all(dir)?;
+                    let name = if *n > 1 { format!("trainer-{}-{n}.save_state", b.trainer) } else { format!("trainer-{}.save_state", b.trainer) };
+                    match sim::from_replay::battle_state(&game, player, b) {
+                        Ok(state) => std::fs::write(dir.join(&name), state)?,
+                        Err(e) => println!("    (not saved: {e:#})"),
+                    }
+                }
+            }
+        }
+        Cmd::FromReplay { trainer, nth, out, .. } => {
+            let player = replay.as_mut().expect("replay");
+            let found = sim::from_replay::battles(&game, player, &|p| eprint!("\r  reading keyframes {:>3.0}%", p * 100.0))?;
+            eprintln!();
+            let Some(b) = found.iter().filter(|b| b.trainer == trainer).nth(nth.max(1) - 1) else {
+                bail!("the replay has no battle #{nth} against trainer {trainer} (see `battles`)");
+            };
+            let state = sim::from_replay::battle_state(&game, player, b)?;
+            std::fs::write(&out, &state).with_context(|| format!("writing {}", out.display()))?;
+            println!("Wrote {} ({} bytes), at the start of the battle (frame {} of the replay).", out.display(), state.len(), b.first);
+            let p = prepare(&game, &state, &SetupOptions::default())?;
+            print_battle(&game, &p.info);
         }
         Cmd::Trainers { filter } => {
             let f = filter.map(|f| f.to_ascii_uppercase());

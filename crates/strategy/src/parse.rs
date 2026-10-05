@@ -744,4 +744,15 @@ Blastoise: Return
         assert_eq!(s.sections[0].steps[0].repeat, Repeat::ToStage(Some(Stat::Atk), 6));
         assert_eq!(s.sections[0].steps[0].action.name, "Swords Dance");
     }
+
+    #[test]
+    fn generation_4_flags_and_fog() {
+        assert_eq!(parse_expr("foe.stealth_rock", 1).unwrap(), Expr::Flag(Who::Foe, Flag::StealthRock));
+        assert_eq!(parse_expr("my.taunted", 1).unwrap(), Expr::Flag(Who::Me, Flag::Taunted));
+        assert_eq!(parse_expr("weather == fog", 1).unwrap(), Expr::WeatherIs(WeatherKind::Fog));
+        // Every flag prints back to a name that parses to it.
+        for f in Flag::ALL {
+            assert_eq!(Flag::parse(f.name()), Some(f), "{f:?}");
+        }
+    }
 }

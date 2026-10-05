@@ -51,6 +51,15 @@ pub fn gen3(n: usize, type_dmg: impl Fn(usize) -> u8, has_se: impl Fn(usize) -> 
     (order, fixed)
 }
 
+/// Generation 4, `BattleAI_PostKOSwitchIn`: the same two stages as Generation 3. First, of the
+/// Pokémon with a super effective move on the player (any move, status moves included), the one
+/// whose types score highest against the player's (`score`: the game's u8 sum of
+/// `BattleSystem_TypeMatchupMultiplier` for each of its two types, which overflows past 255),
+/// party order on ties; then a damage estimate that depends on the battle so far.
+pub fn gen4(n: usize, score: impl Fn(usize) -> u8, has_se: impl Fn(usize) -> bool) -> (Vec<u8>, usize) {
+    gen3(n, score, has_se)
+}
+
 /// Generation 3's u8 product of the player's types against a Pokémon: each of the player's two
 /// type slots (the same type twice for a single-typed Pokémon) folded over its chart entries.
 pub fn gen3_type_dmg(per_type_entries: [Vec<u8>; 2]) -> u8 {

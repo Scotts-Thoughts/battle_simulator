@@ -3,11 +3,14 @@ name = "emu"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Emulator wrappers (SameBoy for Game Boy/Color, mGBA for Game Boy Advance): load ROM and state, step frames, input, memory, snapshots"
+description = "Emulator wrappers (SameBoy for Game Boy/Color, mGBA for Game Boy Advance, melonDS for Nintendo DS): load ROM and state, step frames, input, memory, snapshots"
 
 [dependencies]
 safeboy.workspace = true
 anyhow.workspace = true
+# Super Shuckie's own melonDS wrapper; `link-cores` links the libcore.a/libteakra.a its build made
+# (A:/Programs/supershuckie/build/melonDS), so both programs run the very same core.
+melonds-rs = { path = "A:/Programs/supershuckie/melonds-rs", features = ["link-cores"] }
 
 [build-dependencies]
 cc = "1"

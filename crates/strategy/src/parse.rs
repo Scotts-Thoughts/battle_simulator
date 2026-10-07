@@ -12,8 +12,10 @@
 //!
 //! A line ending in `Name:` (or `Name: steps`) at the start of a line opens a section; indented
 //! lines continue it. `when <condition>: Move` adds an interrupt (after the steps or before
-//! them), `fallback: Move` sets the fallback move, anything else is a comma-separated list of
-//! steps. `#` starts a comment, except `#3:` which names an enemy party slot.
+//! them), `fallback: Move` sets the fallback move, `lose when <condition>` counts the battle as
+//! lost when the condition holds (before the first section: whichever enemy is out), anything
+//! else is a comma-separated list of steps. `#` starts a comment, except `#3:` which names an
+//! enemy party slot.
 
 use crate::ast::*;
 use std::fmt;
@@ -104,8 +106,19 @@ fn section_header(line: &str, n: usize) -> Result<Option<(Target, String)>, Pars
     Ok(Some((target, rest)))
 }
 
+/// `lose when <condition>` (or `lost when`), if `body` is one.
+fn loss_rule(body: &str, n: usize) -> Result<Option<LossRule>, ParseError> {
+    let lower = body.to_ascii_lowercase();
+    let Some(rest) = ["lose when", "lost when"].iter().find(|p| lower.starts_with(*p)).map(|p| body[p.len()..].trim()) else { return Ok(None) };
+    if rest.is_empty() {
+        return err(n, "write `lose when <condition>`");
+    }
+    Ok(Some(LossRule { cond: parse_expr(rest, n)?, line: n }))
+}
+
 pub fn parse(text: &str) -> Result<Strategy, ParseError> {
     let mut sections: Vec<Section> = Vec::new();
+    let mut lose: Vec<LossRule> = Vec::new();
     // Notepad and PowerShell save UTF-8 with a byte-order mark.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (i, raw) in text.lines().enumerate() {
@@ -118,12 +131,18 @@ pub fn parse(text: &str) -> Result<Strategy, ParseError> {
             if sections.iter().any(|s| s.target == target) {
                 return err(n, format!("`{target}` has two sections"));
             }
-            sections.push(Section { target, interrupts: vec![], steps: vec![], fallback: None, line: n });
+            sections.push(Section { target, interrupts: vec![], steps: vec![], fallback: None, lose: vec![], line: n });
             rest
         } else {
             line.trim().to_string()
         };
         if body.is_empty() {
+            continue;
+        }
+        if sections.is_empty()
+            && let Some(rule) = loss_rule(&body, n)?
+        {
+            lose.push(rule);
             continue;
         }
         let Some(section) = sections.last_mut() else {
@@ -139,10 +158,14 @@ pub fn parse(text: &str) -> Result<Strategy, ParseError> {
             return err(s.line, format!("`{}` has no steps (it needs at least one move)", s.target));
         }
     }
-    Ok(Strategy { sections })
+    Ok(Strategy { sections, lose })
 }
 
 fn parse_body(section: &mut Section, body: &str, n: usize) -> Result<(), ParseError> {
+    if let Some(rule) = loss_rule(body, n)? {
+        section.lose.push(rule);
+        return Ok(());
+    }
     let lower = body.to_ascii_lowercase();
     if lower.starts_with("when ") || lower.starts_with("when(") {
         let rest = &body[4..];
@@ -178,6 +201,33 @@ fn parse_body(section: &mut Section, body: &str, n: usize) -> Result<(), ParseEr
 }
 
 fn parse_step(text: &str, n: usize) -> Result<Step, ParseError> {
+    // `<step> retrap`: use the move again whenever the enemy mon it held gets free.
+    let (text, retrap) = match text.rsplit_once(char::is_whitespace) {
+        Some((rest, last)) if last.eq_ignore_ascii_case("retrap") && !rest.trim().is_empty() => (rest.trim_end(), true),
+        _ => (text, false),
+    };
+    let step = parse_repeat(text, n)?;
+    if retrap && !step.alternate.is_empty() {
+        return err(n, "`retrap` works on a step with one move");
+    }
+    Ok(Step { retrap, ..step })
+}
+
+/// A step's moves: `Move`, or `Move / Move / ...` used in turn.
+fn step_moves(names: &str, repeat: Repeat, n: usize) -> Result<Step, ParseError> {
+    let mut moves = Vec::new();
+    for name in names.split('/') {
+        let name = name.trim();
+        if name.is_empty() {
+            return err(n, "write `Move / Move` to use moves in turn");
+        }
+        moves.push(MoveRef::new(name));
+    }
+    let action = moves.remove(0);
+    Ok(Step { action, alternate: moves, repeat, retrap: false, line: n })
+}
+
+fn parse_repeat(text: &str, n: usize) -> Result<Step, ParseError> {
     let lower = text.to_ascii_lowercase();
     // `Move until <cond>` / `Move until KO`
     if let Some(pos) = find_word(&lower, "until") {
@@ -191,7 +241,7 @@ fn parse_step(text: &str, n: usize) -> Result<Step, ParseError> {
         } else {
             Repeat::Until(parse_expr(cond, n)?)
         };
-        return Ok(Step { action: MoveRef::new(name), repeat, line: n });
+        return step_moves(name, repeat, n);
     }
     // `Move to +N` / `Move to atk +N`
     if let Some(pos) = find_word(&lower, "to") {
@@ -209,7 +259,7 @@ fn parse_step(text: &str, n: usize) -> Result<Step, ParseError> {
         if name.is_empty() {
             return err(n, "write `Move to +N`");
         }
-        return Ok(Step { action: MoveRef::new(name), repeat: Repeat::ToStage(stat, stage), line: n });
+        return step_moves(name, Repeat::ToStage(stat, stage), n);
     }
     // `Move xN`
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -224,10 +274,10 @@ fn parse_step(text: &str, n: usize) -> Result<Step, ParseError> {
                     return err(n, "`x0` would never use the move");
                 }
                 let name = words[..words.len() - 1].join(" ");
-                return Ok(Step { action: MoveRef::new(&name), repeat: Repeat::Times(times), line: n });
+                return step_moves(&name, Repeat::Times(times), n);
             }
     }
-    Ok(Step { action: MoveRef::new(text), repeat: Repeat::Once, line: n })
+    step_moves(text, Repeat::Once, n)
 }
 
 fn parse_stage(s: &str) -> Option<i8> {
@@ -445,7 +495,7 @@ impl P<'_> {
             (Term::Quantity(a), Term::Quantity(b)) => Ok(Expr::Cmp(a, op, b)),
             (Term::Status(who), Term::Word(w)) | (Term::Word(w), Term::Status(who)) => match StatusKind::parse(&w.to_ascii_lowercase()) {
                 Some(s) => eq(Expr::StatusIs(who, s)),
-                None => self.fail(format!("`{w}` is not a status (par, slp, psn, brn, frz, none)")),
+                None => self.fail(format!("`{w}` is not a status (par, slp, psn, brn, frz, any, none)")),
             },
             (Term::Weather(()), Term::Word(w)) | (Term::Word(w), Term::Weather(())) => match WeatherKind::parse(&w.to_ascii_lowercase()) {
                 Some(k) => eq(Expr::WeatherIs(k)),
@@ -522,6 +572,7 @@ impl P<'_> {
             "turns_here" => return Ok(Term::Quantity(Quantity::TurnsHere)),
             "foes_left" => return Ok(Term::Quantity(Quantity::FoesLeft)),
             "weather" => return Ok(Term::Weather(())),
+            "weather_turns" => return Ok(Term::Quantity(Quantity::WeatherTurns)),
             "in_ko_range" | "can_ko" | "always_kos" => {
                 let args = self.call_args()?;
                 let crit = match args.get(1).map(|s| s.to_ascii_lowercase()) {
@@ -565,14 +616,12 @@ impl P<'_> {
             "status" => Term::Status(who),
             "last_move" => Term::LastMove(who),
             "pp" => {
-                if who == Who::Foe {
-                    return self.fail("enemy PP is not available; use `my.pp(Move)`");
-                }
                 let args = self.call_args()?;
                 if args.len() != 1 {
-                    return self.fail("`my.pp(Move)` takes one move");
+                    return self.fail("`pp(Move)` takes one move");
                 }
-                Term::Quantity(Quantity::Pp(MoveRef::new(&args[0])))
+                let m = MoveRef::new(&args[0]);
+                Term::Quantity(if who == Who::Me { Quantity::Pp(m) } else { Quantity::FoePp(m) })
             }
             "used" => {
                 let args = self.call_args()?;
@@ -663,6 +712,34 @@ Blastoise: Return
     }
 
     #[test]
+    fn retrap_steps() {
+        let s = parse("Onix:
+  Wrap retrap, Fire Spin x2 RETRAP
+  Clamp until foe.toxic retrap
+  Return
+").unwrap();
+        let steps = &s.sections[0].steps;
+        assert_eq!(steps.iter().map(|s| (s.action.name.as_str(), s.retrap)).collect::<Vec<_>>(), [("Wrap", true), ("Fire Spin", true), ("Clamp", true), ("Return", false)]);
+        assert_eq!(steps[1].repeat, Repeat::Times(2));
+        assert_eq!(steps[2].repeat, Repeat::Until(Expr::Flag(Who::Foe, Flag::Toxic)));
+        assert_eq!(parse_expr("not foe.bound", 1).unwrap(), Expr::Not(Box::new(Expr::Flag(Who::Foe, Flag::Bound))));
+    }
+
+    #[test]
+    fn moves_in_turn() {
+        let s = parse("Venusaur:\n  Curse/Protect until weather == none, Swords Dance / Protect to +6\n  Return\n").unwrap();
+        let steps = &s.sections[0].steps;
+        let names = |st: &Step| st.moves().map(|m| m.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&steps[0]), ["Curse", "Protect"]);
+        assert_eq!(steps[0].repeat, Repeat::Until(Expr::WeatherIs(WeatherKind::None)));
+        assert_eq!(names(&steps[1]), ["Swords Dance", "Protect"]);
+        assert_eq!(steps[1].repeat, Repeat::ToStage(None, 6));
+        assert!(steps[2].alternate.is_empty());
+        assert!(parse("Onix: Wrap / Protect retrap").is_err());
+        assert!(parse("Onix: Curse / x2").is_err());
+    }
+
+    #[test]
     fn byte_order_mark_is_ignored() {
         let s = parse("\u{feff}# saved by Notepad\nPikachu: Return\n").unwrap();
         assert_eq!(s.sections.len(), 1);
@@ -712,6 +789,17 @@ Blastoise: Return
             parse_expr("my.pp(Body Slam) > 0", 1).unwrap(),
             Expr::Cmp(Quantity::Pp(MoveRef::new("Body Slam")), CmpOp::Gt, Quantity::Literal(0))
         );
+        assert_eq!(
+            parse_expr("foe.pp(Sunny Day) == 0", 1).unwrap(),
+            Expr::Cmp(Quantity::FoePp(MoveRef::new("Sunny Day")), CmpOp::Eq, Quantity::Literal(0))
+        );
+        assert_eq!(
+            parse_expr("weather == sun and weather_turns == 1", 1).unwrap(),
+            Expr::And(
+                Box::new(Expr::WeatherIs(WeatherKind::Sun)),
+                Box::new(Expr::Cmp(Quantity::WeatherTurns, CmpOp::Eq, Quantity::Literal(1)))
+            )
+        );
         assert_eq!(parse_expr("foe.last_move == Charm", 1).unwrap(), Expr::LastMoveIs(Who::Foe, MoveRef::new("Charm")));
         assert_eq!(
             parse_expr("foe.last_move != \"Body Slam\"", 1).unwrap(),
@@ -754,5 +842,30 @@ Blastoise: Return
         for f in Flag::ALL {
             assert_eq!(Flag::parse(f.name()), Some(f), "{f:?}");
         }
+    }
+
+    #[test]
+    fn loss_rules() {
+        let s = parse("lose when my.hp% < 50\nVenusaur:\n  Return\n  lose when foe.used(Sunny Day)\nlost when my.paralyzed\ndefault: Return\n").unwrap();
+        assert_eq!(s.lose.len(), 1);
+        assert_eq!(s.lose[0].cond, parse_expr("my.hp% < 50", 1).unwrap());
+        // After a section, the rule is that section's.
+        assert_eq!(s.sections[0].lose.iter().map(|r| r.cond.to_string()).collect::<Vec<_>>(), ["foe.used(Sunny Day)", "my.status == par"]);
+        assert!(s.sections[1].lose.is_empty());
+        assert!(parse("lose when\nPikachu: Return").is_err());
+    }
+
+    #[test]
+    fn any_status() {
+        let e = parse_expr("my.status == any", 1).unwrap();
+        assert_eq!(e, Expr::StatusIs(Who::Me, StatusKind::Any));
+        assert_eq!(e.to_string(), "my.status == any");
+        assert_eq!(parse_expr("statused", 1).unwrap(), e);
+        assert_eq!(parse_expr("foe.status != any", 1).unwrap(), Expr::Not(Box::new(Expr::StatusIs(Who::Foe, StatusKind::Any))));
+        for s in [StatusKind::Par, StatusKind::Slp, StatusKind::Psn, StatusKind::Brn, StatusKind::Frz] {
+            assert!(StatusKind::Any.matches(s) && s.matches(s), "{s:?}");
+        }
+        assert!(!StatusKind::Any.matches(StatusKind::None));
+        assert!(!StatusKind::Par.matches(StatusKind::Slp));
     }
 }

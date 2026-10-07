@@ -50,7 +50,7 @@ pub struct Summary {
     pub mean_frames: f64,
     pub stall_reasons: Vec<Count>,
     /// A few runs worth watching: one loss to each enemy mon, one loss to a critical hit, one
-    /// typical win.
+    /// typical win, and one loss and one win where my mon picked up a status.
     pub examples: Vec<Example>,
 }
 
@@ -60,7 +60,8 @@ pub struct Example {
     pub kind: ExampleKind,
     pub run: u64,
     pub label: String,
-    /// The turn worth watching: the KO turn, the crit turn, or the final turn of a win.
+    /// The turn worth watching: the KO turn, the crit turn, the final turn of a win, or the
+    /// first turn with the status.
     pub key_turn: u32,
 }
 
@@ -69,6 +70,40 @@ pub enum ExampleKind {
     LossTo { foe_slot: u8 },
     CritLoss,
     Win,
+    /// A loss / a win where my mon picked up a status during the battle (`psn`, `par`, ...).
+    StatusLoss { status: String },
+    StatusWin { status: String },
+}
+
+/// "poisoned", "asleep", ... for a turn log's status name.
+pub fn status_word(status: &str) -> &str {
+    match status {
+        "slp" => "asleep",
+        "psn" => "poisoned",
+        "brn" => "burned",
+        "frz" => "frozen",
+        "par" => "paralyzed",
+        other => other,
+    }
+}
+
+/// The first turn my mon started with a status it did not have at the start of the battle, and
+/// that status. A status carried in from the save state is not counted.
+fn status_picked_up(r: &RunRecord) -> Option<(u32, &str)> {
+    let start = r.log.first().map_or("none", |t| t.my_status.as_str());
+    r.log.iter().find(|t| t.my_status != "none" && t.my_status != start).map(|t| (t.turn, t.my_status.as_str()))
+}
+
+/// Of `runs`, one where my mon picked up a status: the most common status, then the lowest run.
+/// Also how many of `runs` picked one up.
+fn pick_status_run<'r>(runs: &[&'r RunRecord]) -> Option<(&'r RunRecord, u32, String, usize)> {
+    let with: Vec<(&RunRecord, u32, &str)> = runs.iter().filter_map(|r| status_picked_up(r).map(|(turn, s)| (*r, turn, s))).collect();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, _, s) in &with {
+        *counts.entry(s).or_insert(0) += 1;
+    }
+    let (r, turn, s) = with.iter().min_by_key(|(r, _, s)| (std::cmp::Reverse(counts[s]), r.run))?;
+    Some((r, *turn, s.to_string(), with.len()))
 }
 
 fn cause_text(game: &Game, k: &crate::driver::KoCause) -> String {
@@ -93,22 +128,22 @@ pub fn pick_examples(game: &Game, records: &[RunRecord]) -> Vec<Example> {
         let mut causes: BTreeMap<String, u64> = BTreeMap::new();
         for r in &vs {
             let crit = r.ko.as_ref().is_some_and(|k| k.crit);
-            let c = r.ko.as_ref().map(|k| cause_text(game, k)).unwrap_or_else(|| "unknown".into());
+            let c = loss_cause(game, r);
             *causes.entry(c).or_insert(0) += if crit { 0 } else { 1 };
         }
         let best = vs
             .iter()
             .min_by_key(|r| {
                 let crit = r.ko.as_ref().is_some_and(|k| k.crit);
-                let c = r.ko.as_ref().map(|k| cause_text(game, k)).unwrap_or_else(|| "unknown".into());
+                let c = loss_cause(game, r);
                 (crit, std::cmp::Reverse(causes[&c]), r.run)
             })
             .unwrap();
-        let cause = best
-            .ko
-            .as_ref()
-            .map(|k| format!(" ({}{})", cause_text(game, k), if k.crit { ", critical hit" } else { "" }))
-            .unwrap_or_default();
+        let cause = match (&best.ko, &best.gave_up) {
+            (Some(k), _) => format!(" ({}{})", cause_text(game, k), if k.crit { ", critical hit" } else { "" }),
+            (None, Some(rule)) => format!(" (counted as lost: {rule})"),
+            (None, None) => String::new(),
+        };
         out.push(Example {
             kind: ExampleKind::LossTo { foe_slot: slot },
             run: best.run,
@@ -152,6 +187,25 @@ pub fn pick_examples(game: &Game, records: &[RunRecord]) -> Vec<Example> {
             key_turn: r.turns,
         });
     }
+
+    // A loss and a win where my mon picked up a status.
+    let of = |n: usize, all: usize, one: &str, many: &str| format!("{n} of {all} {}", if all == 1 { one } else { many });
+    if let Some((r, turn, status, n)) = pick_status_run(&losses) {
+        out.push(Example {
+            label: format!("Loss while {} (from turn {turn}); {} picked up a status", status_word(&status), of(n, losses.len(), "loss", "losses")),
+            kind: ExampleKind::StatusLoss { status },
+            run: r.run,
+            key_turn: turn,
+        });
+    }
+    if let Some((r, turn, status, n)) = pick_status_run(&wins) {
+        out.push(Example {
+            label: format!("Win while {} (from turn {turn}, {}/{} HP left); {} picked up a status", status_word(&status), r.my_hp, r.my_max_hp, of(n, wins.len(), "win", "wins")),
+            kind: ExampleKind::StatusWin { status },
+            run: r.run,
+            key_turn: turn,
+        });
+    }
     out
 }
 
@@ -159,6 +213,15 @@ fn sorted(map: BTreeMap<String, u64>) -> Vec<Count> {
     let mut v: Vec<Count> = map.into_iter().map(|(label, count)| Count { label, count }).collect();
     v.sort_by(|a, b| b.count.cmp(&a.count).then(a.label.cmp(&b.label)));
     v
+}
+
+/// How a loss came about, for grouping: the knockout, or the `lose when` rule that ended it.
+fn loss_cause(game: &Game, r: &RunRecord) -> String {
+    match (&r.ko, &r.gave_up) {
+        (Some(k), _) => cause_text(game, k),
+        (None, Some(rule)) => format!("counted as lost: {rule}"),
+        (None, None) => "unknown".into(),
+    }
 }
 
 pub fn summarize(game: &Game, strategy: &strategy::Strategy, records: &[RunRecord]) -> Summary {
@@ -173,6 +236,7 @@ pub fn summarize(game: &Game, strategy: &strategy::Strategy, records: &[RunRecor
         let foe = format!("#{} {}", r.foe_slot + 1, game.data.species_name(r.foe_species));
         *by_foe.entry(foe).or_insert(0) += 1;
         let cause = match &r.ko {
+            None if r.gave_up.is_some() => format!("counted as lost: {}", r.gave_up.as_deref().unwrap_or_default()),
             Some(k) if k.move_id != 0 => format!(
                 "{}'s {}{}",
                 game.data.species_name(k.foe_species),
@@ -239,5 +303,62 @@ mod tests {
         assert!(lo.abs() < 1e-9 && (hi - 0.2775).abs() < 1e-3);
         let (lo, hi) = wilson(10, 10);
         assert!((lo - 0.7225).abs() < 1e-3 && (hi - 1.0).abs() < 1e-9);
+    }
+
+    /// A run whose turn log has my status at the start of each turn as given.
+    fn run_with(run: u64, statuses: &[&str]) -> RunRecord {
+        let log = statuses
+            .iter()
+            .enumerate()
+            .map(|(i, s)| crate::driver::TurnLog {
+                turn: i as u32 + 1,
+                foe_slot: 0,
+                foe_species: 0,
+                my_move: 0,
+                reason: None,
+                foe_move: 0,
+                my_hp: 0,
+                foe_hp: 0,
+                my_status: s.to_string(),
+                foe_status: "none".into(),
+                my_stages: [0; 7],
+                hits: Vec::new(),
+            })
+            .collect();
+        RunRecord {
+            run,
+            outcome: Outcome::Loss,
+            stall_reason: None,
+            turns: statuses.len() as u32,
+            frames: 0,
+            my_hp: 0,
+            my_max_hp: 0,
+            foe_slot: 0,
+            foe_species: 0,
+            foes_left: 0,
+            ko: None,
+            interrupts: Vec::new(),
+            fallbacks: 0,
+            log,
+            gave_up: None,
+            inputs: None,
+        }
+    }
+
+    #[test]
+    fn status_runs_pick_the_most_common_status_picked_up() {
+        let runs = [
+            run_with(0, &["none", "none", "none"]),
+            run_with(1, &["none", "par", "par"]),
+            run_with(2, &["psn", "psn"]),         // carried in from the save state: not counted
+            run_with(3, &["none", "none", "psn"]),
+            run_with(4, &["none", "psn"]),
+            run_with(5, &["psn", "slp"]),         // a different status from the one it started with
+        ];
+        let refs: Vec<&RunRecord> = runs.iter().collect();
+        let (r, turn, status, n) = pick_status_run(&refs).unwrap();
+        assert_eq!((r.run, turn, status.as_str(), n), (3, 3, "psn", 4));
+        assert!(pick_status_run(&refs[..1]).is_none());
+        assert_eq!(status_word("frz"), "frozen");
     }
 }

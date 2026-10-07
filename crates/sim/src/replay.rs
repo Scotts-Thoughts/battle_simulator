@@ -22,6 +22,10 @@ const PACKET_NEXT_FRAME: u8 = 0x80;
 const PACKET_CHANGE_INPUT_8: u8 = 0x81;
 const PACKET_CHANGE_INPUT_16: u8 = 0x82;
 const PACKET_CHANGE_INPUT_32: u8 = 0x83;
+const PACKET_WRITE_MEMORY_8: u8 = 0x85;
+const PACKET_WRITE_MEMORY_16: u8 = 0x86;
+const PACKET_WRITE_MEMORY_32: u8 = 0x87;
+const PACKET_WRITE_MEMORY_VAR: u8 = 0x88;
 const PACKET_KEYFRAME: u8 = 0xF0;
 /// `ReplayConsoleType::NintendoDS`.
 pub const CONSOLE_NDS: u32 = 5;
@@ -79,20 +83,35 @@ fn encode_input(format: ReplayFormat, mask: u32) -> Vec<u8> {
     }
 }
 
+/// A keyframe packet: the state at `frame`, with the input held then.
+fn keyframe(p: &mut Vec<u8>, format: ReplayFormat, frame: u64, input: u32, state: &[u8]) {
+    p.push(PACKET_KEYFRAME);
+    bytes(p, &encode_input(format, input));
+    p.extend_from_slice(&0x0100u16.to_le_bytes()); // speed 1.0
+    varint(p, frame); // elapsed_frames
+    varint(p, frame * FRAME_MILLIS); // elapsed_millis
+    varint(p, 0); // counters
+    bytes(p, state);
+}
+
 /// The packet stream: a keyframe holding `start_state`, then the frames of `inputs` (button masks
 /// as the driver pressed them).
 fn packets(format: ReplayFormat, start_state: &[u8], inputs: &[u32]) -> Vec<u8> {
-    let mut p = Vec::with_capacity(start_state.len() + inputs.len() * 5 + 64);
+    packets_with_keyframes(format, &[(0, start_state.to_vec())], inputs, &[])
+}
+
+/// The packet stream with a keyframe at each of `keyframes`' frames (the first at frame 0), as
+/// Super Shuckie records every couple of seconds, and `writes` (frame, address, bytes: a RAM
+/// tool's) applied before their frames.
+fn packets_with_keyframes(format: ReplayFormat, keyframes: &[(u64, Vec<u8>)], inputs: &[u32], writes: &[(u64, u64, Vec<u8>)]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(keyframes.iter().map(|k| k.1.len()).sum::<usize>() + inputs.len() * 5 + 64);
     let first = inputs.first().copied().unwrap_or(0);
-    p.push(PACKET_KEYFRAME);
-    bytes(&mut p, &encode_input(format, first)); // input
-    p.extend_from_slice(&0x0100u16.to_le_bytes()); // speed 1.0
-    varint(&mut p, 0); // elapsed_frames
-    varint(&mut p, 0); // elapsed_millis
-    varint(&mut p, 0); // counters
-    bytes(&mut p, start_state);
+    let mut next = keyframes.iter().peekable();
     let mut last = first;
-    for &mask in inputs {
+    for (frame, &mask) in inputs.iter().enumerate() {
+        while let Some((_, state)) = next.next_if(|k| k.0 <= frame as u64) {
+            keyframe(&mut p, format, frame as u64, last, state);
+        }
         if mask != last {
             let data = encode_input(format, mask);
             p.push(match data.len() {
@@ -103,8 +122,25 @@ fn packets(format: ReplayFormat, start_state: &[u8], inputs: &[u32]) -> Vec<u8> 
             p.extend_from_slice(&data);
             last = mask;
         }
+        for (_, address, data) in writes.iter().filter(|w| w.0 == frame as u64) {
+            match data.len() {
+                1 => p.push(PACKET_WRITE_MEMORY_8),
+                2 => p.push(PACKET_WRITE_MEMORY_16),
+                4 => p.push(PACKET_WRITE_MEMORY_32),
+                _ => p.push(PACKET_WRITE_MEMORY_VAR),
+            }
+            varint(&mut p, *address);
+            if matches!(data.len(), 1 | 2 | 4) {
+                p.extend_from_slice(data);
+            } else {
+                bytes(&mut p, data);
+            }
+        }
         p.push(PACKET_NEXT_FRAME);
         varint(&mut p, FRAME_MILLIS);
+    }
+    for (frame, state) in next {
+        keyframe(&mut p, format, *frame, last, state);
     }
     p
 }
@@ -125,6 +161,24 @@ pub fn write_shuckie_replay(
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
     f.write_all(&header(format, &game.rom, &boot_rom, &rom_file_name))?;
     f.write_all(&packets(format, start_state, inputs))?;
+    f.flush()?;
+    Ok(())
+}
+
+/// Write a recording as Super Shuckie makes them: `inputs` (one button mask per frame) with a
+/// keyframe at each of `keyframes`' frames (the first at frame 0) and a RAM tool's `writes`
+/// (frame, address in Super Shuckie's address space, bytes). For tests that need a replay of play
+/// outside a battle.
+pub fn write_recording(path: &Path, game: &Game, machine: MachineKind, rom_path: &Path, keyframes: &[(u64, Vec<u8>)], inputs: &[u32], writes: &[(u64, u64, Vec<u8>)]) -> Result<()> {
+    if keyframes.first().is_none_or(|k| k.0 != 0) {
+        bail!("a recording starts with a keyframe at frame 0");
+    }
+    let rom_file_name = rom_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let format = game.backend.replay_format(machine);
+    let boot_rom = boot_rom_for(machine, &game.paths)?;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?);
+    f.write_all(&header(format, &game.rom, &boot_rom, &rom_file_name))?;
+    f.write_all(&packets_with_keyframes(format, keyframes, inputs, writes))?;
     f.flush()?;
     Ok(())
 }

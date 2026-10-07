@@ -15,7 +15,8 @@ pub struct FormCtx {
 }
 
 impl FormCtx {
-    fn foe_moves(&self, target: &Target) -> Vec<String> {
+    /// The moves of the enemies `target` covers (every enemy's for `default`).
+    pub fn foe_moves(&self, target: &Target) -> Vec<String> {
         let mut out: Vec<String> = match target {
             Target::Species(n) => self
                 .foes
@@ -44,17 +45,27 @@ impl FormCtx {
     pub fn new_step(&self, mv: &str) -> Step {
         let action = MoveRef::new(mv);
         let repeat = if self.kind(&action) == MoveKind::Damaging { Repeat::UntilKo } else { Repeat::Once };
-        Step { action, repeat, line: 0 }
+        Step { action, alternate: vec![], repeat, retrap: false, line: 0 }
     }
 
     /// The repeat a step gets once another step follows it: once for attacks and plain status
     /// moves, to the stage limit for stat moves, and until it has worked for moves like Hypnosis.
     fn repeat_before_more(&self, mv: &MoveRef) -> Repeat {
         match self.kind(mv) {
-            MoveKind::Damaging | MoveKind::Other => Repeat::Once,
+            MoveKind::Damaging | MoveKind::Heals | MoveKind::Other => Repeat::Once,
             MoveKind::Raises(stat) => Repeat::ToStage(Some(stat), 6),
             MoveKind::Lowers(stat) => Repeat::Until(Expr::Cmp(Quantity::Stage(Who::Foe, stat), CmpOp::Le, Quantity::Literal(-6))),
             MoveKind::Inflicts(cond) => Repeat::Until(cond),
+        }
+    }
+
+    /// What a new "status is" condition starts as, for a move used when it holds: the enemy
+    /// having no status for a move that gives one, any status of mine for a move that heals.
+    fn status_default(&self, mv: Option<&MoveRef>) -> Expr {
+        match mv.map(|m| self.kind(m)) {
+            Some(MoveKind::Inflicts(Expr::StatusIs(Who::Foe, _))) => Expr::StatusIs(Who::Foe, StatusKind::None),
+            Some(MoveKind::Heals) => Expr::StatusIs(Who::Me, StatusKind::Any),
+            _ => Expr::StatusIs(Who::Me, StatusKind::Par),
         }
     }
 }
@@ -69,6 +80,8 @@ pub enum MoveKind {
     Lowers(Stat),
     /// Puts a status or condition on the enemy; the condition holds once it has worked.
     Inflicts(Expr),
+    /// Restores my HP or cures my status.
+    Heals,
     Other,
 }
 
@@ -102,6 +115,8 @@ pub fn classify(name: &str, damaging: bool, raises: Option<Stat>) -> MoveKind {
         "encore" => flag(Flag::Encored),
         "disable" => flag(Flag::Disabled),
         "foresight" | "odorsleuth" => flag(Flag::Identified),
+        "rest" | "recover" | "softboiled" | "milkdrink" | "moonlight" | "morningsun" | "synthesis" | "slackoff" | "roost" | "healorder" | "wish"
+        | "refresh" | "healbell" | "aromatherapy" => MoveKind::Heals,
         _ => MoveKind::Other,
     }
 }
@@ -122,6 +137,14 @@ fn settle_last(steps: &mut [Step], ctx: &FormCtx, prev: Option<usize>) {
     {
         last.repeat = Repeat::UntilKo;
     }
+}
+
+/// Add a step using `mv` at the end of a section, and give the step that was last the repeat it
+/// needs now that one follows it.
+pub fn add_step(section: &mut Section, ctx: &FormCtx, mv: &str) {
+    let prev = section.steps.len().checked_sub(1);
+    section.steps.push(ctx.new_step(mv));
+    settle_last(&mut section.steps, ctx, prev);
 }
 
 /// A one-click toggle over the stats.
@@ -249,7 +272,7 @@ fn rebuild(conn: Conn, leaves: &[(bool, Expr)]) -> Expr {
     })
 }
 
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 14] = [
     "enemy move can KO me",
     "my move can KO enemy",
     "my move always KOs enemy",
@@ -262,6 +285,8 @@ const KINDS: [&str; 12] = [
     "weather is",
     "turns against this mon",
     "PP left of",
+    "enemy PP left of",
+    "weather turns left",
 ];
 
 fn kind_of(e: &Expr) -> usize {
@@ -278,11 +303,14 @@ fn kind_of(e: &Expr) -> usize {
         Expr::WeatherIs(..) => 9,
         Expr::Cmp(Quantity::TurnsHere, ..) => 10,
         Expr::Cmp(Quantity::Pp(_), ..) => 11,
+        Expr::Cmp(Quantity::FoePp(_), ..) => 12,
+        Expr::Cmp(Quantity::WeatherTurns, ..) => 13,
         _ => usize::MAX,
     }
 }
 
-fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String]) -> Expr {
+/// A new condition part of `kind`; `action` is the move used when it holds (an interrupt's).
+fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String], action: Option<&MoveRef>) -> Expr {
     let mine = ctx.my_moves.first().cloned().unwrap_or_default();
     let foe = foe_moves.first().cloned().unwrap_or_default();
     match kind {
@@ -291,13 +319,15 @@ fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String]) -> Expr {
         2 => Expr::CanKo { mv: MoveRef::new(&mine), crit: false, always: true },
         3 => Expr::Cmp(Quantity::HpPercent(Who::Me), CmpOp::Lt, Quantity::Literal(50)),
         4 => Expr::Cmp(Quantity::Stage(Who::Me, Stat::Atk), CmpOp::Lt, Quantity::Literal(2)),
-        5 => Expr::StatusIs(Who::Me, StatusKind::Par),
+        5 => ctx.status_default(action),
         6 => Expr::Flag(Who::Foe, Flag::Reflect),
         7 => Expr::Used(Who::Foe, MoveRef::new(&foe)),
         8 => Expr::LastMoveIs(Who::Foe, MoveRef::new(&foe)),
         9 => Expr::WeatherIs(WeatherKind::Rain),
         10 => Expr::Cmp(Quantity::TurnsHere, CmpOp::Ge, Quantity::Literal(3)),
-        _ => Expr::Cmp(Quantity::Pp(MoveRef::new(&mine)), CmpOp::Gt, Quantity::Literal(0)),
+        11 => Expr::Cmp(Quantity::Pp(MoveRef::new(&mine)), CmpOp::Gt, Quantity::Literal(0)),
+        12 => Expr::Cmp(Quantity::FoePp(MoveRef::new(&foe)), CmpOp::Eq, Quantity::Literal(0)),
+        _ => Expr::Cmp(Quantity::WeatherTurns, CmpOp::Eq, Quantity::Literal(1)),
     }
 }
 
@@ -337,14 +367,14 @@ fn stage_literal(ui: &mut egui::Ui, q: &mut Quantity) -> bool {
     theme::stage_toggle(ui, v, -6..=6)
 }
 
-fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_moves: &[String]) -> bool {
+fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_moves: &[String], action: Option<&MoveRef>) -> bool {
     let mut changed = false;
     let mut kind = kind_of(leaf);
     let label = KINDS.get(kind).copied().unwrap_or("(custom)");
     egui::ComboBox::from_id_salt(id.with("kind")).selected_text(label).width(170.0).show_ui(ui, |ui| {
         for (i, k) in KINDS.iter().enumerate() {
             if ui.selectable_value(&mut kind, i, *k).changed() {
-                *leaf = default_leaf(i, ctx, foe_moves);
+                *leaf = default_leaf(i, ctx, foe_moves, action);
                 changed = true;
             }
         }
@@ -378,8 +408,10 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
         Expr::StatusIs(w, s) => {
             changed |= who_combo(ui, id.with("who"), w);
             egui::ComboBox::from_id_salt(id.with("st")).selected_text(s.name()).width(60.0).show_ui(ui, |ui| {
-                for k in [StatusKind::Par, StatusKind::Slp, StatusKind::Psn, StatusKind::Brn, StatusKind::Frz, StatusKind::None] {
-                    changed |= ui.selectable_value(s, k, k.name()).changed();
+                for k in [StatusKind::Par, StatusKind::Slp, StatusKind::Psn, StatusKind::Brn, StatusKind::Frz, StatusKind::Any, StatusKind::None] {
+                    let r = ui.selectable_value(s, k, k.name());
+                    let r = if k == StatusKind::Any { r.on_hover_text("any of par, slp, psn, brn, frz (what Rest cures)") } else { r };
+                    changed |= r.changed();
                 }
             });
         }
@@ -413,6 +445,15 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
             changed |= op_combo(ui, id.with("op"), op);
             changed |= literal(ui, rhs, 0..=64, "");
         }
+        Expr::Cmp(Quantity::FoePp(m), op, rhs) => {
+            changed |= move_combo(ui, id.with("foepp"), m, foe_moves);
+            changed |= op_combo(ui, id.with("op"), op);
+            changed |= literal(ui, rhs, 0..=64, "");
+        }
+        Expr::Cmp(Quantity::WeatherTurns, op, rhs) => {
+            changed |= op_combo(ui, id.with("op"), op);
+            changed |= literal(ui, rhs, 0..=8, "");
+        }
         other => {
             ui.monospace(other.to_string());
         }
@@ -421,39 +462,62 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
 }
 
 /// Edit a condition as rows joined by one connective; falls back to a text field when the
-/// condition is too nested for rows.
-fn condition_ui(ui: &mut egui::Ui, id: egui::Id, cond: &mut Expr, ctx: &FormCtx, foe_moves: &[String]) -> bool {
+/// condition is too nested for rows. `action` is the move used when it holds (an interrupt's);
+/// `lead` is the first row's word ("when", "until"); `tail` adds to the end of a row (given its
+/// index), e.g. "→ use Rest" on the first.
+#[allow(clippy::too_many_arguments)]
+fn condition_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    cond: &mut Expr,
+    ctx: &FormCtx,
+    foe_moves: &[String],
+    action: Option<&MoveRef>,
+    lead: &str,
+    tail: &mut dyn FnMut(&mut egui::Ui, usize) -> bool,
+) -> bool {
     let Some((mut conn, mut leaves)) = flatten(cond) else {
         let mut text = cond.to_string();
+        let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("condition:");
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new(lead).color(theme::MUTED));
             if ui.add(egui::TextEdit::singleline(&mut text).desired_width(360.0)).changed()
-                && let Ok(e) = strategy::parse::parse_expr(&text, 0) {
-                    *cond = e;
-                }
+                && let Ok(e) = strategy::parse::parse_expr(&text, 0)
+            {
+                *cond = e;
+                changed = true;
+            }
+            changed |= tail(ui, 0);
         });
-        return false;
+        return changed;
     };
     let mut changed = false;
     let mut remove = None;
     let count = leaves.len();
     for (i, (neg, leaf)) in leaves.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            if i == 0 {
-                ui.label("    if");
+            ui.add_space(14.0);
+            // One click picks the word that joins this part on: "when" or "when not" first, then
+            // "and", "and not", "or" or "or not" (one connective for the whole condition).
+            let words: Vec<(Conn, bool, String)> = if i == 0 {
+                vec![(Conn::And, false, lead.to_string()), (Conn::And, true, format!("{lead} not"))]
             } else {
-                let mut c = conn;
-                egui::ComboBox::from_id_salt(id.with(("conn", i))).selected_text(if c == Conn::And { "and" } else { "or" }).width(45.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c, Conn::And, "and");
-                    ui.selectable_value(&mut c, Conn::Or, "or");
-                });
-                if c != conn {
-                    conn = c;
+                [(Conn::And, false, "and"), (Conn::And, true, "and not"), (Conn::Or, false, "or"), (Conn::Or, true, "or not")].map(|(c, n, w)| (c, n, w.to_string())).to_vec()
+            };
+            let items: Vec<(String, bool)> = words.iter().map(|(c, n, w)| (w.clone(), *neg == *n && (i == 0 || conn == *c))).collect();
+            if let Some(k) = theme::segmented(ui, &items, 26.0) {
+                let (c, n) = (words[k].0, words[k].1);
+                if *neg != n || (i > 0 && conn != c) {
+                    *neg = n;
+                    if i > 0 {
+                        conn = c;
+                    }
                     changed = true;
                 }
             }
-            changed |= ui.checkbox(neg, "not").changed();
-            changed |= leaf_ui(ui, id.with(("leaf", i)), leaf, ctx, foe_moves);
+            changed |= leaf_ui(ui, id.with(("leaf", i)), leaf, ctx, foe_moves, action);
+            changed |= tail(ui, i);
             if count > 1 && icon_button(ui, Icon::Cross, "remove this part") {
                 remove = Some(i);
             }
@@ -464,11 +528,52 @@ fn condition_ui(ui: &mut egui::Ui, id: egui::Id, cond: &mut Expr, ctx: &FormCtx,
         changed = true;
     }
     if ui.add(theme::dashed("+ and / or")).on_hover_text("add another part to this condition").clicked() {
-        leaves.push((false, default_leaf(0, ctx, foe_moves)));
+        leaves.push((false, default_leaf(0, ctx, foe_moves, action)));
         changed = true;
     }
     if changed {
         *cond = rebuild(conn, &leaves);
+    }
+    changed
+}
+
+/// "Count as lost when …": the `lose when` rules of a section, or of the whole battle.
+pub fn loss_rules_ui(ui: &mut egui::Ui, id: egui::Id, rules: &mut Vec<LossRule>, ctx: &FormCtx, foe_moves: &[String]) -> bool {
+    let mut changed = false;
+    if !rules.is_empty() {
+        theme::caption(ui, "Count as lost when · checked every frame: the battle stops there and counts as a loss, so its length stops counting too");
+    }
+    let mut remove = None;
+    for (i, rule) in rules.iter_mut().enumerate() {
+        theme::well().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                let w = (ui.available_width() - 30.0).max(200.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let mut lost = |ui: &mut egui::Ui, row: usize| {
+                        if row == 0 {
+                            ui.label(egui::RichText::new("→ count as lost").color(theme::BAD).strong());
+                        }
+                        false
+                    };
+                    changed |= condition_ui(ui, id.with(i), &mut rule.cond, ctx, foe_moves, None, "when", &mut lost);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if icon_button(ui, Icon::Cross, "remove this rule") {
+                        remove = Some(i);
+                    }
+                });
+            });
+        });
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+        changed = true;
+    }
+    let b = ui.add(theme::dashed("+ count as lost when …"));
+    if b.on_hover_text("stop the battle and count it as a loss once something happens that means it is lost anyway (the enemy uses Sunny Day, your HP falls under half, ...)").clicked() {
+        rules.push(LossRule { cond: Expr::Cmp(Quantity::HpPercent(Who::Me), CmpOp::Lt, Quantity::Literal(50)), line: 0 });
+        changed = true;
     }
     changed
 }
@@ -492,7 +597,35 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
     let mut changed = false;
     // Wraps when the card is narrow (the text open beside it).
     ui.horizontal_wrapped(|ui| {
-        changed |= move_combo(ui, id.with("mv"), &mut step.action, &ctx.my_moves);
+        if move_combo(ui, id.with("mv"), &mut step.action, &ctx.my_moves) {
+            step.retrap &= is_trapping_move(&step.action.name);
+            changed = true;
+        }
+        // Moves used in turn with the first: "Curse then Protect" is Curse, Protect, Curse, ...
+        let mut remove_alt = None;
+        for (k, m) in step.alternate.iter_mut().enumerate() {
+            ui.label(egui::RichText::new("then").color(theme::MUTED));
+            changed |= move_combo(ui, id.with(("alt", k)), m, &ctx.my_moves);
+            if icon_button(ui, Icon::Cross, "stop using this move in turn") {
+                remove_alt = Some(k);
+            }
+        }
+        if let Some(k) = remove_alt {
+            step.alternate.remove(k);
+            changed = true;
+        }
+        if ui
+            .add(theme::dashed("+ in turn with"))
+            .on_hover_text("use another move in turn with this one: Curse, Protect, Curse, Protect, ... (\"once\" and \"N times\" count rounds)")
+            .clicked()
+        {
+            let unused = ctx.my_moves.iter().find(|o| !step.moves().any(|m| m.name.eq_ignore_ascii_case(o)));
+            if let Some(o) = unused.or(ctx.my_moves.first()) {
+                step.alternate.push(MoveRef::new(o));
+                step.retrap = false;
+                changed = true;
+            }
+        }
         let mut k = repeat_kind(&step.repeat);
         egui::ComboBox::from_id_salt(id.with("rep")).selected_text(REPEATS[k]).width(150.0).show_ui(ui, |ui| {
             for (i, r) in REPEATS.iter().enumerate() {
@@ -502,7 +635,7 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
                         1 => Repeat::Times(2),
                         2 => Repeat::UntilKo,
                         3 => Repeat::ToStage(Some(Stat::Atk), 2),
-                        _ => Repeat::Until(default_leaf(6, ctx, foe_moves)),
+                        _ => Repeat::Until(default_leaf(6, ctx, foe_moves, None)),
                     };
                     changed = true;
                 }
@@ -529,9 +662,15 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
             }
             _ => {}
         }
+        if step.alternate.is_empty() && (step.retrap || is_trapping_move(&step.action.name)) {
+            changed |= ui
+                .checkbox(&mut step.retrap, "reuse when the trap wears off")
+                .on_hover_text("once this step is done, use the move again whenever the enemy it held gets free (the steps wait, like an interrupt)")
+                .changed();
+        }
     });
     if let Repeat::Until(cond) = &mut step.repeat {
-        changed |= condition_ui(ui, id.with("until"), cond, ctx, foe_moves);
+        changed |= condition_ui(ui, id.with("until"), cond, ctx, foe_moves, None, "until", &mut |_, _| false);
     }
     changed
 }
@@ -542,7 +681,7 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
     let foe_moves = ctx.foe_moves(&section.target);
     let mut changed = false;
 
-    theme::caption(ui, "Steps · in order; the last one repeats until the enemy faints");
+    theme::caption(ui, "Steps · in order; the last one repeats until the enemy faints; the move buttons above add one");
     let n = section.steps.len();
     let mut action: Option<(usize, i32)> = None; // (index, -1 up / +1 down / 0 delete)
     for (i, step) in section.steps.iter_mut().enumerate() {
@@ -588,48 +727,55 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
         }
         None => {}
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("add step:").size(12.0).color(theme::FAINT));
-        for mv in &ctx.my_moves {
-            if ui.add(theme::dashed(&format!("+ {mv}"))).on_hover_text(format!("add a step using {mv}")).clicked() {
-                section.steps.push(ctx.new_step(mv));
-                changed = true;
-            }
-        }
-    });
     if changed {
         settle_last(&mut section.steps, ctx, prev_last);
     }
 
     ui.add_space(6.0);
-    theme::caption(ui, "Interrupts · checked every turn before the steps, first match wins; the steps wait");
+    theme::caption(ui, "When … use · checked every turn before the steps; the first that holds is used, and the steps wait");
     let mut remove_int = None;
     for (i, int) in section.interrupts.iter_mut().enumerate() {
         theme::well().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("when").color(theme::WARN).strong());
-                ui.label(egui::RichText::new("…").weak());
-                ui.label("use");
-                changed |= move_combo(ui, id.with(("int-mv", i)), &mut int.action, &ctx.my_moves);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, Icon::Cross, "remove this interrupt") {
+            ui.horizontal_top(|ui| {
+                // "when <condition> → use <move>", the condition's other parts below.
+                let w = (ui.available_width() - 30.0).max(200.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let before = int.action.clone();
+                    let Interrupt { cond, action, .. } = int;
+                    let mut use_move = |ui: &mut egui::Ui, row: usize| {
+                        row == 0 && {
+                            ui.label(egui::RichText::new("→ use").color(theme::WARN).strong());
+                            move_combo(ui, id.with(("int-mv", i)), action, &ctx.my_moves)
+                        }
+                    };
+                    changed |= condition_ui(ui, id.with(("int", i)), cond, ctx, &foe_moves, Some(&before), "when", &mut use_move);
+                    // A "status is" condition still as it started follows the move.
+                    if !action.name.eq_ignore_ascii_case(&before.name) && *cond == ctx.status_default(Some(&before)) {
+                        *cond = ctx.status_default(Some(action));
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if icon_button(ui, Icon::Cross, "remove this") {
                         remove_int = Some(i);
                     }
                 });
             });
-            changed |= condition_ui(ui, id.with(("int", i)), &mut int.cond, ctx, &foe_moves);
         });
     }
     if let Some(i) = remove_int {
         section.interrupts.remove(i);
         changed = true;
     }
-    if ui.add(theme::dashed("+ interrupt")).clicked() {
+    if ui.add(theme::dashed("+ when … use")).on_hover_text("use a move whenever a condition holds (stat stages, HP, status, weather, ...)").clicked() {
         let mv = ctx.my_moves.first().cloned().unwrap_or_default();
-        section.interrupts.push(Interrupt { cond: default_leaf(0, ctx, &foe_moves), action: MoveRef::new(&mv), line: 0 });
+        let action = MoveRef::new(&mv);
+        section.interrupts.push(Interrupt { cond: default_leaf(0, ctx, &foe_moves, Some(&action)), action, line: 0 });
         changed = true;
     }
+
+    ui.add_space(6.0);
+    changed |= loss_rules_ui(ui, id.with("lose"), &mut section.lose, ctx, &foe_moves);
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -671,6 +817,37 @@ mod tests {
     }
 
     #[test]
+    fn status_conditions_start_from_the_move() {
+        let ctx = FormCtx {
+            my_moves: ["Thunder Wave", "Rest", "Slash"].iter().map(|s| s.to_string()).collect(),
+            my_kinds: vec![classify("THUNDER WAVE", false, None), classify("REST", false, None), classify("SLASH", true, None)],
+            foes: vec![],
+        };
+        let leaf = |mv: &str| default_leaf(5, &ctx, &[], Some(&MoveRef::new(mv)));
+        assert_eq!(leaf("Thunder Wave"), Expr::StatusIs(Who::Foe, StatusKind::None));
+        assert_eq!(leaf("Rest"), Expr::StatusIs(Who::Me, StatusKind::Any));
+        assert_eq!(leaf("Slash"), Expr::StatusIs(Who::Me, StatusKind::Par));
+        // "any" is written out and read back.
+        let printed = leaf("Rest").to_string();
+        assert_eq!(printed, "my.status == any");
+        assert_eq!(strategy::parse::parse_expr(&printed, 0).unwrap(), leaf("Rest"));
+    }
+
+    #[test]
+    fn add_step_settles_the_step_before() {
+        let ctx = FormCtx {
+            my_moves: ["Swords Dance", "Slash"].iter().map(|s| s.to_string()).collect(),
+            my_kinds: vec![classify("SWORDS DANCE", false, Some(Stat::Atk)), classify("SLASH", true, None)],
+            foes: vec![],
+        };
+        let mut section = Section { target: Target::Slot(2), interrupts: vec![], steps: vec![], fallback: None, lose: vec![], line: 0 };
+        add_step(&mut section, &ctx, "Swords Dance");
+        add_step(&mut section, &ctx, "Slash");
+        let repeats: Vec<_> = section.steps.iter().map(|s| s.repeat.clone()).collect();
+        assert_eq!(repeats, [Repeat::ToStage(Some(Stat::Atk), 6), Repeat::UntilKo]);
+    }
+
+    #[test]
     fn steps_get_repeats_by_move_kind() {
         let ctx = FormCtx {
             my_moves: ["Slash", "Swords Dance", "Hypnosis", "Growl"].iter().map(|s| s.to_string()).collect(),
@@ -701,8 +878,8 @@ mod tests {
             ]
         );
         // The app reparses the printed text after every form edit, so the repeats must survive it.
-        let section = Section { target: Target::Default, interrupts: vec![], steps: steps.clone(), fallback: None, line: 0 };
-        let printed = Strategy { sections: vec![section] }.to_string();
+        let section = Section { target: Target::Default, interrupts: vec![], steps: steps.clone(), fallback: None, lose: vec![], line: 0 };
+        let printed = Strategy { sections: vec![section], lose: vec![] }.to_string();
         let reparsed: Vec<_> = strategy::parse::parse(&printed).unwrap().sections[0].steps.iter().map(|s| s.repeat.clone()).collect();
         assert_eq!(reparsed, repeats, "{printed}");
         // Moving the attack up a place: it is no longer last, so it becomes once.

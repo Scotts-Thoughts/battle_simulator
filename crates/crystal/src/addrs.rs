@@ -92,6 +92,8 @@ addrs! {
     wPlayerDisableCount = "wPlayerDisableCount",
     wEnemyDisableCount = "wEnemyDisableCount",
     wPlayerEncoreCount = "wPlayerEncoreCount",
+    wPlayerWrapCount = "wPlayerWrapCount",
+    wEnemyWrapCount = "wEnemyWrapCount",
     wPlayerScreens = "wPlayerScreens",
     wEnemyScreens = "wEnemyScreens",
     wPlayerSafeguardCount = "wPlayerSafeguardCount",

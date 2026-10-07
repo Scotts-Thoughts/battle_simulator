@@ -1,0 +1,36 @@
+{
+  "id": 13,
+  "title": "if there are multiples of the same species on the team, they only show up once",
+  "description": "it may be the case that the user will need a different strategy against different instances of the same species. for example, petrel has 5 koffing and 1 weezing. the user might want to setup swords dance on the first koffing, heal on the second, and KO 3-5 with a move. we need to show each individual instance of the species as their own area so that the user can plan each of them independantly.",
+  "status": "fix-applied",
+  "created": "2026-10-06T01:33:24Z",
+  "updated": "2026-10-06T02:12:01Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Gloom L88 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "0 battles, win rate 0.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 1000, Authentic RNG, seed 1, 24 threads",
+    "save_state": "A:\\Dropbox\\stp-projects\\programs\\supershuckie 2\\UserData\\2-Crystal v2.2.1.gbc-data\\save states\\quick-4.save_state",
+    "screen": "2 Strategy",
+    "strategy_problems": "the strategy has problems:\n  line 14: no section for the trainer's BLASTOISE (#6); add one or a `default:` section",
+    "window": "1786×1439 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T01:33:24Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T02:12:01Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "A species the trainer has more than once gets a card per party slot (#n sections)"
+    }
+  ]
+}

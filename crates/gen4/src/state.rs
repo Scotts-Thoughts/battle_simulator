@@ -154,6 +154,8 @@ impl BattleMon {
 pub struct Snapshot {
     pub mons: [BattleMon; 2],
     pub field: u32,
+    /// `fieldConditions.weatherTurns`: turns left of temporary weather.
+    pub weather_turns: u32,
     /// Each side's conditions (the player's, the enemy's).
     pub sides: [u32; 2],
     pub total_turns: u32,
@@ -183,6 +185,7 @@ impl Snapshot {
         Snapshot {
             mons: [BattleMon::read(mem, c, 0), BattleMon::read(mem, c, 1)],
             field: mem.read_u32(c + CTX_FIELD_CONDITIONS_MASK),
+            weather_turns: mem.read_u32(c + CTX_FIELD_CONDITIONS),
             sides: [mem.read_u32(c + CTX_SIDE_CONDITIONS_MASK), mem.read_u32(c + CTX_SIDE_CONDITIONS_MASK + 4)],
             total_turns: mem.read_u32(c + CTX_TOTAL_TURNS),
             speeds: [mem.read_u32(c + CTX_MON_SPEED_VALUES), mem.read_u32(c + CTX_MON_SPEED_VALUES + 4)],

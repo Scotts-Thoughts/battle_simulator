@@ -49,6 +49,18 @@ impl strategy::BattleView for View<'_> {
         self.state.weather
     }
 
+    fn weather_turns(&self) -> u8 {
+        self.state.weather_turns
+    }
+
+    fn foe_moves(&self) -> [u16; 4] {
+        self.state.foe.moves
+    }
+
+    fn foe_pp(&self) -> [u8; 4] {
+        self.state.foe.pp
+    }
+
     fn my_moves(&self) -> [u16; 4] {
         self.state.me.moves
     }

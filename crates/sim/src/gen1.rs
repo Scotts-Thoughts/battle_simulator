@@ -3,7 +3,9 @@
 use crate::backend::*;
 use crate::calibrate::{self, CritRow, DamageCheck, Mismatch, RngGate};
 use crate::driver::{Driver, Outcome, RngMode};
+use crate::edit::{MonConfig, patch_battle};
 use crate::game::{GameKind, GamePaths, boot_rom_for};
+use crate::gb_mon;
 use crate::rng::Rng;
 use anyhow::{Context, Result, bail};
 use emu::{Breakpoint, Buttons, Emulator, Machine, Mem, RamCopy};
@@ -73,6 +75,7 @@ impl Gen1 {
             items: data.items.clone(),
             types: data.type_names.clone(),
             trainer_classes: data.trainer_classes.clone(),
+            abilities: Vec::new(),
         };
         let stats_disabled = syms.get("hStatsDisabled");
         Ok(Gen1 { kind, rom: rom.to_vec(), paths: paths.clone(), syms, addrs, data, ids, stats_disabled, dex })
@@ -167,6 +170,7 @@ impl Gen1 {
             (Flag::Flinched, s.has(status::FLINCHED)),
             // Held in place by the other side's Wrap, Bind, Fire Spin or Clamp.
             (Flag::Trapped, other.has(status::USING_TRAPPING_MOVE)),
+            (Flag::Bound, other.has(status::USING_TRAPPING_MOVE)),
         ];
         for (f, on) in flags {
             out.set(f, on);
@@ -198,6 +202,16 @@ impl Gen1 {
     fn default_emulator(&self) -> Result<Emulator> {
         let boot = boot_rom_for(MachineKind::Cgb, &self.paths)?;
         Ok(Emulator::with_model(&self.rom, &boot, emu::Model::Cgb0))
+    }
+
+    /// The party slot the battle sends out first: the first Pokémon with HP left.
+    fn lead_slot(&self, emu: &Emulator) -> Option<u16> {
+        let a = &self.addrs;
+        let count = emu.read(a.wPartyCount.bank, a.wPartyCount.addr).min(6) as u16;
+        (0..count).find(|&i| {
+            let at = a.wPartyMon1.offset(i * PARTYMON_STRUCT_LENGTH + 1);
+            emu.read_bytes(at.bank, at.addr, 2) != [0, 0]
+        })
     }
 }
 
@@ -377,6 +391,14 @@ impl Backend for Gen1 {
         }
     }
 
+    fn foe_pic_shown(&self, m: &dyn Machine) -> bool {
+        Tilemap::read(&gb(m).view(), &self.addrs).foe_pic_shown()
+    }
+
+    fn my_pic_shown(&self, m: &dyn Machine) -> bool {
+        Tilemap::read(&gb(m).view(), &self.addrs).my_pic_shown()
+    }
+
     fn screen(&self, m: &dyn Machine) -> (Screen, bool) {
         let a = &self.addrs;
         let v = gb(m).view();
@@ -407,6 +429,7 @@ impl Backend for Gen1 {
             me: self.side_state(&st.me, &st.foe, true),
             foe: self.side_state(&st.foe, &st.me, false),
             weather: WeatherKind::None,
+            weather_turns: 0,
             foe_slot: st.foe_slot,
             foe_party_hp: st.foe_party_hp.clone(),
             foe_party_species: st.foe_party_species.iter().map(|&s| s as u16).collect(),
@@ -589,6 +612,57 @@ impl Backend for Gen1 {
                 )
             })
             .collect()
+    }
+
+    fn battle_trainer(&self, m: &dyn Machine) -> Option<u16> {
+        // wCurOpponent holds the trainer class + 200 from before the battle starts.
+        let a = &self.addrs;
+        let (opp, no) = (self.r(m, a.wCurOpponent), self.r(m, a.wTrainerNo));
+        (self.r(m, a.wIsInBattle) == 2 && opp >= 200 && no != 0).then(|| ((opp - 200) as u16) << 8 | no as u16)
+    }
+
+    fn lead_config(&self, m: &dyn Machine) -> Option<MonConfig> {
+        let emu = gb(m);
+        let at = self.addrs.wPartyMon1.offset(self.lead_slot(emu)? * PARTYMON_STRUCT_LENGTH);
+        Some(gb_mon::read_party(&emu.read_bytes(at.bank, at.addr, gb_mon::GEN1.party_len), &gb_mon::GEN1))
+    }
+
+    fn calc_stats(&self, cfg: &MonConfig) -> [u16; 6] {
+        let Some(base) = self.data.base_of(cfg.species as u8) else { return cfg.stats };
+        let s = |k: usize, iv: usize| gen1::fixture::calc_stat(base.stats[k], cfg.ivs[iv], cfg.evs[iv], cfg.level, k == 0);
+        [s(0, 0), s(1, 1), s(2, 2), s(3, 3), s(4, 4), s(4, 4)]
+    }
+
+    fn write_lead_config(&self, m: &mut dyn Machine, cfg: &MonConfig) -> Result<()> {
+        let emu = gb_mut(m);
+        let Some(slot) = self.lead_slot(emu) else { bail!("the party has no Pokémon able to fight") };
+        let at = self.addrs.wPartyMon1.offset(slot * PARTYMON_STRUCT_LENGTH);
+        let mut b = emu.read_bytes(at.bank, at.addr, PARTYMON_STRUCT_LENGTH as usize);
+        let exp = self.data.base_of(cfg.species as u8).map(|base| self.data.exp_at_level(base.growth_rate, cfg.level)).unwrap_or(0);
+        gb_mon::write_party(&mut b, &gb_mon::GEN1, cfg, exp);
+        emu.write(at.bank, at.addr, &b);
+        Ok(())
+    }
+
+    fn patch_battle_lead(&self, m: &mut dyn Machine, cfg: &MonConfig, original: &MonConfig) -> Result<bool> {
+        let a = &self.addrs;
+        let emu = gb_mut(m);
+        let l = &gb_mon::GEN1;
+        let mut b = emu.read_bytes(a.wBattleMon.bank, a.wBattleMon.addr, l.battle_len);
+        if b[0] as u16 != cfg.species {
+            return Ok(false);
+        }
+        let Some(lead) = patch_battle(original, cfg, &gb_mon::read_battle(&b, l)) else { return Ok(false) };
+        gb_mon::write_battle(&mut b, l, &lead);
+        emu.write(a.wBattleMon.bank, a.wBattleMon.addr, &b);
+        // The stats before badge boosts and status, which stat changes start from.
+        let unmodified = [("wPlayerMonUnmodifiedMaxHP", cfg.stats[0]), ("wPlayerMonUnmodifiedAttack", cfg.stats[1]), ("wPlayerMonUnmodifiedDefense", cfg.stats[2]), ("wPlayerMonUnmodifiedSpeed", cfg.stats[3]), ("wPlayerMonUnmodifiedSpecial", cfg.stats[4])];
+        for (name, v) in unmodified {
+            if let Some(s) = self.syms.get(name) {
+                emu.write(s.bank, s.addr, &v.to_be_bytes());
+            }
+        }
+        Ok(true)
     }
 }
 

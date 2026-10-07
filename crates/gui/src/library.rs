@@ -34,6 +34,8 @@ pub struct TestSpec {
     pub rom: String,
     pub sym: String,
     pub boot_rom: String,
+    /// Changes to your Pokémon, written into the save state before the test (`sim::edit`).
+    pub mon: Option<sim::edit::MonConfig>,
 }
 
 impl TestSpec {
@@ -206,14 +208,32 @@ pub fn results() -> Vec<ResultMeta> {
 
 /// Write a finished run (on the calling thread; the records can be large).
 pub fn save_result(meta: &ResultMeta, records: &[RunRecord]) -> Result<PathBuf> {
+    let dir = new_result_dir(meta)?;
+    write_result(&dir, meta, records)?;
+    Ok(dir)
+}
+
+/// The folder a result goes in, made now (so where it is is known before it is written).
+pub fn new_result_dir(meta: &ResultMeta) -> Result<PathBuf> {
     let root = root("results").context("no folder for results")?;
     let name = slug(&meta.spec.name);
     let base = format!("{}-{}", stamp(&meta.finished), if name == "issue" { "run".into() } else { name });
     let dir = (1..).map(|n| if n == 1 { root.join(&base) } else { root.join(format!("{base}-{n}")) }).find(|p| !p.exists()).unwrap();
     std::fs::create_dir_all(&dir)?;
-    write_json(&dir.join("records.json"), &records)?;
-    write_json(&dir.join("result.json"), meta)?;
     Ok(dir)
+}
+
+/// Write a result into its folder (`new_result_dir`).
+pub fn write_result(dir: &Path, meta: &ResultMeta, records: &[RunRecord]) -> Result<()> {
+    write_json(&dir.join("records.json"), &records)?;
+    write_json(&dir.join("result.json"), meta)
+}
+
+/// One result's numbers, from its folder.
+pub fn read_meta(dir: &Path) -> Option<ResultMeta> {
+    let mut m: ResultMeta = serde_json::from_slice(&std::fs::read(dir.join("result.json")).ok()?).ok()?;
+    m.dir = dir.to_owned();
+    Some(m)
 }
 
 pub fn load_records(dir: &Path) -> Result<Vec<RunRecord>> {

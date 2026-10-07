@@ -1,0 +1,25 @@
+Gloom vs PKMN TRAINER RED
+Win rate: 30.0%  (95% CI 19.1% – 43.8%)  over 50 decided battles
+  wins 15  losses 35  draws 0  stalled 0
+  RNG mode: Authentic   seed 1   1.26 battles/s   (40 s)
+  Wins: 31005 frames on average, median 30796; 2:09 at 4x speed
+  Losses: 24400 frames on average, median 29049; 1:42 at 4x speed
+
+Losses by enemy Pokémon:
+  #6 BLASTOISE                 16  (45.7% of losses)
+  #1 PIKACHU                    9  (25.7% of losses)
+  #5 CHARIZARD                  7  (20.0% of losses)
+  #2 ESPEON                     3  (8.6% of losses)
+Losses by cause (the move that landed the KO):
+  BLASTOISE's BLIZZARD                             15
+  residual damage vs PIKACHU                        9
+  CHARIZARD's FLAMETHROWER                          5
+  CHARIZARD's FLAMETHROWER (critical hit)           2
+  ESPEON's PSYCHIC (critical hit)                   2
+  BLASTOISE's BLIZZARD (critical hit)               1
+  ESPEON's PSYCHIC                                  1
+Interrupts fired (total over all runs):
+  Pikachu: when line 8 -> Rest                   1143
+  Pikachu: when line 10 -> Rest                    46
+  Venusaur: when line 17 -> Rest                    8
+  Snorlax: when line 13 -> Rest                     6

@@ -1,0 +1,35 @@
+{
+  "id": 24,
+  "title": "all areas should take up the height of the largest area for visual balance",
+  "description": "",
+  "status": "fix-applied",
+  "created": "2026-10-06T01:42:29Z",
+  "updated": "2026-10-06T02:12:01Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Gloom L88 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "50 battles, win rate 44.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 50, Authentic RNG, seed 1, 24 threads",
+    "save_state": "A:\\Dropbox\\stp-projects\\programs\\supershuckie 2\\UserData\\2-Crystal v2.2.1.gbc-data\\save states\\quick-4.save_state",
+    "screen": "3 Run",
+    "window": "1786×1400 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T01:42:29Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T02:12:01Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "The three chart cards share the tallest one's height"
+    }
+  ]
+}

@@ -2,12 +2,13 @@
 //! from the strategy, mashes B through text, and stops the moment the outcome is certain. Everything
 //! game-specific comes from the game's [`Backend`](crate::backend::Backend).
 
-use crate::backend::{ChoicePoint, MachineKind, Screen, TurnCounting};
+use crate::backend::{Backend, ChoicePoint, MachineKind, Screen, TurnCounting};
 use crate::game::Game;
 use crate::rng::Rng;
 use crate::view::View;
 use emu::{Buttons, Machine};
 use serde::{Deserialize, Serialize};
+use strategy::ast::{Flag, StatusKind};
 use strategy::{Executor, Reason, Strategy};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +108,13 @@ pub struct KoCause {
     /// The enemy move that landed the KO; 0 for residual damage or my own move (recoil, Curse...).
     pub move_id: u16,
     pub crit: bool,
+    /// My status when the KO landed (`none`, `par`, `slp`, ...; empty in records saved before
+    /// it was kept).
+    #[serde(default)]
+    pub my_status: String,
+    /// I was confused when the KO landed.
+    #[serde(default)]
+    pub confused: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,6 +137,10 @@ pub struct RunRecord {
     /// Turns where the planned move was unusable and another was used.
     pub fallbacks: u32,
     pub log: Vec<TurnLog>,
+    /// The strategy's `lose when` rule that ended the battle as a loss, if one did: "Venusaur:
+    /// foe.used(Sunny Day)", "every enemy: my.hp% < 50".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gave_up: Option<String>,
     /// The button mask held on each frame, in order (only with `keep_inputs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<u32>>,
@@ -144,10 +156,17 @@ fn reason_text(game: &Game, strategy: &Strategy, section: usize, r: &Reason) -> 
     match r {
         Reason::Step(i) => format!("{} step {}", sec.target, i + 1),
         Reason::Interrupt(i) => format!("{} interrupt {} (when line {})", sec.target, i + 1, sec.interrupts[*i].line),
+        Reason::Retrap(i) => format!("{} step {} again (the trap wore off)", sec.target, i + 1),
         Reason::Fallback { planned } => format!("{} fallback ({} unusable)", sec.target, game.data.move_name(*planned)),
         Reason::AnyUsable { planned } => format!("{} nothing usable ({} planned)", sec.target, game.data.move_name(*planned)),
     }
 }
+
+/// The most frames a battle's inputs are padded by after a knockout (the faint slide takes about
+/// 160).
+const FAINT_PAD_MAX: u64 = 600;
+/// Frames kept after the fainted picture leaves the tilemap, for it to reach the screen.
+const FAINT_PAD_TAIL: u32 = 8;
 
 /// `stall_reason` of a run abandoned because its frame hook said stop.
 pub const CANCELLED: &str = "cancelled";
@@ -159,6 +178,8 @@ pub type FrameHook<'h> = &'h mut dyn FnMut(&dyn Machine, &RunProgress) -> bool;
 #[derive(Clone, Debug, Default)]
 pub struct RunProgress {
     pub frame: u64,
+    /// The buttons held on that frame.
+    pub buttons: u32,
     pub turn: u32,
     pub last_decision: Option<String>,
 }
@@ -222,16 +243,25 @@ impl Driver<'_> {
             interrupts: vec![],
             fallbacks: 0,
             log: vec![],
+            gave_up: None,
             inputs: self.config.keep_inputs.then(Vec::new),
         };
+        let loss_rules = executor.has_loss_rules();
         let mut pending: Option<(u32, strategy::Decision)> = None;
         let mut delay_left = 0u64;
         let mut menu_visits = 0u32;
         // Frames the drawn cursor and the game's cursor variables have disagreed in a row.
         let mut disagree = 0u32;
         let mut prev_my_hp: Option<u16> = None;
+        // HP as the last frame read it, and the reading taken as true: one that held for two frames
+        // in a row. The Game Boy games write HP a byte at a time, so a heal across 256 (Leftovers
+        // taking 240 HP to 256) can read as 0 for one frame, between the two writes.
+        let mut raw_hp: Option<(u16, u8, u16, u8)> = None;
+        let mut steady_hp: Option<(u16, u8, u16, u8)> = None;
         let mut prev_foe: Option<(u8, u16)> = None;
         let mut last_hit_on_me: Option<crate::driver::Hit> = None;
+        // My status and confusion when that hit landed.
+        let mut status_at_hit = (StatusKind::None, false);
         let mut last_counter_seen = base_counter;
         // AfterChoice counting: the turn a decision was made for, until the counter catches up.
         let mut decided_turn: Option<u32> = None;
@@ -292,8 +322,15 @@ impl Driver<'_> {
                 l.foe_move = mv;
             }
 
+            let now = (fi.my_hp, fi.foe_slot, fi.foe_hp, fi.foes_left);
+            let steady = raw_hp.is_none_or(|r| r == now);
+            raw_hp = Some(now);
+            if steady {
+                steady_hp = Some(now);
+            }
+            let (my_hp, foe_slot, foe_hp, left) = steady_hp.unwrap_or(now);
+
             // Damage watch: who lost HP this frame and to what.
-            let (my_hp, foe_slot, foe_hp) = (fi.my_hp, fi.foe_slot, fi.foe_hp);
             let at = fi.attack;
             if let Some(prev) = prev_my_hp
                 && my_hp < prev
@@ -308,6 +345,8 @@ impl Driver<'_> {
                     hp_after: my_hp,
                 };
                 last_hit_on_me = Some(hit.clone());
+                let me = backend.state(emu).me;
+                status_at_hit = (me.status, me.flags & crate::backend::flag_bit(Flag::Confused) != 0);
                 if let Some(l) = record.log.last_mut() {
                     l.hits.push(hit);
                 }
@@ -332,7 +371,6 @@ impl Driver<'_> {
             prev_foe = Some((foe_slot, foe_hp));
 
             // Outcome.
-            let left = fi.foes_left;
             record.turns = turn;
             if let Some(o) = fi.ended {
                 record.outcome = o;
@@ -346,6 +384,19 @@ impl Driver<'_> {
             if left == 0 && my_hp > 0 && !backend.waits_for_verdict() {
                 record.outcome = Outcome::Win;
                 break;
+            }
+            // The strategy's own `lose when` rules, every frame the HP reading is steady: the battle
+            // stops the moment one holds, so it is not counted (or timed) any further.
+            if loss_rules && steady {
+                let state = backend.state(emu);
+                let view = View { game, state: &state };
+                let norm = crate::backend::normalize(game.data.species_name(state.foe.species));
+                let section = executor.section_for(state.foe_slot, |n| crate::backend::normalize(n) == norm);
+                if let Some(rule) = executor.lost(&view, section) {
+                    record.outcome = Outcome::Loss;
+                    record.gave_up = Some(rule);
+                    break;
+                }
             }
 
             // Input. The screen says which menu is up; the game's own cursor variables must agree
@@ -378,7 +429,7 @@ impl Driver<'_> {
                         match d.reason {
                             Reason::Interrupt(i) => record.interrupts.push((section as u16, i as u16)),
                             Reason::Fallback { .. } | Reason::AnyUsable { .. } => record.fallbacks += 1,
-                            Reason::Step(_) => {}
+                            Reason::Step(_) | Reason::Retrap(_) => {}
                         }
                         let why = reason_text(game, self.strategy, section, &d.reason);
                         progress.last_decision = Some(format!("{} ({why})", game.data.move_name(d.move_id)));
@@ -443,6 +494,7 @@ impl Driver<'_> {
             f += 1;
             if let Some(h) = hook.as_mut() {
                 progress.frame = f;
+                progress.buttons = buttons.0;
                 progress.turn = turn;
                 if !h(&*emu, &progress) {
                     record.stall_reason = Some(CANCELLED.into());
@@ -459,13 +511,49 @@ impl Driver<'_> {
         record.foe_slot = state.foe_slot;
         record.foe_species = state.foe.species;
         record.foes_left = fi.foes_left;
-        if record.outcome == Outcome::Loss {
+        if record.outcome == Outcome::Loss && record.gave_up.is_none() {
             record.ko = Some(KoCause {
                 foe_slot: state.foe_slot,
                 foe_species: state.foe.species,
                 move_id: last_hit_on_me.as_ref().map(|h| h.move_id).unwrap_or(0),
                 crit: last_hit_on_me.as_ref().is_some_and(|h| h.crit),
+                my_status: status_at_hit.0.name().into(),
+                confused: status_at_hit.1,
             });
+        }
+        // A battle stops the moment the last enemy's HP (won) or the player's (lost) reaches 0,
+        // before the HP bar has drained; recorded inputs (replays, the viewer) play on, mashing B,
+        // until the fainted Pokémon's picture has slid off the screen, plus a few frames for the
+        // tilemap to reach the screen. A loss to a `lose when` rule has no knockout to show. The
+        // record above describes the battle itself and is not changed by this.
+        let fainted_pic_shown: Option<fn(&dyn Backend, &dyn Machine) -> bool> = match record.outcome {
+            Outcome::Win => Some(|b, m| b.foe_pic_shown(m)),
+            Outcome::Loss if record.gave_up.is_none() => Some(|b, m| b.my_pic_shown(m)),
+            _ => None,
+        };
+        if let Some(pic_shown) = fainted_pic_shown
+            && let Some(inputs) = record.inputs.as_mut()
+        {
+            let mut tail = FAINT_PAD_TAIL;
+            for padded in 0..FAINT_PAD_MAX {
+                if !pic_shown(backend, emu) {
+                    if padded == 0 || tail == 0 {
+                        break;
+                    }
+                    tail -= 1;
+                }
+                let buttons = tap(f, Buttons::B);
+                inputs.push(buttons.0);
+                emu.run_frame(buttons);
+                f += 1;
+                if let Some(h) = hook.as_mut() {
+                    progress.frame = f;
+                    progress.buttons = buttons.0;
+                    if !h(&*emu, &progress) {
+                        break;
+                    }
+                }
+            }
         }
         if !self.config.keep_log {
             record.log.clear();

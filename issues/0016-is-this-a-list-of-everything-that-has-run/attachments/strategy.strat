@@ -1,0 +1,14 @@
+# Weepinbell vs Abe
+Pikachu:
+  Protect, Curse to atk +6, Sludge Bomb until KO
+  when in_ko_range(Thunder): Rest
+  when my.status == par: Rest
+Espeon:
+  Sludge Bomb until KO
+  when foe.status == par: Protect
+Snorlax:
+  Protect, Sludge Bomb until KO
+  when my.status == par: Rest
+  when my.hp% < 100: Rest
+Venusaur: Sludge Bomb until KO
+Charizard: Protect, Sludge Bomb until KO

@@ -1,0 +1,1 @@
+1 Battle, 2 Strategy, 3 Run (and the new Results) now look like tabs: each is a box along the top, and the one you're on is lifted, outlined, marked with an orange line and joined to the page below it.

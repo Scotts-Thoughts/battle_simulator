@@ -6,8 +6,10 @@
 pub mod backend;
 pub mod calibrate;
 pub mod driver;
+pub mod edit;
 pub mod from_replay;
 pub mod game;
+mod gb_mon;
 pub mod gen1;
 pub mod gen2;
 pub mod gen3;
@@ -36,6 +38,10 @@ pub struct Info<'a> {
 }
 
 impl strategy::GameInfo for Info<'_> {
+    fn generation(&self) -> u8 {
+        self.game.backend.generation()
+    }
+
     fn move_id(&self, name: &str) -> Option<u16> {
         self.game.data.find_move(name).map(|m| m.id)
     }

@@ -51,6 +51,18 @@ impl Tilemap {
         (0..HEIGHT).map(|y| decode_screen_row(self.row(y))).collect::<Vec<_>>().join("\n")
     }
 
+    /// Whether any of the enemy's picture (7x7 tiles from 12,0) is drawn: blank once it has slid
+    /// off the screen after fainting.
+    pub fn foe_pic_shown(&self) -> bool {
+        (0..7).any(|y| self.row(y)[12..19].iter().any(|&t| t != 0x7f))
+    }
+
+    /// Whether any of the player's picture (within 7x7 tiles from 1,5) is drawn: blank once it has
+    /// slid off the screen after fainting.
+    pub fn my_pic_shown(&self) -> bool {
+        (5..12).any(|y| self.row(y)[1..8].iter().any(|&t| t != 0x7f))
+    }
+
     /// Whether a text box border is drawn anywhere on screen.
     pub fn has_box(&self) -> bool {
         self.0.iter().any(|&t| (0x79..=0x7e).contains(&t))

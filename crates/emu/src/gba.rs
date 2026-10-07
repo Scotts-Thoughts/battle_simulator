@@ -353,6 +353,21 @@ impl Gba {
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(off), bytes.len()) };
     }
 
+    /// Write bytes where Super Shuckie's RAM tools can (its replays' `WriteMemory`), as far as
+    /// the game's logic goes: EWRAM and IWRAM. Palette, VRAM, OAM and save data are refused.
+    pub fn write_any(&mut self, addr: u32, bytes: &[u8]) -> Result<()> {
+        let (base, size) = match addr >> 24 {
+            0x02 => (EWRAM_START, EWRAM_SIZE),
+            0x03 => (IWRAM_START, IWRAM_SIZE),
+            _ => bail!("cannot write to {addr:08X}"),
+        };
+        if (addr - base) as usize + bytes.len() > size {
+            bail!("write past the end of RAM at {addr:08X}");
+        }
+        self.write(addr, bytes);
+        Ok(())
+    }
+
     pub fn write_u32(&mut self, addr: u32, v: u32) {
         self.write(addr, &v.to_le_bytes());
     }

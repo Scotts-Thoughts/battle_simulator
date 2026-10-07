@@ -1,0 +1,36 @@
+{
+  "id": 14,
+  "title": "show image of the pokemon - like in solodex to add clarity",
+  "description": "",
+  "status": "fix-applied",
+  "created": "2026-10-06T01:33:55Z",
+  "updated": "2026-10-06T02:12:01Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Gloom L88 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "0 battles, win rate 0.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 1000, Authentic RNG, seed 1, 24 threads",
+    "save_state": "A:\\Dropbox\\stp-projects\\programs\\supershuckie 2\\UserData\\2-Crystal v2.2.1.gbc-data\\save states\\quick-4.save_state",
+    "screen": "2 Strategy",
+    "strategy_problems": "the strategy has problems:\n  line 14: no section for the trainer's BLASTOISE (#6); add one or a `default:` section",
+    "window": "1786×1439 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T01:33:55Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T02:12:01Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Pokémon pictures (Solodex's HOME set) on the strategy cards"
+    }
+  ]
+}

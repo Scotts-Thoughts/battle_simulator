@@ -471,6 +471,28 @@ impl Emulator {
         }
     }
 
+    /// Write bytes where Super Shuckie's RAM tools can (its replays' `WriteMemory`), at the
+    /// addresses they use: VRAM at 0x8000, the first 8 KiB of WRAM at 0xC000 (banks 0 and 1 as
+    /// stored, whatever bank is switched in) and the rest from 0x10000, OAM at 0xFE00, HRAM at 0xFF80
+    /// and cartridge RAM from 0x20000. The I/O registers are read-only there too.
+    pub fn write_any(&mut self, addr: u32, bytes: &[u8]) -> Result<()> {
+        let (region, offset) = match addr {
+            0x8000..=0x9FFF => (DirectAccessRegion::VRAM, addr - 0x8000),
+            0xC000..=0xDFFF => (DirectAccessRegion::RAM, addr - 0xC000),
+            0xFE00..=0xFE9F => (DirectAccessRegion::OAM, addr - 0xFE00),
+            0xFF80..=0xFFFE => (DirectAccessRegion::HRAM, addr - 0xFF80),
+            0x10000..=0x1FFFF => (DirectAccessRegion::RAM, addr - 0x10000 + 0x2000),
+            0x20000..=0x11FFFF => (DirectAccessRegion::CartRAM, addr - 0x20000),
+            _ => bail!("cannot write to {addr:X}"),
+        };
+        let data = self.gb.direct_access_mut(region).data;
+        match data.get_mut(offset as usize..offset as usize + bytes.len()) {
+            Some(d) => d.copy_from_slice(bytes),
+            None => bail!("write past the end of a memory region at {addr:X}"),
+        }
+        Ok(())
+    }
+
     /// Patch the in-memory copy of the ROM (never the file).
     pub fn patch_rom(&mut self, offset: usize, bytes: &[u8]) {
         self.gb.direct_access_mut(DirectAccessRegion::ROM).data[offset..offset + bytes.len()].copy_from_slice(bytes);

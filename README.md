@@ -89,8 +89,8 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
-| `battlesim battles --replay R [--save DIR]` | Generation 4: every trainer battle in a Super Shuckie replay (trainer number, name, party, when); `--save` also writes each battle's start state into DIR. |
-| `battlesim from-replay --replay R --trainer N [--nth K] --out S` | Generation 4: a save state at the start of the battle against trainer *N* (the *K*th if you fought them more than once), exactly as you played up to it: your party, items and levels, the trainer's real party. Then `inspect`/`run` it like any state. |
+| `battlesim battles --replay R [--save DIR]` | Every trainer battle in a Super Shuckie replay, any game (trainer, name, major-battle category, when, party); `--save` also writes each battle's start state into DIR. |
+| `battlesim from-replay --replay R --trainer N [--nth K] --out S` | A save state at the start of the battle against trainer *N* as `battles` lists it (a number, or `CLASS:ID` on the Game Boy; the *K*th if you fought them more than once), exactly as you played up to it: your party, items and levels, the trainer's real party. Then `inspect`/`run` it like any state. |
 
 `--rom`, `--sym` and `--boot-rom` override the default paths on this PC (the ROMs in
 `A:\Dropbox\stp-projects\programs\roms`, the symbol files in `syms/`, Super Shuckie's
@@ -103,7 +103,9 @@ decomp builds that reproduce the ROMs byte for byte (`KNOWN_ROMS` in `crates/sim
 
 ## The GUI (`battlesim-gui`)
 
-Four screens (Setup, Strategy, Results, Issues) under one top bar that holds the battle (your Pokémon
+A test is built on six tabs along the top: 1 Load, 2 Configure, 3 Strategy, 4 Test, 5 Results
+and 6 Save; the rail on the left holds saved Tests, the History of finished runs, the Queue, Issues
+and Settings. All of it sits under one top bar that holds the battle (your Pokémon
 vs the trainer, the state file) and the run controls: battle-count presets (100 / 1 000 / 5 000 /
 until the 95% interval is within ±1 point), authentic or ideal RNG, a ⚙ menu for threads, seed,
 turbo (Game Boy games) and custom counts, and **Run** (it turns into **Stop** while a run is
@@ -114,34 +116,111 @@ belong to. The last state and strategy reopen on launch, and run settings are re
 up within a second; if there are unsaved edits in the app too, it asks which to keep. Any game's
 state can be opened; the game is recognized from it.
 
-1. **Setup**: browse for a save state (it loads as soon as it is picked) or a strategy, or drop
-   either file anywhere on the window; recent files are one click. ROM, symbols, boot ROM,
-   opener and text speed are under *Advanced* (blank = found automatically) and only matter for
-   another build. The right side shows what the tool sees: your Pokémon with stats and moves,
-   and the trainer's party.
-2. **Strategy**: the `.strat` text with live validation on the left (Open / Save / Save as, or
-   Ctrl+O / Ctrl+S); on the right one collapsible card per enemy Pokémon with a one-line summary
-   of its steps: steps (move + repeat rule from dropdowns, quick-add chips for each of your
-   moves) and interrupts with a condition builder (enemy move can KO me, stat stage, status,
-   screens/volatile flags, enemy has used, weather, ...; rows joined by and/or, each with a
-   "not"). An enemy without a section gets *+ Return* (your first damaging move) or *+ custom*.
+1. **Load**: browse for a save state (it loads as soon as it is picked), a replay, a strategy or
+   a bundle, or drop any of them anywhere on the window; recent save states and strategies are
+   one click. ROM, symbols, boot ROM, opener and text speed are in Settings (blank = found
+   automatically) and only matter for another build.
+2. **Configure**: the battle on the left, your Pokémon on the right. The battle is the loaded
+   save state's, or one picked from a replay's battles; under it the trainer's party, each with
+   its picture and Speed (green when yours is higher, red when theirs is, amber for a tie).
+   - **A replay's battles**: after **Load replay…** on 1 Load (or dropping a `.replay`; a Super
+     Shuckie replay of any game), the app finds every trainer battle in it and makes a save state at the start of each, exactly as you played
+     up to it (see *States from replays* below), listing them as they are made. Major battles
+     have the router's colours (rival, gym leader, Elite Four, champion, post-game, boss, team
+     admin; *Major* shows only those). Click a battle to load its state; one not made yet is made
+     next. The states go under `%APPDATA%\battlesim\replays\` (**Open folder**), so the same
+     replay opens again at once.
+   - **Your Pokémon**, with its picture and its stats as the battle has them, is editable: click
+     any stat, IV, EV (DVs and stat experience in Generations 1 and 2), move, PP, the held item or the ability to change it. The level
+     has − and + buttons (or type it); its experience is set to the least for that level. Changing
+     the level, an IV or an EV works the stats out again from the base stats, level and nature; a
+     stat can also be typed as it is. Changed values show in the accent colour, and **Reset to the save state** undoes
+     them. The change is written into the save state before the battle is prepared, so every test
+     from this state (runs, the queue, the viewer, exported replays) uses it with no new save
+     state, and the strategy is checked against the new moves. Changes are kept per save state
+     between launches and go with a saved or queued test. The limits are the game's: Generation 1
+     has no items or abilities, Generation 2 no abilities, and Generation 3 picks between the
+     species' own two abilities (it stores which one); Generation 4 takes any ability. The nature
+     is shown, not changed (it comes from the personality value, which also sets gender and
+     ability).
+3. **Strategy**: the `.strat` text with live validation on the left (Open / Save / Save as, or
+   Ctrl+O / Ctrl+S); on the right one collapsible card per enemy Pokémon, with its picture and a
+   one-line summary of its steps (a species the trainer has more than once gets a card per party
+   slot, `#3:` in the text, so each one can be planned on its own). Every card has a button per
+   move of yours, open or closed: each adds a step with that move (and the section, if there is
+   none yet). Inside: steps (move + repeat rule from dropdowns), *When … use* rows ("when
+   *condition* → use *move*") and *Count as lost when …* rows, with a condition builder (enemy move
+   can KO me, stat stage, status, screens/volatile flags, enemy has used, weather, ...; parts
+   joined by one-click *when / when not*, *and / and not / or / or not*). An *Every enemy* card at
+   the top holds the rules for the whole battle. A "status is" condition starts from the move it
+   uses: the enemy having no status for a move that gives one, any status of yours
+   (`my.status == any`) for one that heals.
    After a run, each card shows how many losses ended against that Pokémon. Click a problem
    with a line number to put the cursor on that line; sections for Pokémon the trainer does not
    have are listed with a one-click **Remove**. Both sides edit the same text; comments at the
    top of the file are kept.
-3. **Results**: the win rate and interval, counts, losses by enemy and by cause, HP left after
-   wins and interrupt counts; **Run again** (same seed, the strategy as it is now), **New seed**,
-   **Export JSON…** and **Copy summary**; the **example replays** as one-click watch chips; the
-   change against the previous run (and whether it is more than chance, by a two-proportion test
-   at 95%), with every run of the session listed under *This session* along with the sections
-   that changed between runs; and a filterable, sortable run list. Click a run for its turn log,
-   double-click (or **watch**) to replay it in the game window.
+4. **Test**: how many battles, RNG, seed, threads and turbo, with **Run** and **+ Queue**; under
+   them, **Compare variants** and **Across levels** (see *Variants* below).
+5. **Results**: the win rate and interval, counts, how long wins and losses last (frames, average
+   and median, and the average at 4x speed), losses by enemy and by cause, HP left after wins and
+   interrupt counts; **Run again** (same seed, the strategy as it is now), **New seed**, **Export
+   JSON…** and **Copy summary**; the **example replays** as one-click watch chips; the change
+   against the previous run (and whether it is more than chance, by a two-proportion test at
+   95%); and a filterable, sortable run list using the rest of the window. Click a run for its
+   turn log, double-click (or **watch**) to replay it in the game window.
+6. **Save**: the strategy (**Save**, **Save as…**), the test (named, kept under Tests, or put in
+   the queue), Super Shuckie replays of runs (the example runs, the one picked on Results, or any
+   run by number), the results (**Export JSON…**, **Copy summary**; every run is also kept under
+   History), or all of it as one **bundle**: a `.battlesim` file (a zip) with the save state, the
+   battle as the tool saw it, your Pokémon's changes, the strategy, the test settings and the
+   results with the test they came from. **Open bundle…** on 1 Load (or dropping it on the window)
+   brings the test back, the results under History and on Results.
 
-4. **Issues**: every reported issue (below), with what was fixed and the buttons to close it.
+### Variants
 
-Shortcuts: Ctrl+Enter or F5 runs, Esc stops a run (or closes the viewer), Ctrl+S saves the
-strategy, Ctrl+O opens one, Ctrl+Shift+O opens a save state, Ctrl+1/2/3/4 switch screens, F12
-reports an issue.
+Every battle keeps its **variants**: named ways to fight it, each a strategy and changes to your
+Pokémon. A battle is a save state, so each battle of a replay has its own (a rematch too), and so
+does a save state loaded on its own. The variants show as chips across the top of 2 Configure and
+3 Strategy, each with its latest win rate (`*` when it has changed since). The one being edited is
+kept as it changes, and comes back when the battle is loaded again, from the replay's list (which
+shows how many variants each battle has and the best win rate) or on the next launch. **+ New**
+starts a fresh strategy, **Duplicate** copies the one being edited, double-click (or **⋯ →
+Rename**) renames, **⋯ → Delete** deletes, and **⋯** also copies the variants of the same trainer
+from another playthrough (strategies only; your Pokémon stays as this save state has it). Opening a
+strategy file switches to the variant with its text, or adds it as a new one; opening a saved test
+or a past result that is none of the variants edits it apart from them until **Save as a new
+variant**. They are kept in `%APPDATA%\battlesim\variants\`, one file per save state, found again
+by its contents if the file moves.
+
+**Compare variants** on 4 Test runs the ticked variants on the same battles (the same seed, so run
+*i* of each starts from the same random numbers), using the RNG, seed, threads and turbo of the run
+settings. Either a set number of battles each, or **until a clear winner**: rounds of battles, one
+variant after another, stopping once the best is better than every other beyond chance, or at the
+cap. "Beyond chance" is McNemar's test on the battles that went differently for the two (99% when
+it looks after every round, 95% for a single look at a set number). The table lists each variant's
+battles, win rate and interval, how it stands against the best, and what beats it most, with its
+battles under History (**Results** opens them). Esc stops; the battles so far are kept and
+compared.
+
+**Across levels** on 4 Test runs the variant being edited with your Pokémon at each level from the
+lowest to the highest you set (five either side of its own to start). Each level's stats are worked
+out again from its IVs, EVs and nature (DVs and stat experience in Generations 1 and 2); moves,
+item and the rest stay as 2 Configure has them. Every level plays the same battles (the same seed),
+a set number at each, using the run settings. The table lists each level's stats, battles, win
+rate and interval, and what beats it most, and the line above it the win rate at the lowest and
+highest level, the best level, and from which level on the rest are within chance of the best.
+Each level's battles are kept under History.
+
+### The rail and shortcuts
+
+**History** (on the rail) lists every run of the session under *This session*, each with the
+sections that changed since the run before and the difference it made, then every finished run
+kept on disk, to open again. **Issues**: every reported issue (below), with what was fixed and the
+buttons to close it.
+
+Shortcuts: Ctrl+Enter or F5 runs, Esc stops a run or a comparison (or closes the viewer), Ctrl+S saves the
+strategy, Ctrl+O opens one, Ctrl+Shift+O opens a save state, Ctrl+1 to Ctrl+6 switch tabs, Ctrl+I
+opens Issues, F12 reports an issue.
 
 ### Reporting issues
 
@@ -157,26 +236,34 @@ Each report is a folder in `issues/` at the top of the repository (`0007-short-t
 picked up on another computer (`BATTLESIM_ISSUES` points the app elsewhere). Then run
 **`/issues`** in Claude Code: it works through the Open issues one by one, fixes each, writes
 `fix-technical.md` (how) and `fix-user.md` (what changed, in plain words), and marks the issue
-**Fix applied**. On the Issues screen (Ctrl+4; the rail shows how many are waiting), check each
+**Fix applied**. On the Issues screen (Ctrl+I; the rail shows how many are waiting), check each
 fix and press **Resolved**, or **Still broken** with a note to send it back to Open; resolved
 issues can be **Reopen**ed. The skill is `.claude/skills/issues/SKILL.md`.
 
 ### Example replays
 
 Every run (CLI and GUI) picks a few battles worth watching: one loss to each enemy Pokémon (the
-most common way to lose to it), one loss to a critical hit, and a typical win (HP left closest
-to the median). The CLI prints them with a ready-to-paste `battlesim replay ... --watch --turn T`
+most common way to lose to it), one loss to a critical hit, a typical win (HP left closest
+to the median), and one loss and one win where your Pokémon picked up a status during the battle
+(the most common status; it opens at the turn the status shows up, and says how many losses or
+wins had one). The crit-on-an-earlier-turn and status picks need the turn logs: the GUI always
+keeps them, the CLI only with `--logs`. The CLI prints them with a ready-to-paste `battlesim replay ... --watch --turn T`
 command and puts them in `summary.examples` of the `--json` output; the GUI lists them above the
 run list, and **watch** opens each one at the turn that matters.
 
 ### The viewer
 
-Watching a run simulates it once (a few seconds, with a save state taken every two seconds of
-game time), then plays it back from those checkpoints: play/pause, step a frame or a turn in
-either direction, a frame slider, a turn box, and clicking a row of the turn log jumps there.
-Speeds are 1x–16x or max. Keys: Space plays/pauses, Left/Right step a frame (Shift: 10),
+Runs keep only their results, so watching one plays it again: one thread simulates it (about
+1 400 frames a second on one core, with a save state taken every two seconds of game time) while
+the viewer plays those frames back as they come, so playback starts at once; a line under the
+picture says how far the regeneration has got, and jumping ahead of it waits for it. Controls:
+play/pause, step a frame or a turn in either direction, a frame slider, a turn box, and clicking a
+row of the turn log jumps there. Speeds are 1x–16x or max; it starts at 4x. Keys: Space plays/pauses, Left/Right step a frame (Shift: 10),
 Up/Down a turn, Home/End jump to the ends, Esc closes. The picture is three times the console's
-resolution (480x432 Game Boy, 720x480 Game Boy Advance).
+resolution (480x432 Game Boy, 720x480 Game Boy Advance). A battle plays on past the final
+knockout until the fainted Pokémon has slid off the screen: the last enemy one when the battle is
+won, yours when it is lost (the run itself, and its frame count, end at the knockout; a loss to a
+`lose when` rule stops there). The exported replay below does the same.
 
 **Export Super Shuckie replay…** writes the watched battle as a `.replay` file (any run, not only
 the examples; the Results tab has the same button on each example). Drop it in Super Shuckie's
@@ -190,12 +277,38 @@ about the BIOS hash, though it still plays).
 `battlesim-gui --state S --strategy F` opens with both loaded; `battlesim replay ... --watch`
 opens the viewer directly.
 
+## Changing your Pokémon (`sim::edit`)
+
+The change goes where the game copies your Pokémon's battle data from: the party (in Generation
+4 also the battle's own copy of it and the battle's setup data). From a state saved in the
+overworld, or at the start of a battle as *Load replay* and `from-replay` make them, the game then
+builds the battle from the changed Pokémon itself: badge boosts, abilities that act on entry
+(Intimidate, Drought) and all. Generation 4 builds the battle data as the battle starts, so there
+it is changed too, before the intro plays. A state saved after your Pokémon was sent out (at a
+menu, or at turn 1) already has its battle data: it is changed directly, as the game would have
+built it, and the Battle tab notes that an ability that acts on entry did not act. Only the
+Pokémon the battle sends out first (the first able to fight) is changed.
+
+## States from replays
+
+A Super Shuckie replay holds a save state every couple of seconds (keyframes) and every input.
+The keyframes show where each trainer battle is; playing the recorded inputs from the keyframe
+before a battle up to the battle's first frame gives a state there (`sim::from_replay`). The
+battle is told from the game's own variables: `wCurOpponent`/`wTrainerNo` (Red, Blue, Yellow),
+`wOtherTrainerClass`/`wOtherTrainerID` (Crystal), `gTrainerBattleOpponent_A` (Emerald, FireRed),
+the battle's setup data (Platinum, HeartGold). Its first frame comes before your Pokémon is sent
+out, which is what lets a change to your Pokémon act as if it had always been there. Major
+battles are told from the trainer's class and name as the ROM has them (leaders, the Elite Four,
+champions, the rivals including the stp Platinum's Cedric, team bosses and admins, Red) and
+coloured as the router colours them.
+
 ## Strategy language
 
 One section per enemy Pokémon; steps run in order.
 
 ```
 # Nidorina vs Red
+lose when my.hp% < 25
 Pikachu:
   Attract, Curse to +2, Return
   when in_ko_range(Thunder): Rest
@@ -206,6 +319,9 @@ Snorlax:
   Curse until not foe.reflect
   Return
   when paralyzed or in_ko_range(Body Slam): Rest
+Venusaur:
+  Return
+  lose when foe.used(Sunny Day)
 default:   Return
 ```
 
@@ -223,11 +339,24 @@ resumes where it left off.
 | `Move until <condition>` | Repeat until the condition holds; skipped if it already does. |
 | `Move until KO` | Explicit form of the last-step rule. |
 | `Move to +N` / `Move to atk +N` | Until my stage of that stat is at least N. The stat is inferred for stat-raising moves (Curse, Belly Drum and Defense Curl included). |
+| `Move / Move ...` | Moves used in turn, with any of the forms above: `Curse / Protect until foe.pp(Sunny Day) == 0 and weather == none` is Curse, Protect, Curse, Protect, ... A round is one use of each, so a plain step is one round and `xN` is N rounds. A move that cannot be used (no PP, disabled) is skipped and the turn goes on with the next one. Interrupts do not move it on. In the form: "+ in turn with". Not with `retrap`. |
+| `<step> retrap` | For Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb and Magma Storm (`Wrap retrap`, `Fire Spin x2 retrap`): once the step is done, use the move again whenever the enemy mon it held gets free (`not foe.bound`). Like an interrupt, the step list waits. Only after the move was used on that enemy mon, so a new one is not trapped on sight. In the form: "reuse when the trap wears off". |
 
 After the last step is used up, its move keeps being used.
 
 **Interrupts.** `when <condition>: Move` lines go after the steps (before them works too). Every turn they are checked
-top to bottom; the first true one is used and the step list stays where it was.
+top to bottom; the first true one is used and the step list stays where it was. (In the app:
+the *When … use* rows, "when *condition* → use *move*".)
+
+**Counting a battle as lost.** `lose when <condition>` in a section ends the battle as a loss the
+moment the condition holds while that enemy is out; before the first section, whichever enemy is
+out. For battles that are as good as lost once something happens (the enemy sets up Sunny Day,
+your HP falls under half, you are paralyzed, you flinch, your Sp. Def drops to −2): the run stops
+there, so the time spent losing doesn't inflate the loss lengths. The rules are checked every
+frame, not only at turns, and an enemy's move counts as used as soon as the game records it as its
+last move. Such losses are grouped under *counted as lost: <rule>* in the report, in the
+`gave_up` field of the JSON, and in the `lost_when` column of the CSV. (In the app: *Count as lost
+when …* on each card, and on the *Every enemy* card for the whole battle.)
 
 **Unusable moves.** If the planned move has no PP or is disabled (or, in Generation 3, the game
 would refuse it: Taunt, Torment, Encore, Imprison, a Choice Band lock), the next usable step's
@@ -239,12 +368,14 @@ The run records it, and the report counts such runs.
 | Expression | Meaning |
 |---|---|
 | `my.hp`, `my.hp%`, `foe.hp%`, `my.max_hp`, `foe.level` | HP (percent rounds down), level |
-| `my.status == par`, `foe.status == slp`; shorthand `paralyzed`, `asleep`, `poisoned`, `burned`, `frozen` (mine) or `foe.paralyzed` | Status: `par slp psn brn frz none` |
+| `my.status == par`, `foe.status == slp`; shorthand `paralyzed`, `asleep`, `poisoned`, `burned`, `frozen` (mine) or `foe.paralyzed` | Status: `par slp psn brn frz none`, and `any` for any of the five (what Rest cures) |
 | `my.atk`, `my.def`, `my.spe`, `my.spa`, `my.spd`, `my.acc`, `my.eva`, `foe.*` | Stat stage, −6 to +6 (`my.atk < +2`). In Generation 1, `spa` and `spd` both read the Special stage. |
 | `my.reflect`, `foe.light_screen`, `my.safeguard`, `foe.spikes` | Screens |
-| `foe.confused`, `foe.attracted`, `my.cursed`, `my.encored`, `my.disabled`, `foe.seeded`, `foe.substitute`, `my.toxic`, `my.recharging`, `foe.identified`, `my.protected`, `my.trapped`, ... | Volatile conditions |
+| `foe.confused`, `foe.attracted`, `my.cursed`, `my.encored`, `my.disabled`, `foe.seeded`, `foe.substitute`, `my.toxic`, `my.recharging`, `foe.identified`, `my.protected`, `my.trapped`, `foe.bound`, ... | Volatile conditions (`bound`: held by Wrap, Bind, Fire Spin and the like, not Mean Look) |
 | `weather == rain` (`sun`, `sand`, `hail`, `none`) | Weather (Generation 1 has none; hail is Generation 3) |
+| `weather_turns == 1` | Turns of weather left, counting the turn being chosen: at 1 the weather ends after this turn. 0 with no weather; 255 for weather that never runs out (Drought, Drizzle, Sand Stream, Snow Warning, overworld weather, fog) |
 | `my.pp(Return) > 0` | PP left |
+| `foe.pp(Sunny Day) == 0` | PP the enemy mon has left in that move (Generation 2 on; Generation 1 never uses up the enemy's PP, so it is an error there) |
 | `foe.used(Charm)` | The enemy mon used it since it came in |
 | `foe.last_move == Charm` (`"Body Slam"` with quotes for spaces) | Last move used |
 | `turn`, `turns_here`, `foes_left` | Turns you chose a move in this battle / against this mon; enemy mons left |

@@ -22,6 +22,14 @@ pub struct Prefs {
     pub boot_rom: String,
     /// Show the strategy's text beside the cards.
     pub show_text: bool,
+    /// Comparing variants: until a clear winner (else a fixed number of battles each).
+    pub compare_until_clear: bool,
+    /// Battles each, for a fixed comparison.
+    pub compare_runs: u64,
+    /// The most battles each, until a clear winner.
+    pub compare_cap: u64,
+    /// Battles at each level, testing across levels.
+    pub levels_runs: u64,
 }
 
 impl Default for Prefs {
@@ -43,6 +51,10 @@ impl Default for Prefs {
             sym: String::new(),
             boot_rom: String::new(),
             show_text: false,
+            compare_until_clear: true,
+            compare_runs: 1000,
+            compare_cap: 5000,
+            levels_runs: 500,
         }
     }
 }
@@ -87,6 +99,10 @@ impl Prefs {
                 "sym" => p.sym = v.into(),
                 "boot_rom" => p.boot_rom = v.into(),
                 "show_text" => p.show_text = v == "1",
+                "compare_until_clear" => p.compare_until_clear = v == "1",
+                "compare_runs" => p.compare_runs = v.parse().unwrap_or(p.compare_runs),
+                "compare_cap" => p.compare_cap = v.parse().unwrap_or(p.compare_cap),
+                "levels_runs" => p.levels_runs = v.parse().unwrap_or(p.levels_runs),
                 _ => {}
             }
         }
@@ -106,7 +122,7 @@ impl Prefs {
         }
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\n",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\n",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -122,7 +138,11 @@ impl Prefs {
             self.rom,
             self.sym,
             self.boot_rom,
-            b(self.show_text)
+            b(self.show_text),
+            b(self.compare_until_clear),
+            self.compare_runs,
+            self.compare_cap,
+            self.levels_runs
         );
         let _ = std::fs::write(path, text);
     }
@@ -157,4 +177,18 @@ pub fn short_dir(p: &str) -> String {
         return dir.display().to_string();
     }
     format!("{}\\…\\{}\\{}", parts[0], parts[parts.len() - 2], parts[parts.len() - 1])
+}
+
+/// For tests that write the app's files: one temporary folder for the whole test run, set as
+/// APPDATA once (tests run in parallel, so they share it rather than each setting their own).
+#[cfg(test)]
+pub fn use_temp_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("battlesim-gui-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        unsafe { std::env::set_var("APPDATA", &d) };
+        d
+    })
+    .clone()
 }

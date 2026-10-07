@@ -1,0 +1,1 @@
+Running and results are now separate tabs. **3 Run** has the settings and the Run button; **Results** (the new tab next to it) has the win rate, charts and the list of runs, with the whole page to itself. When a run finishes, the Results tab opens on its own.

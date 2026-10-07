@@ -14,10 +14,15 @@ pub trait BattleView {
     fn stage(&self, who: Who, stat: Stat) -> i8;
     fn flag(&self, who: Who, flag: Flag) -> bool;
     fn weather(&self) -> WeatherKind;
+    /// Turns the weather has left, counting the turn being chosen (0 with none, 255 forever).
+    fn weather_turns(&self) -> u8;
     /// My four moves (0 = empty slot).
     fn my_moves(&self) -> [u16; 4];
     /// PP left in each of my slots.
     fn my_pp(&self) -> [u8; 4];
+    /// The enemy mon's four moves (0 = empty slot) and the PP left in each.
+    fn foe_moves(&self) -> [u16; 4];
+    fn foe_pp(&self) -> [u8; 4];
     /// Slot (0-3) of my disabled move, if any.
     fn my_disabled_slot(&self) -> Option<usize>;
     /// My slots the game will not let me pick for another reason (Taunt, Torment, Encore,
@@ -46,6 +51,8 @@ pub enum Reason {
     Step(usize),
     /// Interrupt `index` of the section fired.
     Interrupt(usize),
+    /// Step `index` (done, marked `retrap`) again: the enemy mon its move held got free.
+    Retrap(usize),
     /// The planned move could not be used (no PP or disabled); this one was used instead.
     Fallback { planned: u16 },
     /// Nothing in the strategy was usable.
@@ -75,6 +82,8 @@ pub struct Executor<'s> {
     progress: HashMap<usize, Progress>,
     /// Moves each enemy slot has used since it last came in.
     foe_used: HashMap<u8, HashSet<u16>>,
+    /// Moves I have chosen since the enemy mon on the field came in.
+    mine_here: HashSet<u16>,
     current_foe: Option<u8>,
     turn: u32,
     turns_here: u32,
@@ -86,6 +95,7 @@ impl<'s> Executor<'s> {
             strategy,
             progress: HashMap::new(),
             foe_used: HashMap::new(),
+            mine_here: HashSet::new(),
             current_foe: None,
             turn: 0,
             turns_here: 0,
@@ -109,6 +119,7 @@ impl<'s> Executor<'s> {
             self.current_foe = Some(slot);
             self.turns_here = 0;
             self.foe_used.insert(slot, HashSet::new());
+            self.mine_here.clear();
         }
         let last = view.last_move(Who::Foe);
         if last != 0 {
@@ -124,8 +135,31 @@ impl<'s> Executor<'s> {
         self.turns_here
     }
 
+    /// Whether a strategy has any `lose when` rules (the driver then checks them every frame).
+    pub fn has_loss_rules(&self) -> bool {
+        !self.strategy.lose.is_empty() || self.strategy.sections.iter().any(|s| !s.lose.is_empty())
+    }
+
+    /// The first `lose when` rule that holds now, the section's (`section`, from
+    /// [`Executor::section_for`]) before the whole battle's, as text: "Venusaur: foe.used(Sunny
+    /// Day)", "every enemy: my.hp% < 50". Checked any time, not just at decisions: an enemy's move
+    /// counts as used as soon as the game shows it as its last move.
+    pub fn lost(&self, view: &dyn BattleView, section: Option<usize>) -> Option<String> {
+        let sec = section.and_then(|i| self.strategy.sections.get(i));
+        if let Some(r) = sec.and_then(|s| s.lose.iter().find(|r| self.eval_with(&r.cond, view, true))) {
+            return Some(format!("{}: {}", sec.unwrap().target, r.cond));
+        }
+        self.strategy.lose.iter().find(|r| self.eval_with(&r.cond, view, true)).map(|r| format!("every enemy: {}", r.cond))
+    }
+
     /// Choose this turn's move. `section` is from [`Executor::section_for`].
     pub fn decide(&mut self, view: &dyn BattleView, section_index: usize) -> Decision {
+        let d = self.choose(view, section_index);
+        self.mine_here.insert(d.move_id);
+        d
+    }
+
+    fn choose(&mut self, view: &dyn BattleView, section_index: usize) -> Decision {
         self.turn += 1;
         self.turns_here += 1;
         let section = &self.strategy.sections[section_index];
@@ -152,9 +186,11 @@ impl<'s> Executor<'s> {
             }
             let step = &steps[p.step];
             let last = p.step + 1 == steps.len();
+            // A step with moves in turn counts rounds: one use of each.
+            let round = 1 + step.alternate.len() as u32;
             let done = match &step.repeat {
-                Repeat::Once => p.uses >= 1 && !last,
-                Repeat::Times(n) => p.uses >= *n,
+                Repeat::Once => p.uses >= round && !last,
+                Repeat::Times(n) => p.uses >= n * round,
                 Repeat::Until(c) => self.eval(c, view),
                 Repeat::UntilKo => false,
                 Repeat::ToStage(stat, n) => view.stage(Who::Me, stat.unwrap_or(Stat::Atk)) >= *n,
@@ -165,13 +201,32 @@ impl<'s> Executor<'s> {
             p.step += 1;
             p.uses = 0;
         }
+        // A done `retrap` step whose move held this enemy mon, now free: trap it again. Like an
+        // interrupt, this does not move the step list.
+        if !view.flag(Who::Foe, Flag::Bound)
+            && let Some((i, id)) = steps[..p.step.min(steps.len())]
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, s.action.id))
+                .find(|&(i, id)| steps[i].retrap && self.mine_here.contains(&id) && can_use(id))
+        {
+            self.progress.insert(section_index, p);
+            return Decision { move_id: id, slot: slot_of(id).unwrap(), reason: Reason::Retrap(i), section: section_index };
+        }
         // Past the end: keep using the last step's move.
         let index = p.step.min(steps.len() - 1);
-        let planned = steps[index].action.id;
+        let moves: Vec<u16> = steps[index].moves().map(|m| m.id).collect();
+        let at = p.uses as usize % moves.len();
+        let planned = moves[at];
+        // Moves in turn: one that cannot be used is skipped, and the turn goes on from the next.
+        let in_turn = (1..moves.len()).map(|k| (k, moves[(at + k) % moves.len()])).find(|&(_, m)| can_use(m));
         let decision = if can_use(planned) {
             p.uses += 1;
             Decision { move_id: planned, slot: slot_of(planned).unwrap(), reason: Reason::Step(index), section: section_index }
-        } else if let Some(next) = steps[index..].iter().map(|s| s.action.id).find(|&m| can_use(m)) {
+        } else if let Some((k, next)) = in_turn {
+            p.uses += k as u32 + 1;
+            Decision { move_id: next, slot: slot_of(next).unwrap(), reason: Reason::Fallback { planned }, section: section_index }
+        } else if let Some(next) = steps[index..].iter().flat_map(|s| s.moves()).map(|m| m.id).find(|&m| can_use(m)) {
             Decision { move_id: next, slot: slot_of(next).unwrap(), reason: Reason::Fallback { planned }, section: section_index }
         } else if let Some(fb) = section.fallback.as_ref().filter(|f| can_use(f.id)) {
             Decision { move_id: fb.id, slot: slot_of(fb.id).unwrap(), reason: Reason::Fallback { planned }, section: section_index }
@@ -198,6 +253,11 @@ impl<'s> Executor<'s> {
                 let moves = view.my_moves();
                 moves.iter().position(|&x| x == m.id).map(|s| view.my_pp()[s] as i64).unwrap_or(0)
             }
+            Quantity::FoePp(m) => {
+                let moves = view.foe_moves();
+                moves.iter().position(|&x| x == m.id).map(|s| view.foe_pp()[s] as i64).unwrap_or(0)
+            }
+            Quantity::WeatherTurns => view.weather_turns() as i64,
             Quantity::Turn => self.turn as i64,
             Quantity::TurnsHere => self.turns_here as i64,
             Quantity::Level(w) => view.level(*w) as i64,
@@ -207,17 +267,24 @@ impl<'s> Executor<'s> {
 
     /// Evaluate a condition for the turn being decided (`turn` counts it).
     pub fn eval(&self, e: &Expr, view: &dyn BattleView) -> bool {
+        self.eval_with(e, view, false)
+    }
+
+    /// `live`: between decisions, also count the enemy's last move as used (the moves seen are
+    /// only recorded at decisions).
+    fn eval_with(&self, e: &Expr, view: &dyn BattleView, live: bool) -> bool {
         match e {
-            Expr::Or(a, b) => self.eval(a, view) || self.eval(b, view),
-            Expr::And(a, b) => self.eval(a, view) && self.eval(b, view),
-            Expr::Not(a) => !self.eval(a, view),
+            Expr::Or(a, b) => self.eval_with(a, view, live) || self.eval_with(b, view, live),
+            Expr::And(a, b) => self.eval_with(a, view, live) && self.eval_with(b, view, live),
+            Expr::Not(a) => !self.eval_with(a, view, live),
             Expr::Cmp(a, op, b) => op.apply(self.quantity(a, view), self.quantity(b, view)),
-            Expr::StatusIs(w, s) => view.status(*w) == *s,
+            Expr::StatusIs(w, s) => s.matches(view.status(*w)),
             Expr::WeatherIs(k) => view.weather() == *k,
             Expr::Flag(w, f) => view.flag(*w, *f),
             Expr::LastMoveIs(w, m) => view.last_move(*w) == m.id,
             Expr::Used(Who::Foe, m) => {
                 self.current_foe.and_then(|s| self.foe_used.get(&s)).is_some_and(|set| set.contains(&m.id))
+                    || (live && self.current_foe == Some(view.foe_slot()) && view.last_move(Who::Foe) == m.id)
             }
             Expr::Used(Who::Me, m) => view.last_move(Who::Me) == m.id,
             Expr::InKoRange { mv, crit } => view.foe_can_ko_me(mv.as_ref().map(|m| m.id), *crit),
@@ -257,6 +324,10 @@ mod tests {
         foe_slot: u8,
         last: [u16; 2],
         ko_me: bool,
+        weather: WeatherKind,
+        weather_turns: u8,
+        foe_moves: [u16; 4],
+        foe_pp: [u8; 4],
     }
 
     fn idx(w: Who) -> usize {
@@ -283,7 +354,16 @@ mod tests {
             self.flags.contains(&(w, f))
         }
         fn weather(&self) -> WeatherKind {
-            WeatherKind::None
+            self.weather
+        }
+        fn weather_turns(&self) -> u8 {
+            self.weather_turns
+        }
+        fn foe_moves(&self) -> [u16; 4] {
+            self.foe_moves
+        }
+        fn foe_pp(&self) -> [u8; 4] {
+            self.foe_pp
         }
         fn my_moves(&self) -> [u16; 4] {
             self.moves
@@ -320,6 +400,7 @@ mod tests {
     const REST: u16 = 156;
     const ATTRACT: u16 = 213;
     const CHARM: u16 = 204;
+    const SUNNY_DAY: u16 = 241;
 
     fn resolve(s: &mut Strategy) {
         let ids = |n: &str| match n {
@@ -328,11 +409,15 @@ mod tests {
             "Rest" => REST,
             "Attract" => ATTRACT,
             "Charm" => CHARM,
+            "Sunny Day" => SUNNY_DAY,
             _ => 0,
         };
         for sec in &mut s.sections {
             for st in &mut sec.steps {
                 st.action.id = ids(&st.action.name);
+                for m in &mut st.alternate {
+                    m.id = ids(&m.name);
+                }
                 if let Repeat::ToStage(stat @ None, _) = &mut st.repeat {
                     *stat = Some(Stat::Atk);
                 }
@@ -344,6 +429,12 @@ mod tests {
                 int.action.id = ids(&int.action.name);
                 int.cond.moves_mut(&mut |m, _| m.id = ids(&m.name));
             }
+            for r in &mut sec.lose {
+                r.cond.moves_mut(&mut |m, _| m.id = ids(&m.name));
+            }
+        }
+        for r in &mut s.lose {
+            r.cond.moves_mut(&mut |m, _| m.id = ids(&m.name));
         }
     }
 
@@ -359,6 +450,10 @@ mod tests {
             foe_slot: 0,
             last: [0, 0],
             ko_me: false,
+            weather: WeatherKind::None,
+            weather_turns: 0,
+            foe_moves: [SUNNY_DAY, CHARM, 0, 0],
+            foe_pp: [5, 20, 0, 0],
         }
     }
 
@@ -415,6 +510,36 @@ mod tests {
     }
 
     #[test]
+    fn moves_in_turn() {
+        let mut s = parse("Venusaur:
+  Curse / Rest until foe.pp(Sunny Day) == 0
+  Attract / Curse x2
+  Return
+").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        let pick = |ex: &mut Executor, v: &Mock| {
+            ex.observe(v);
+            ex.decide(v, 0)
+        };
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        assert_eq!(pick(&mut ex, &v).move_id, REST);
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        // Rest out of PP: Curse every turn.
+        v.pp[2] = 0;
+        let d = pick(&mut ex, &v);
+        assert_eq!((d.move_id, d.reason), (CURSE, Reason::Fallback { planned: REST }));
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        v.pp[2] = 10;
+        assert_eq!(pick(&mut ex, &v).move_id, REST);
+        // Sunny Day used up: two rounds of Attract / Curse, then Return.
+        v.foe_pp[0] = 0;
+        let rest: Vec<u16> = (0..5).map(|_| pick(&mut ex, &v).move_id).collect();
+        assert_eq!(rest, [ATTRACT, CURSE, ATTRACT, CURSE, RETURN]);
+    }
+
+    #[test]
     fn fallback_when_out_of_pp() {
         let mut s = parse("Pikachu: Curse x3, Return").unwrap();
         resolve(&mut s);
@@ -425,6 +550,95 @@ mod tests {
         let d = ex.decide(&v, 0);
         assert_eq!(d.move_id, RETURN);
         assert_eq!(d.reason, Reason::Fallback { planned: CURSE });
+    }
+
+    #[test]
+    fn retrap_when_the_hold_wears_off() {
+        // RETURN stands in for Wrap: the executor only cares about the `retrap` mark and the flag.
+        let mut s = parse("Onix: Return retrap, Curse x5").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        let pick = |ex: &mut Executor, v: &Mock| {
+            ex.observe(v);
+            ex.decide(v, 0)
+        };
+        assert_eq!(pick(&mut ex, &v).reason, Reason::Step(0));
+        v.flags.insert((Who::Foe, Flag::Bound));
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        // Free again: trap it again, and the steps wait.
+        v.flags.clear();
+        let d = pick(&mut ex, &v);
+        assert_eq!((d.move_id, d.reason), (RETURN, Reason::Retrap(0)));
+        v.flags.insert((Who::Foe, Flag::Bound));
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        // Out of PP: no retrap, the steps go on.
+        v.flags.clear();
+        v.pp[0] = 0;
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+        v.pp[0] = 20;
+        // A new enemy mon was never held by it, so the steps go on there too.
+        v.foe_slot = 1;
+        assert_eq!(pick(&mut ex, &v).move_id, CURSE);
+    }
+
+    #[test]
+    fn stall_out_enemy_pp_and_weather() {
+        // Stall until Sunny Day is out of PP and the sun is gone, or the sun is on its last turn.
+        let mut s = parse(
+            "Ho-Oh:
+  Curse until (foe.pp(Sunny Day) == 0 and weather != sun) or (weather == sun and weather_turns == 1)
+  Return
+",
+        )
+        .unwrap();
+        resolve(&mut s);
+        let mut v = mock();
+        let pick = |ex: &mut Executor, v: &Mock| {
+            ex.observe(v);
+            ex.decide(v, 0).move_id
+        };
+        let mut ex = Executor::new(&s);
+        v.weather = WeatherKind::Sun;
+        v.weather_turns = 5;
+        v.foe_pp[0] = 0;
+        assert_eq!(pick(&mut ex, &v), CURSE);
+        v.weather_turns = 2;
+        assert_eq!(pick(&mut ex, &v), CURSE);
+        v.weather_turns = 1;
+        assert_eq!(pick(&mut ex, &v), RETURN);
+
+        // Fresh battle: PP left keeps it stalling even with clear skies.
+        let mut ex = Executor::new(&s);
+        v.weather = WeatherKind::None;
+        v.weather_turns = 0;
+        v.foe_pp[0] = 1;
+        assert_eq!(pick(&mut ex, &v), CURSE);
+        v.foe_pp[0] = 0;
+        assert_eq!(pick(&mut ex, &v), RETURN);
+    }
+
+    #[test]
+    fn loss_rules() {
+        let mut s = parse("lose when my.hp% < 50\nPikachu:\n  Return\n  lose when foe.used(Sunny Day)\nSnorlax: Return\n").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        assert!(ex.has_loss_rules());
+        let mut v = mock();
+        ex.observe(&v);
+        ex.decide(&v, 0);
+        assert_eq!(ex.lost(&v, Some(0)), None);
+        // Sunny Day shows as the enemy's last move mid-turn: lost at once, before the next decision.
+        v.last[1] = SUNNY_DAY;
+        assert_eq!(ex.lost(&v, Some(0)).as_deref(), Some("Pikachu: foe.used(Sunny Day)"));
+        // Snorlax's section has no rules of its own; the whole battle's still apply.
+        v.last[1] = 0;
+        v.foe_slot = 1;
+        assert_eq!(ex.lost(&v, Some(1)), None);
+        v.hp[0] = 99;
+        assert_eq!(ex.lost(&v, Some(1)).as_deref(), Some("every enemy: my.hp% < 50"));
+        assert!(!Executor::new(&parse("Pikachu: Return").unwrap()).has_loss_rules());
     }
 
     #[test]

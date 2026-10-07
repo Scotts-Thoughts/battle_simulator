@@ -1,0 +1,39 @@
+{
+  "id": 36,
+  "title": "right now gloom chooses curse the turn it wakes up from rest instead of sludge bomb even though it's hp is high and it isn't paralyzed",
+  "description": "",
+  "status": "fix-applied",
+  "created": "2026-10-06T17:19:46Z",
+  "updated": "2026-10-06T17:36:27Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/nidorina-vs-red.strat",
+    "attachments/last-run-summary.txt"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Gloom L88 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "50 battles, win rate 60.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 50, Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\c-gloom-2-20538-6a08586f\\182 Pkmn Trainer Red #3 (63-1).save_state",
+    "screen": "3 Strategy",
+    "strategy_file": "C:\\Users\\scott\\Desktop\\battle simulator\\strategies\\nidorina-vs-red.strat",
+    "window": "1925×1165 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T17:19:46Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T17:36:27Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Fixed false losses from a 1-frame HP misread when Leftovers healed across 256; Curse on waking follows the plan (Curse to atk +6 unfinished), question left in the note"
+    }
+  ]
+}

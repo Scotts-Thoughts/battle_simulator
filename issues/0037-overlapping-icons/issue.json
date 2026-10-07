@@ -1,0 +1,31 @@
+{
+  "id": 37,
+  "title": "overlapping icons",
+  "description": "",
+  "status": "open",
+  "created": "2026-10-06T17:51:55Z",
+  "updated": "2026-10-06T17:51:55Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/nidorina-vs-red.strat"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Gloom L88 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 50, Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\c-gloom-2-20538-6a08586f\\182 Pkmn Trainer Red #3 (63-1).save_state",
+    "screen": "3 Strategy",
+    "strategy_file": "C:\\Users\\scott\\Desktop\\battle simulator\\strategies\\nidorina-vs-red.strat",
+    "window": "1990×1130 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T17:51:55Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    }
+  ]
+}

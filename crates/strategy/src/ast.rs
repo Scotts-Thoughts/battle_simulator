@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Strategy {
     pub sections: Vec<Section>,
+    /// `lose when <condition>` before the first section: count the battle as lost when it
+    /// holds, whichever enemy is out.
+    #[serde(default)]
+    pub lose: Vec<LossRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,6 +39,17 @@ pub struct Section {
     pub steps: Vec<Step>,
     /// Used when the step's move cannot be used and no later step's move can either.
     pub fallback: Option<MoveRef>,
+    /// `lose when <condition>`: count the battle as lost when it holds while this enemy is out.
+    #[serde(default)]
+    pub lose: Vec<LossRule>,
+    pub line: usize,
+}
+
+/// `lose when <condition>`: once the condition holds the battle is as good as lost, so it stops
+/// there and counts as a loss (and its length stops counting).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LossRule {
+    pub cond: Expr,
     pub line: usize,
 }
 
@@ -48,8 +63,29 @@ pub struct Interrupt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub action: MoveRef,
+    /// `Curse / Protect`: moves used in turn with `action` (Curse, Protect, Curse, ...). A round is
+    /// one use of each; `Move xN` counts rounds, and a plain step is one round.
+    #[serde(default)]
+    pub alternate: Vec<MoveRef>,
     pub repeat: Repeat,
+    /// `Move retrap`: once the step is done, use its move again whenever the enemy mon it held
+    /// gets free (for Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb, Magma Storm).
+    #[serde(default)]
+    pub retrap: bool,
     pub line: usize,
+}
+
+impl Step {
+    /// The step's moves in the order it uses them.
+    pub fn moves(&self) -> impl Iterator<Item = &MoveRef> {
+        std::iter::once(&self.action).chain(&self.alternate)
+    }
+}
+
+/// Moves that hold the target for a few turns (what `retrap` is for), by name.
+pub fn is_trapping_move(name: &str) -> bool {
+    let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    matches!(key.as_str(), "wrap" | "bind" | "firespin" | "clamp" | "whirlpool" | "sandtomb" | "magmastorm")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,6 +168,9 @@ pub enum StatusKind {
     Psn,
     Brn,
     Frz,
+    /// Any of the five above: what Rest, Heal Bell and the like cure. Only ever compared against,
+    /// never a mon's actual status.
+    Any,
 }
 
 impl StatusKind {
@@ -143,6 +182,7 @@ impl StatusKind {
             "psn" | "poisoned" | "poison" | "tox" | "toxic" => StatusKind::Psn,
             "brn" | "burned" | "burn" => StatusKind::Brn,
             "frz" | "frozen" | "freeze" => StatusKind::Frz,
+            "any" | "statused" => StatusKind::Any,
             _ => return None,
         })
     }
@@ -155,6 +195,15 @@ impl StatusKind {
             StatusKind::Psn => "psn",
             StatusKind::Brn => "brn",
             StatusKind::Frz => "frz",
+            StatusKind::Any => "any",
+        }
+    }
+
+    /// Whether a mon whose status is `actual` has this one.
+    pub fn matches(self, actual: StatusKind) -> bool {
+        match self {
+            StatusKind::Any => actual != StatusKind::None,
+            s => s == actual,
         }
     }
 }
@@ -223,6 +272,9 @@ pub enum Flag {
     AquaRing,
     Ingrain,
     Taunted,
+    /// Held by the other side's Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb or Magma
+    /// Storm (not Mean Look or Block).
+    Bound,
 }
 
 impl Flag {
@@ -261,6 +313,7 @@ impl Flag {
             "aqua_ring" => Flag::AquaRing,
             "ingrain" | "ingrained" => Flag::Ingrain,
             "taunted" | "taunt" => Flag::Taunted,
+            "bound" | "wrapped" => Flag::Bound,
             _ => return None,
         })
     }
@@ -309,6 +362,12 @@ pub enum Quantity {
     MaxHp(Who),
     Stage(Who, Stat),
     Pp(MoveRef),
+    /// `foe.pp(Move)`: PP the enemy mon has left in that move (Generation 2 on; Generation 1
+    /// never uses up the enemy's PP).
+    FoePp(MoveRef),
+    /// Turns the weather has left, counting the turn being chosen: at 1 it ends after this turn.
+    /// 0 with no weather; 255 for weather that never runs out (Drought, Drizzle, ...).
+    WeatherTurns,
     Turn,
     TurnsHere,
     Level(Who),
@@ -347,8 +406,10 @@ impl Expr {
             Expr::Not(a) => a.moves_mut(f),
             Expr::Cmp(a, _, b) => {
                 for q in [a, b] {
-                    if let Quantity::Pp(m) = q {
-                        f(m, MoveUse::Mine)
+                    match q {
+                        Quantity::Pp(m) => f(m, MoveUse::Mine),
+                        Quantity::FoePp(m) => f(m, MoveUse::FoePp),
+                        _ => {}
                     }
                 }
             }
@@ -371,6 +432,8 @@ pub enum MoveUse {
     MineDamage,
     /// Any move the enemy might use.
     FoeAny,
+    /// An enemy move whose PP is read.
+    FoePp,
     /// An enemy move whose damage the calculator must predict.
     FoeDamage,
 }

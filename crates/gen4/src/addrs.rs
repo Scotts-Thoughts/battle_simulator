@@ -40,6 +40,7 @@ pub const CTX_ATTACKER: u32 = 0x064;
 pub const CTX_DEFENDER: u32 = 0x06C;
 pub const CTX_TOTAL_TURNS: u32 = 0x150;
 pub const CTX_FIELD_CONDITIONS_MASK: u32 = 0x180;
+/// `FieldConditions`, which starts with `weatherTurns`.
 pub const CTX_FIELD_CONDITIONS: u32 = 0x184;
 pub const CTX_SIDE_CONDITIONS_MASK: u32 = 0x1BC;
 pub const CTX_SIDE_CONDITIONS: u32 = 0x1C4;

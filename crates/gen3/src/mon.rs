@@ -235,9 +235,87 @@ pub fn build(rom: &RomData, m: &NewMon, personality: u32, codec: Codec) -> Vec<u
     out
 }
 
+/// What [`rewrite`] changes in a Pokémon's secure part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecureEdit {
+    pub item: u16,
+    pub experience: u32,
+    pub moves: [u16; 4],
+    pub pp: [u8; 4],
+    /// HP, Attack, Defense, Speed, Sp.Atk, Sp.Def.
+    pub evs: [u8; 6],
+    pub ivs: [u8; 6],
+    /// Which of the species' two abilities.
+    pub ability_num: u8,
+    /// PP Ups, two bits per move slot.
+    pub pp_bonuses: u8,
+}
+
+/// Change a 100-byte `struct Pokemon` in place: decode its secure part, set what `e` holds, and
+/// encode it again with a new checksum (the party stats, outside the secure part, are the
+/// caller's).
+pub fn rewrite(b: &mut [u8], codec: Codec, e: &SecureEdit) {
+    let personality = le32(b, 0);
+    let ot_id = le32(b, 4);
+    let key = codec.key(personality, ot_id);
+    let mut secure = b[32..32 + SECURE_SIZE].to_vec();
+    crypt(&mut secure, key);
+    let g = codec.sub_offset(personality, b'G');
+    let a = codec.sub_offset(personality, b'A');
+    let ev = codec.sub_offset(personality, b'E');
+    let m = codec.sub_offset(personality, b'M');
+    secure[g + 2..g + 4].copy_from_slice(&e.item.to_le_bytes());
+    secure[g + 4..g + 8].copy_from_slice(&e.experience.to_le_bytes());
+    secure[g + 8] = e.pp_bonuses;
+    for k in 0..4 {
+        secure[a + k * 2..a + k * 2 + 2].copy_from_slice(&e.moves[k].to_le_bytes());
+        secure[a + 8 + k] = e.pp[k];
+    }
+    secure[ev..ev + 6].copy_from_slice(&e.evs);
+    let old = le32(&secure, m + 4);
+    let ivs = e.ivs.iter().enumerate().fold(0u32, |acc, (k, &v)| acc | ((v as u32 & 0x1f) << (k * 5)));
+    let word = ivs | (old & (1 << 30)) | ((e.ability_num as u32 & 1) << 31);
+    secure[m + 4..m + 8].copy_from_slice(&word.to_le_bytes());
+    b[28..30].copy_from_slice(&checksum(&secure).to_le_bytes());
+    crypt(&mut secure, key);
+    b[32..32 + SECURE_SIZE].copy_from_slice(&secure);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewritten_mons_read_back() {
+        for (codec, personality) in [(Codec::RETAIL, 0x1234_5679u32), (Codec::RETAIL, 23), (Codec::PLAIN, 77)] {
+            let info = crate::rom::SpeciesInfo { stats: [50; 6], types: [0, 0], catch_rate: 45, exp_yield: 64, gender_ratio: 127, friendship: 70, growth_rate: 0, abilities: [1, 2] };
+            let rom = RomData { species: vec![info; 300], exp_tables: vec![(0..=100).map(|l| l * l * l).collect(); 6], ..Default::default() };
+            let m = NewMon {
+                species: 280,
+                level: 30,
+                moves: [33, 45, 0, 0],
+                item: 12,
+                ivs: [1, 2, 3, 4, 5, 6],
+                evs: [0; 6],
+                friendship: 70,
+                ability_num: 0,
+                hp: None,
+                status: 0,
+                ot_id: 0xBEEF_0042,
+                ot_name: [0xFF; 7],
+                nickname: [0xFF; 10],
+                language: 2,
+                fateful_encounter: false,
+            };
+            let mut b = build(&rom, &m, personality, codec);
+            let e = SecureEdit { item: 200, experience: 30_000, moves: [94, 33, 57, 0], pp: [10, 35, 15, 0], evs: [252, 0, 4, 252, 0, 2], ivs: [31, 30, 29, 28, 27, 26], ability_num: 1, pp_bonuses: 0b11 };
+            rewrite(&mut b, codec, &e);
+            let r = Mon::read(&b, codec);
+            assert!(r.checksum_ok, "{codec:?}");
+            assert_eq!((r.species, r.item, r.moves, r.pp, r.evs, r.ivs, r.ability_num), (280, 200, e.moves, e.pp, e.evs, e.ivs, 1), "{codec:?}");
+            assert_eq!((r.experience, r.friendship, r.level, r.pp_bonuses), (30_000, 70, 30, 0b11));
+        }
+    }
 
     #[test]
     fn substructure_orders_are_permutations() {

@@ -88,6 +88,27 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+/// The row colour of a major battle: the router's (`pkmn_yellow_xp_router`'s default
+/// `fight_category_color_*`), so a replay's battles read as they do in the route.
+pub fn major_fill(m: sim::from_replay::Major) -> Color32 {
+    use sim::from_replay::Major;
+    match m {
+        Major::Rival => Color32::from_rgb(0x12, 0x19, 0x6b),
+        Major::GymLeader => Color32::from_rgb(0x0d, 0x0d, 0x0d),
+        Major::EliteFour => Color32::from_rgb(0x38, 0x08, 0x4d),
+        Major::Champion => Color32::from_rgb(0x05, 0x4d, 0x3f),
+        Major::PostGame => Color32::from_rgb(0x0c, 0x2a, 0x0c),
+        Major::Boss => Color32::from_rgb(0x80, 0x80, 0x80),
+        Major::TeamLeader => Color32::from_rgb(0x70, 0x20, 0x60),
+    }
+}
+
+/// `c` mixed with white by `amount` (0-1), as the router lightens a hovered row.
+pub fn lighten(c: Color32, amount: f32) -> Color32 {
+    let f = |v: u8| (v as f32 + (255.0 - v as f32) * amount).round() as u8;
+    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+}
+
 /// A card: panel fill, hairline border, rounded corners.
 pub fn card() -> egui::Frame {
     egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::same(12))
@@ -110,17 +131,21 @@ pub fn caption(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text.to_uppercase()).size(11.0).color(MUTED));
 }
 
-/// A segmented control; returns the index clicked, if any.
+/// A segmented control; returns the index clicked, if any. The values sit apart inside one
+/// bordered strip, and the chosen one is filled with the accent colour.
 pub fn segmented(ui: &mut egui::Ui, items: &[(String, bool)], height: f32) -> Option<usize> {
     let mut clicked = None;
-    egui::Frame::new().stroke(Stroke::new(1.0, BORDER)).corner_radius(8).fill(GROUND).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
+    egui::Frame::new().stroke(Stroke::new(1.0, BORDER2)).corner_radius(8).fill(GROUND).inner_margin(Margin::same(2)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal(|ui| {
             for (i, (label, on)) in items.iter().enumerate() {
-                let text = egui::RichText::new(label).color(if *on { TEXT } else { MUTED });
-                let text = if *on { text.strong() } else { text };
-                let b = egui::Button::new(text).fill(if *on { RAISED } else { GROUND }).stroke(Stroke::NONE).corner_radius(6).min_size(egui::vec2(0.0, height));
-                if ui.add(b).clicked() {
+                let text = if *on { egui::RichText::new(label).color(GROUND).strong() } else { egui::RichText::new(label).color(TEXT2) };
+                let b = egui::Button::new(text).fill(if *on { ACCENT } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(6).min_size(egui::vec2(0.0, height - 4.0));
+                let r = ui.add(b);
+                if r.hovered() && !*on {
+                    ui.painter().rect_stroke(r.rect, 6, Stroke::new(1.0, BORDER2), egui::StrokeKind::Inside);
+                }
+                if r.clicked() {
                     clicked = Some(i);
                 }
             }
@@ -129,14 +154,104 @@ pub fn segmented(ui: &mut egui::Ui, items: &[(String, bool)], height: f32) -> Op
     clicked
 }
 
+/// Cards side by side made as tall as the tallest of them. Each card is measured as it is drawn
+/// and stretched to the tallest height from the frame before; when that changes, another frame is
+/// asked for, so the row settles at once.
+pub struct SameHeight {
+    id: egui::Id,
+    target: f32,
+    tallest: f32,
+}
+
+impl SameHeight {
+    pub fn new(ui: &egui::Ui, salt: impl std::hash::Hash) -> SameHeight {
+        let id = ui.id().with(("same-height", salt));
+        SameHeight { id, target: ui.data(|d| d.get_temp(id)).unwrap_or(0.0), tallest: 0.0 }
+    }
+
+    /// One card of the row, in `frame`.
+    pub fn card<R>(&mut self, ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+        let extra = frame.total_margin().sum().y;
+        let target = self.target;
+        let mut natural = 0.0;
+        let r = frame.show(ui, |ui| {
+            let r = add(ui);
+            natural = ui.min_rect().height() + extra;
+            stretch_to(ui, target - extra);
+            r
+        });
+        self.tallest = self.tallest.max(natural);
+        r
+    }
+
+    /// The height to stretch to (the tallest last frame), for parts laid out by hand.
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// The natural height of a part laid out by hand.
+    pub fn measured(&mut self, height: f32) {
+        self.tallest = self.tallest.max(height);
+    }
+
+    /// After the row's last card.
+    pub fn finish(self, ui: &egui::Ui) {
+        if (self.tallest - self.target).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(self.id, self.tallest));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Grow the ui, after its contents, to `height` from its top (`set_min_height` counts from the
+/// next widget's place instead).
+pub fn stretch_to(ui: &mut egui::Ui, height: f32) {
+    let top = ui.min_rect().min;
+    ui.expand_to_include_rect(egui::Rect::from_min_size(top, egui::vec2(0.0, height.max(0.0))));
+}
+
+/// One tab of a tab strip, standing on the strip's bottom edge: the open one is lifted (the
+/// page's colour, a border, an accent line along its top), the others are flat until hovered.
+pub fn tab(ui: &mut egui::Ui, text: egui::text::LayoutJob, on: bool, height: f32) -> egui::Response {
+    let galley = ui.fonts_mut(|f| f.layout_job(text));
+    let size = egui::vec2(galley.size().x + 36.0, height);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let p = ui.painter();
+    let top = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+    if on {
+        p.rect(rect, top, GROUND, Stroke::new(1.0, BORDER2), egui::StrokeKind::Inside);
+        // Open at the bottom, into the page.
+        p.line_segment([rect.left_bottom() + egui::vec2(1.0, -0.5), rect.right_bottom() + egui::vec2(-1.0, -0.5)], Stroke::new(1.5, GROUND));
+        p.rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(1.0, 0.0), egui::vec2(rect.width() - 2.0, 2.5)), CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, ACCENT);
+    } else {
+        let fill = if resp.hovered() { RAISED } else { PANEL2 };
+        p.rect(rect.shrink2(egui::vec2(0.0, 0.0)), top, fill, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    }
+    p.galley(rect.center() - galley.size() / 2.0 + egui::vec2(0.0, 1.0), galley, TEXT);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// A number between − and + buttons; the number itself can be clicked and typed into.
 pub fn stepper(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str) -> bool {
+    stepper_parts(ui, value, range, prefix, suffix).0
+}
+
+/// [`stepper`], also giving where the −, the number and the + ended up.
+fn stepper_parts(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str) -> (bool, [egui::Rect; 3]) {
+    const H: f32 = 24.0;
     let mut changed = false;
-    egui::Frame::new().stroke(Stroke::new(1.0, BORDER2)).corner_radius(6).fill(GROUND).show(ui, |ui| {
+    let mut rects = [egui::Rect::NOTHING; 3];
+    egui::Frame::new().stroke(Stroke::new(1.0, BORDER2)).corner_radius(6).fill(GROUND).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
+        // Everything exactly as tall as the row, so the number sits in its middle (the usual
+        // interaction height is taller and pushed the number down).
+        ui.spacing_mut().interact_size.y = H;
         ui.horizontal(|ui| {
             let button = |ui: &mut egui::Ui, plus: bool, enabled: bool| {
-                let b = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(egui::vec2(24.0, 24.0));
+                let b = egui::Button::new("").fill(Color32::TRANSPARENT).stroke(Stroke::NONE).min_size(egui::vec2(H, H));
                 let r = ui.add_enabled(enabled, b);
                 let c = r.rect.center();
                 let color = if !enabled { BORDER2 } else if r.hovered() { TEXT } else { MUTED };
@@ -145,22 +260,28 @@ pub fn stepper(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusi
                 if plus {
                     ui.painter().line_segment([c - egui::vec2(0.0, 4.5), c + egui::vec2(0.0, 4.5)], stroke);
                 }
-                r.clicked()
+                (r.clicked(), r.rect)
             };
-            if button(ui, false, *value > *range.start()) {
+            let (minus, r) = button(ui, false, *value > *range.start());
+            rects[0] = r;
+            if minus {
                 *value -= 1;
                 changed = true;
             }
             let field = egui::DragValue::new(value).range(range.clone()).speed(0.05).prefix(prefix).suffix(suffix);
-            changed |= ui.add_sized([34.0 + 7.0 * (prefix.len() + suffix.len()) as f32, 24.0], field).on_hover_text("click to type a number").changed();
-            if button(ui, true, *value < *range.end()) {
+            let r = ui.add_sized([34.0 + 7.0 * (prefix.len() + suffix.len()) as f32, H], field).on_hover_text("click to type a number");
+            changed |= r.changed();
+            rects[1] = r.rect;
+            let (plus, r) = button(ui, true, *value < *range.end());
+            rects[2] = r;
+            if plus {
                 *value += 1;
                 changed = true;
             }
         });
     });
     *value = (*value).clamp(*range.start(), *range.end());
-    changed
+    (changed, rects)
 }
 
 /// A one-click choice among stat stages; `values` are the stages offered. Returns true if the
@@ -204,4 +325,75 @@ pub fn danger(text: &str) -> egui::Button<'static> {
 /// A tinted chip button (watch examples).
 pub fn chip(text: &str, fg: Color32, bg: Color32, border: Color32) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.to_owned()).color(fg).size(13.0)).fill(bg).stroke(Stroke::new(1.0, border)).corner_radius(255)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lay out one frame of `add` with the app's style, without a window.
+    fn layout<R>(add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut add = Some(add);
+        let mut out = None;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if let Some(f) = add.take() {
+                    out = Some(f(ui));
+                }
+            });
+        });
+        out.unwrap()
+    }
+
+    #[test]
+    fn same_height_cards_match_the_tallest() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+        let mut heights = vec![];
+        // The first frame measures, the second draws them equal.
+        for _ in 0..2 {
+            heights.clear();
+            let _ = ctx.run(input(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut same = SameHeight::new(ui, "row");
+                    ui.columns(3, |cols| {
+                        for (i, col) in cols.iter_mut().enumerate() {
+                            let r = same.card(col, card(), |ui| {
+                                for _ in 0..=i * 3 {
+                                    ui.label("a line");
+                                }
+                            });
+                            heights.push(r.response.rect.height());
+                        }
+                    });
+                    same.finish(ui);
+                });
+            });
+        }
+        assert!(heights[2] > 100.0, "{heights:?}");
+        assert!(heights.iter().all(|h| (h - heights[2]).abs() < 0.5), "{heights:?}");
+    }
+
+    #[test]
+    fn stepper_number_is_centred_between_its_buttons() {
+        // As on 4 Test: in a grid row beside a label.
+        let rects = layout(|ui| {
+            egui::Grid::new("g").show(ui, |ui| {
+                ui.label("Threads");
+                let mut v = 24;
+                let (_, rects) = stepper_parts(ui, &mut v, 1..=256, "", "");
+                ui.end_row();
+                rects
+            })
+            .inner
+        });
+        let [minus, number, plus] = rects;
+        assert_eq!(number.height(), minus.height(), "{rects:?}");
+        assert!((number.center().y - minus.center().y).abs() < 0.5, "{rects:?}");
+        assert!((number.center().y - plus.center().y).abs() < 0.5, "{rects:?}");
+    }
 }

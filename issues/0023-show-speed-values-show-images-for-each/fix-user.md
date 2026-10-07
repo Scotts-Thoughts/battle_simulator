@@ -1,0 +1,1 @@
+On 1 Battle, your Pokémon and each of the trainer's now have their picture, and each enemy shows its Speed: green when yours is higher, red when theirs is, orange on a tie. Hover over it to see both numbers.

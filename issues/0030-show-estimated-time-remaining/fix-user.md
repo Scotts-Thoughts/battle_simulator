@@ -1,0 +1,1 @@
+While a run is going, the strip along the bottom now shows about how long it has left (for example "about 4 min left"), worked out from how fast it has gone so far. If the run is set to stop early once the result is precise enough, it says "at most", since it may finish sooner. Tests running from the queue show it too.

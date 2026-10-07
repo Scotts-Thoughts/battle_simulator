@@ -1,0 +1,35 @@
+{
+  "id": 28,
+  "title": "I need the ability to decided that the player has lost based on a condition",
+  "description": "for example:\n- if enemy uses Sunny Day -> loss\n- if player health falls under 50% -> loss\n- if player becomes paralyzed -> loss\n- if player flinches -> loss\n- if player's special defense falls to or under -2 -> loss\n\nthis when when we track time in battle, we stop tracking time after the moment that it is clear that the player has lost the fight so we don't bloat loss time metrics",
+  "status": "fix-applied",
+  "created": "2026-10-06T01:49:29Z",
+  "updated": "2026-10-06T02:36:44Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Gloom L88 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "50 battles, win rate 44.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 50, Authentic RNG, seed 1, 24 threads",
+    "save_state": "A:\\Dropbox\\stp-projects\\programs\\supershuckie 2\\UserData\\2-Crystal v2.2.1.gbc-data\\save states\\quick-4.save_state",
+    "screen": "2 Strategy",
+    "window": "1786×1400 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T01:49:29Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T02:36:44Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "New \"lose when\" rules (per card and for every enemy): the battle stops there and counts as a loss"
+    }
+  ]
+}

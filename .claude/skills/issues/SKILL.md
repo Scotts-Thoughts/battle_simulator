@@ -169,5 +169,5 @@ Then go on to the next issue.
 
 When every issue has been handled, give a short table: issue, outcome (Fix applied, needs
 info, not a bug, could not reproduce), and the files changed. Remind the user to check each
-fix in the app (**Issues**, Ctrl+4, filter "To check"), then press **Resolved**, or
+fix in the app (**Issues**, Ctrl+I, filter "To check"), then press **Resolved**, or
 **Still broken** with a note to send it back.

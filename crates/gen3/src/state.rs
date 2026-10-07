@@ -64,6 +64,8 @@ pub mod side {
 /// `B_WEATHER_*`.
 pub mod weather {
     pub const RAIN_TEMPORARY: u16 = 1 << 0;
+    /// The bits of weather that never runs out (Drizzle, Drought, Sand Stream, the overworld's).
+    pub const PERMANENT: u16 = (1 << 2) | (1 << 4) | (1 << 6);
     pub const RAIN: u16 = 0x7;
     pub const SANDSTORM: u16 = 0x3 << 3;
     pub const SUN: u16 = 0x3 << 5;
@@ -166,6 +168,8 @@ pub struct BattleState {
     /// `gSideStatuses` of the player's side and the opponent's.
     pub side_status: [u16; 2],
     pub weather: u16,
+    /// `gWishFutureKnock.weatherDuration`: turns left of temporary weather.
+    pub weather_duration: u8,
     pub battle_type: u32,
     pub trainer_a: u16,
     /// Badge flags 1-8 (bit 0 = the first badge).
@@ -286,6 +290,7 @@ impl BattleState {
             foe: read_battler(mem, a, 1),
             side_status: [mem.read_u16(a.gSideStatuses), mem.read_u16(a.gSideStatuses + 2)],
             weather: mem.read_u16(a.gBattleWeather),
+            weather_duration: mem.read_u8(a.gWishFutureKnock + WFK_WEATHER_DURATION),
             battle_type: mem.read_u32(a.gBattleTypeFlags),
             trainer_a: mem.read_u16(a.gTrainerBattleOpponent_A),
             badges: badges(mem, a),

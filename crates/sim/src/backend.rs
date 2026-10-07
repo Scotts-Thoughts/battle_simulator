@@ -7,8 +7,9 @@
 
 use crate::calibrate::{DamageCheck, RngGate};
 use crate::driver::{Driver, Outcome, RngMode, RunRecord};
+use crate::edit::{EditRules, MonConfig};
 use crate::rng::Rng;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use emu::{Buttons, Machine};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -80,6 +81,8 @@ pub struct Dex {
     pub items: Vec<String>,
     pub types: Vec<String>,
     pub trainer_classes: Vec<String>,
+    /// Indexed by ability id (empty before Generation 3).
+    pub abilities: Vec<String>,
 }
 
 /// Normalize a name for lookup: letters and digits only, uppercase ("Body Slam" == "BODY SLAM",
@@ -110,6 +113,10 @@ impl Dex {
 
     pub fn type_name(&self, id: u8) -> &str {
         self.types.get(id as usize).map(|s| s.as_str()).unwrap_or("???")
+    }
+
+    pub fn ability_name(&self, id: u16) -> &str {
+        self.abilities.get(id as usize).map(|s| s.as_str()).unwrap_or("???")
     }
 
     pub fn trainer_class_name(&self, id: u16) -> &str {
@@ -221,6 +228,9 @@ impl SideState {
     }
 }
 
+/// [`BattleState::weather_turns`] of weather from an ability, the overworld or Platinum's fog.
+pub const WEATHER_FOREVER: u8 = u8::MAX;
+
 /// The battle at a decision point: what the strategy reads, plus the backend's own reading of RAM
 /// for its damage calculator.
 #[derive(Clone)]
@@ -228,6 +238,9 @@ pub struct BattleState {
     pub me: SideState,
     pub foe: SideState,
     pub weather: WeatherKind,
+    /// Turns the weather has left, counting the turn about to be chosen (it ends after a turn
+    /// that starts at 1); 0 with no weather, [`WEATHER_FOREVER`] for weather that never runs out.
+    pub weather_turns: u8,
     /// Enemy party slot of the mon on the field.
     pub foe_slot: u8,
     pub foe_party_hp: Vec<u16>,
@@ -375,8 +388,9 @@ pub trait Backend: Send + Sync {
     /// Instant text, animations off, SET battle style: timing only.
     fn apply_speed_flags(&self, m: &mut dyn Machine);
     fn in_battle(&self, m: &dyn Machine) -> bool;
-    /// The trainer id of the trainer battle running, if one is (for finding battles in replays;
-    /// `None` where not supported).
+    /// The trainer of the trainer battle running, if one is, from the battle's first frame on
+    /// (for finding battles in replays): `class << 8 | id` on the Game Boy, the trainer's number
+    /// after (see [`crate::from_replay::trainer_key`]).
     fn battle_trainer(&self, _m: &dyn Machine) -> Option<u16> {
         None
     }
@@ -398,6 +412,17 @@ pub trait Backend: Send + Sync {
     /// can still knock the player's Pokémon out (recoil, the enemy's Explosion, Destiny Bond, Rough
     /// Skin), and the game then calls it a draw, which it treats as a defeat.
     fn waits_for_verdict(&self) -> bool {
+        false
+    }
+    /// Whether the enemy's picture is still on screen: a won battle's recorded inputs play on
+    /// until it has slid off (see [`Driver::run`](crate::driver::Driver::run)). Games that wait
+    /// for the verdict are already past that when the run ends.
+    fn foe_pic_shown(&self, _m: &dyn Machine) -> bool {
+        false
+    }
+    /// Whether the player's picture is still on screen: a battle lost to a knockout plays on
+    /// until it has slid off, as a won one does for the enemy's.
+    fn my_pic_shown(&self, _m: &dyn Machine) -> bool {
         false
     }
     /// The longest random wait at a menu in authentic mode when `--max-delay` is not given. The
@@ -455,7 +480,40 @@ pub trait Backend: Send + Sync {
     fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>>;
     /// Every trainer in the ROM's party data: (`CLASS:ID`, class name, party as text).
     fn trainers(&self) -> Vec<(String, String, String)>;
+
+    /// What [`MonConfig`] can change in this game, and the limits.
+    fn edit_rules(&self) -> EditRules {
+        EditRules::for_generation(self.generation())
+    }
+    /// The Pokémon the battle sends out first (the first in the party able to fight), as its party
+    /// data holds it; `None` with no such Pokémon.
+    fn lead_config(&self, _m: &dyn Machine) -> Option<MonConfig> {
+        None
+    }
+    /// Max HP and the five stats that `cfg`'s IVs and EVs give at its level (and nature).
+    fn calc_stats(&self, cfg: &MonConfig) -> [u16; 6] {
+        cfg.stats
+    }
+    /// The species' own abilities (ids; Generation 3 can only pick between these).
+    fn species_abilities(&self, _species: u16) -> Vec<u16> {
+        Vec::new()
+    }
+    /// Write `cfg` over the lead Pokémon's party data (everywhere the battle will copy it from).
+    fn write_lead_config(&self, _m: &mut dyn Machine, _cfg: &MonConfig) -> Result<()> {
+        bail!("changing your Pokémon is not supported for this game")
+    }
+    /// In a battle: where the battle's data for your Pokémon was built from the party before `cfg`
+    /// was written (Generation 4 builds it as the battle starts; any game once it is sent out),
+    /// change it to match, as the game would have built it. Whether anything needed changing.
+    fn patch_battle_lead(&self, _m: &mut dyn Machine, _cfg: &MonConfig, _original: &MonConfig) -> Result<bool> {
+        Ok(false)
+    }
 }
+
+/// What [`crate::prepare`] says when your Pokémon's battle data had to be changed with no intro
+/// left to play (the state was saved after the send-out).
+pub const PATCHED_NOTE: &str =
+    "your Pokémon was already sent out in this state, so its battle data was changed directly; an ability that acts on entry did not act";
 
 /// The status a strategy condition compares against.
 pub fn status_name(s: StatusKind) -> &'static str {

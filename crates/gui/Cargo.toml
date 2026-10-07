@@ -15,13 +15,20 @@ crystal.workspace = true
 strategy.workspace = true
 sim.workspace = true
 anyhow.workspace = true
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
+# Drawn with wgpu (DirectX 12 / Vulkan); glow (OpenGL) stays only as the fallback if wgpu can't
+# start. Intel's OpenGL driver crashed the app (an access violation in igxelpgicd64.dll).
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "glow"] }
 egui = "0.33"
+# Only so wgpu has backends to draw with: eframe's default features, which are off, would add them.
+wgpu = { version = "27", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 rfd = "0.15"
 serde.workspace = true
 serde_json.workspace = true
-# Issue screenshots: written as PNG, read back (with dropped photos) for the Issues screen.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Issue screenshots: written as PNG, read back (with dropped photos) for the Issues screen; the
+# bundled Pokémon pictures are WebP.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Bundles (Save tab): the save state, test and results in one file.
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -80,7 +80,7 @@ fn platinum_analytic_win_rate_matches_thunder_accuracy() {
     let run = |mode: RngMode, max_delay: Option<u16>, seed: u64| {
         let config = RunConfig { rng: mode, keep_log: false, max_delay, ..Default::default() };
         let driver = Driver { game: &game, strategy: &s, snapshot: &snapshot, machine: MachineKind::Nds, config, master_seed: seed };
-        let runner = Runner { driver: &driver, threads: 8, stop: StopRule { max_runs: n_runs, until_ci: None } };
+        let runner = Runner { driver: &driver, threads: 8, stop: StopRule { max_runs: n_runs, until_ci: None, first: 0 } };
         let mut recs = runner.run(&AtomicBool::new(false), &|_| {});
         recs.sort_by_key(|r| r.run);
         assert!(recs.iter().all(|r| r.outcome != Outcome::Stalled), "{mode:?}: stalled runs");
@@ -274,7 +274,7 @@ fn no_stalls_in_a_thousand_battles() {
         let p = sim::prepare(&game, &state, &Default::default()).unwrap();
         let (s, _) = sim::load_strategy(strategy, &game, &p.info).unwrap();
         let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 99 };
-        let runner = Runner { driver: &driver, threads: threads(), stop: StopRule { max_runs: n, until_ci: None } };
+        let runner = Runner { driver: &driver, threads: threads(), stop: StopRule { max_runs: n, until_ci: None, first: 0 } };
         let recs = runner.run(&AtomicBool::new(false), &|_| {});
         let stalled: Vec<_> = recs.iter().filter(|r| r.outcome == Outcome::Stalled).map(|r| (r.run, r.stall_reason.clone())).collect();
         let wins = recs.iter().filter(|r| r.outcome == Outcome::Win).count();
@@ -429,6 +429,35 @@ fn fixtures_from_new_games_and_saves() {
     }
 }
 
+/// A lost battle's inputs play on past the player's knockout until the game's verdict, by which
+/// the player's picture has slid off, and still reproduce the battle.
+#[test]
+fn loss_inputs_reach_the_faint_slide() {
+    use sim::backend::FixtureSpec;
+    for kind in [GameKind::Platinum, GameKind::HeartGold] {
+        let Some(game) = game(kind) else { continue };
+        let trainer = if kind == GameKind::Platinum { 246u16 } else { 20 };
+        let spec = FixtureSpec { mons: vec!["Magikarp:5:Splash::1".into()], trainer: Some(trainer.to_string()), badges: true };
+        let state = game.backend.fixture(&game.backend.new_game(MachineKind::Nds).unwrap(), &spec).unwrap();
+        let p = sim::prepare(&game, &state, &Default::default()).unwrap();
+        let (strat, _) = sim::load_strategy("default: Splash", &game, &p.info).unwrap();
+        let config = RunConfig { keep_inputs: true, ..Default::default() };
+        let driver = Driver { game: &game, strategy: &strat, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 3 };
+        let mut emu = driver.emulator();
+        let rec = driver.run(emu.as_mut(), 0, None);
+        assert_eq!(rec.outcome, Outcome::Loss, "{kind:?}");
+        let inputs = rec.inputs.unwrap();
+        assert!(inputs.len() as u64 > rec.frames + 20, "{kind:?}: the inputs were not padded");
+        let start = driver.start_state(emu.as_mut(), 0);
+        let mut fresh = game.machine(p.machine).unwrap();
+        game.backend.load_state(fresh.as_mut(), &start).unwrap();
+        for &b in &inputs {
+            fresh.run_frame(emu::Buttons(b));
+        }
+        assert_eq!(game.backend.frame(fresh.as_ref()).ended, Some(Outcome::Loss), "{kind:?}: the replay ends before the verdict");
+    }
+}
+
 /// Every single-battle trainer in every Generation 4 ROM, set up by `fixture` on a new game: the
 /// battle must start and its party be the ROM's. All threads; for a long run.
 #[test]
@@ -460,4 +489,40 @@ fn fixture_reaches_every_trainer() {
         }
         assert!(failures.is_empty());
     }
+}
+
+/// Your Pokémon changed without a new save state (`sim::edit`), on a state made from a replay at
+/// the start of a battle: the change goes into the battle's copy of the party before the send-out,
+/// so the game builds the battle from it (any ability: Generation 4 stores the ability itself).
+/// From the snapshot (after the send-out) the battle data is patched instead.
+#[test]
+fn platinum_configured_pokemon_reaches_the_battle() {
+    let Some(game) = game(GameKind::Platinum) else { return };
+    // `battlesim from-replay --trainer 246` on your Torterra run (p-torterra-line-2-12904.replay).
+    let Some(state) = fixture("platinum-roark-start.save_state") else { return };
+    let p0 = sim::prepare(&game, &state, &Default::default()).unwrap();
+    let lead = p0.lead.clone().expect("the lead's settings");
+    assert_eq!((lead.species, lead.moves), (p0.info.me.species, p0.info.me.moves));
+    assert_eq!(game.backend.calc_stats(&lead), lead.stats, "the stat formula reproduces the game's");
+    let mut cfg = lead.clone();
+    let bite = game.data.find_move("Bite").unwrap();
+    cfg.moves[3] = bite.id;
+    cfg.pp[3] = bite.pp;
+    cfg.ivs[1] = 0;
+    cfg.evs[3] = 252;
+    cfg.level = lead.level + 2;
+    cfg.item = game.data.find_item("Choice Scarf").unwrap();
+    cfg.ability = game.data.abilities.iter().position(|a| a.eq_ignore_ascii_case("Intimidate")).unwrap() as u16;
+    cfg.stats = game.backend.calc_stats(&cfg);
+    let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
+
+    let p = sim::prepare(&game, &state, &opts).unwrap();
+    assert_eq!(p.mon_note, None, "built by the game from the party");
+    assert_eq!((p.info.me.level, p.info.me.moves, p.info.me.max_hp, p.info.me.item), (cfg.level, cfg.moves, cfg.stats[0], cfg.item));
+    assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..]);
+    sim::load_strategy("default: Bite", &game, &p.info).expect("the new move is usable");
+
+    let p2 = sim::prepare(&game, &p0.snapshot, &opts).unwrap();
+    assert!(p2.mon_note.is_some(), "the snapshot's battle data needed patching");
+    assert_eq!((p2.info.me.level, p2.info.me.moves, p2.info.me.max_hp, p2.info.me.item, p2.info.me.stats), (cfg.level, cfg.moves, cfg.stats[0], cfg.item, p.info.me.stats));
 }

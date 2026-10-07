@@ -1,7 +1,8 @@
-//! Watch one run. A background thread first simulates it once (rendering off, recording the
-//! buttons pressed and a save state every couple of seconds), then plays it back from those
-//! checkpoints with rewind, step, seek and speed controls. The recorded buttons and the seeded
-//! start state are also what a Super Shuckie replay file needs, so any watched run can be exported.
+//! Watch one run. The runs keep only their results, so the battle is first played again: one
+//! thread simulates it (rendering off, recording the buttons pressed and a save state every couple
+//! of seconds) while another plays those frames back as they come, with rewind, step, seek and
+//! speed controls, so watching starts at once. The recorded buttons and the seeded start state
+//! are also what a Super Shuckie replay file needs, so any watched run can be exported.
 
 use crate::form::display_name;
 use emu::{Buttons, Machine};
@@ -36,8 +37,10 @@ const FRAME_RATE: f64 = 59.7275;
 
 #[derive(Copy, Clone, PartialEq, Eq, Default)]
 pub enum Phase {
+    /// The battle is still being played again; what is ready so far can be watched.
     #[default]
     Simulating,
+    /// All of it is ready.
     Playing,
 }
 
@@ -49,8 +52,12 @@ pub struct Shared {
     /// Bumped whenever `frame` changes.
     pub frame_no: u64,
     pub phase: Phase,
-    /// Frames simulated so far (phase 1).
+    /// Frames simulated so far.
     pub sim_frame: u64,
+    /// How long the battle is, from its run's record (the run being simulated again).
+    pub expected: Option<u64>,
+    /// Playback has caught up with the simulation, or wants a turn it has not reached: waiting.
+    pub waiting: bool,
     /// Playback position: frames played, `1..=n`.
     pub pos: u64,
     pub n: u64,
@@ -90,6 +97,8 @@ pub struct ViewerJob {
     pub index: u64,
     pub rom_path: PathBuf,
     pub state_path: PathBuf,
+    /// The run's length in frames, if known (for the progress shown while it is played again).
+    pub expected_frames: Option<u64>,
 }
 
 pub struct Viewer {
@@ -118,17 +127,36 @@ fn argb_to_rgba(src: &[u32], out: &mut Vec<u8>) {
     }
 }
 
-/// Everything the playback phase needs, owned by the thread.
+/// What the simulating thread has produced and the player has not yet taken.
+#[derive(Default)]
+struct Feed {
+    inputs: Vec<u32>,
+    checkpoints: Vec<Vec<u8>>,
+    turn_starts: Vec<u64>,
+    record: Option<RunRecord>,
+    done: bool,
+}
+
+/// Everything playback needs, owned by the thread.
 struct Player<'g> {
     emu: Box<dyn Machine>,
     machine: MachineKind,
     game: &'g Game,
     rom_path: PathBuf,
+    /// The buttons of every frame simulated so far.
     inputs: Vec<u32>,
     /// `checkpoints[k]` is the state at position `k * every`; `[0]` is the start state.
     checkpoints: Vec<Vec<u8>>,
     every: u64,
     turn_starts: Vec<u64>,
+    /// The whole battle has been simulated.
+    done: bool,
+    /// A turn asked for (or the one to open at) that the simulation has not reached yet.
+    pending_turn: Option<u32>,
+    /// The turn the viewer opened at (0 for the start).
+    open_turn: u32,
+    /// The controls have moved the position since the viewer opened.
+    navigated: bool,
     pos: u64,
     playing: bool,
     buf: Vec<u8>,
@@ -139,6 +167,50 @@ struct Player<'g> {
 impl Player<'_> {
     fn n(&self) -> u64 {
         self.inputs.len() as u64
+    }
+
+    /// Take what the simulation has produced since last time.
+    fn take_feed(&mut self, feed: &Mutex<Feed>) {
+        let mut f = feed.lock().unwrap();
+        if f.inputs.is_empty() && f.turn_starts.is_empty() && f.record.is_none() && f.done == self.done {
+            return;
+        }
+        // Within a second of the frontier: the last frames can arrive along with `done`.
+        let caught_up = self.pos + FRAME_RATE as u64 >= self.n();
+        let finished = f.done && !self.done;
+        self.inputs.append(&mut f.inputs);
+        self.checkpoints.append(&mut f.checkpoints);
+        self.turn_starts.append(&mut f.turn_starts);
+        self.done = f.done;
+        let record = f.record.take();
+        drop(f);
+        if finished && caught_up && !self.navigated && self.pending_turn.is_none() {
+            // Playback kept pace with the simulation, so it sits at the end of the battle now
+            // that it is complete: go back to where the viewer opened.
+            self.seek_turn(self.open_turn);
+        }
+        let mut s = self.shared.lock().unwrap();
+        s.n = self.n();
+        s.turn_starts = self.turn_starts.clone();
+        if record.is_some() {
+            s.record = record;
+        }
+        if self.done {
+            s.phase = Phase::Playing;
+        }
+        drop(s);
+        self.try_pending();
+        self.ctx.request_repaint();
+    }
+
+    /// Go to the turn asked for once the simulation has got there.
+    fn try_pending(&mut self) {
+        let Some(t) = self.pending_turn else { return };
+        let reached = self.turn_starts.get(t as usize).is_some_and(|&start| self.n() > start);
+        if reached || (self.done && self.n() > 0) {
+            self.pending_turn = None;
+            self.seek_turn(t);
+        }
     }
 
     fn publish(&mut self) {
@@ -163,7 +235,10 @@ impl Player<'_> {
     /// Jump to position `p` (clamped to `1..=n`): restore the checkpoint at least [`SETTLE`]
     /// frames before it (or the start) and run up to it.
     fn seek(&mut self, p: u64) {
-        let p = p.clamp(1, self.n().max(1));
+        if self.n() == 0 {
+            return;
+        }
+        let p = p.clamp(1, self.n());
         let k = (p.saturating_sub(SETTLE) / self.every) as usize;
         self.emu.restore(&self.checkpoints[k]);
         self.pos = k as u64 * self.every;
@@ -178,6 +253,11 @@ impl Player<'_> {
     }
 
     fn seek_turn(&mut self, t: u32) {
+        if !self.done && (t as usize >= self.turn_starts.len() || self.turn_starts[t as usize] >= self.n()) {
+            // Not simulated yet: go there when it is.
+            self.pending_turn = Some(t);
+            return;
+        }
         let t = (t as usize).min(self.turn_starts.len().saturating_sub(1));
         self.seek(self.turn_starts[t]);
     }
@@ -185,17 +265,23 @@ impl Player<'_> {
     fn apply(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Toggle => {
-                if self.pos >= self.n() {
+                if self.done && self.pos >= self.n() {
                     self.seek(1);
                 }
                 self.playing = !self.playing;
                 self.publish();
             }
             Cmd::Seek(p) => {
+                self.navigated = true;
+                self.pending_turn = None;
                 self.seek(p);
             }
-            Cmd::SeekTurn(t) => self.seek_turn(t),
+            Cmd::SeekTurn(t) => {
+                self.navigated = true;
+                self.seek_turn(t);
+            }
             Cmd::Step(d) => {
+                self.navigated = true;
                 self.playing = false;
                 if d > 0 && self.pos < self.n() {
                     for _ in 0..d {
@@ -209,6 +295,7 @@ impl Player<'_> {
                 }
             }
             Cmd::StepTurn(d) => {
+                self.navigated = true;
                 let cur = self.turn_at(self.pos);
                 // Going back from the middle of a turn goes to its start first.
                 let target = if d < 0 && self.turn_starts.get(cur as usize).is_some_and(|&s| s < self.pos) {
@@ -234,8 +321,9 @@ impl Player<'_> {
 
 impl Viewer {
     pub fn start(job: ViewerJob, title: String, ctx: egui::Context, start_at_turn: Option<u32>) -> Viewer {
-        let shared = Arc::new(Mutex::new(Shared::default()));
-        let speed = Arc::new(AtomicU32::new(1));
+        let shared = Arc::new(Mutex::new(Shared { expected: job.expected_frames, ..Default::default() }));
+        // 4x by default: a battle is minutes long at the console's own speed.
+        let speed = Arc::new(AtomicU32::new(4));
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
         let (s2, sp2, st2) = (shared.clone(), speed.clone(), stop.clone());
@@ -283,7 +371,7 @@ impl Viewer {
 
     /// Draw the frame, the controls and the turn log.
     pub fn ui(&mut self, ui: &mut egui::Ui, game: &Game) {
-        let (phase, pos, n, playing, sim_frame, turn, last_turn, message, has_record) = {
+        let (phase, pos, n, playing, sim_frame, turn, last_turn, message, has_record, expected, waiting) = {
             let s = self.shared.lock().unwrap();
             let (w, h) = s.frame_size;
             if s.frame_no != self.last_frame_no && w > 0 && s.frame.len() == w * h * 4 {
@@ -295,9 +383,11 @@ impl Viewer {
                 self.last_frame_no = s.frame_no;
                 self.slider_pos = s.pos;
             }
-            (s.phase, s.pos, s.n, s.playing, s.sim_frame, s.turn_at(s.pos), s.last_turn(), s.message.clone(), s.record.is_some())
+            (s.phase, s.pos, s.n, s.playing, s.sim_frame, s.turn_at(s.pos), s.last_turn(), s.message.clone(), s.record.is_some(), s.expected, s.waiting)
         };
-        let ready = phase == Phase::Playing;
+        // The controls work on what has been simulated so far.
+        let ready = n > 0;
+        let done = phase == Phase::Playing;
 
         // Keyboard, unless a text field has focus: Space, Left/Right, Up/Down, Home/End.
         if ready && ui.ctx().memory(|m| m.focused().is_none()) {
@@ -341,7 +431,7 @@ impl Viewer {
                 if ui.button("◀ Frame").on_hover_text("Back one frame").clicked() {
                     self.send(Cmd::Step(-1));
                 }
-                let play = if playing { "⏸ Pause" } else if pos >= n { "▶ Replay" } else { "▶ Play" };
+                let play = if playing { "⏸ Pause" } else if done && pos >= n { "▶ Replay" } else { "▶ Play" };
                 if ui.button(play).clicked() {
                     self.send(Cmd::Toggle);
                 }
@@ -351,7 +441,7 @@ impl Viewer {
                 if ui.button("Turn ⏩").on_hover_text("Forward one turn").clicked() {
                     self.send(Cmd::StepTurn(1));
                 }
-                if ui.button("End ⏭").on_hover_text("The last frame").clicked() {
+                if ui.button("End ⏭").on_hover_text(if done { "The last frame" } else { "The last frame simulated so far" }).clicked() {
                     self.send(Cmd::Seek(n));
                 }
             });
@@ -385,11 +475,26 @@ impl Viewer {
         } else {
             ui.add_space(432.0);
         }
-        match phase {
-            Phase::Simulating => {
-                ui.label(format!("Simulating the battle… frame {sim_frame}"));
-            }
-            Phase::Playing => {
+        if !done {
+            // The run is being played again; say so, with how far it has got.
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let of = expected.map(|e| format!(" of about {e}")).unwrap_or_default();
+                let text = if waiting || n == 0 {
+                    format!("Waiting… regenerating the battle: frame {sim_frame}{of}")
+                } else {
+                    format!("Regenerating the rest of the battle: frame {sim_frame}{of}; watch meanwhile")
+                };
+                ui.label(egui::RichText::new(text).color(crate::theme::WARN));
+                if let Some(e) = expected.filter(|&e| e > 0) {
+                    ui.add_sized([140.0, 8.0], egui::ProgressBar::new((sim_frame as f32 / e as f32).min(1.0)).desired_height(8.0).fill(crate::theme::ACCENT).corner_radius(255));
+                }
+            })
+            .response
+            .on_hover_text("Runs keep only their results, so a run is played again to watch it. Playback starts as soon as the first frames are ready; jumping ahead waits until the battle gets there.");
+        }
+        if ready {
+            {
                 let s = self.shared.lock().unwrap();
                 let choice = s
                     .record
@@ -404,7 +509,8 @@ impl Viewer {
                     })
                     .unwrap_or_else(|| "-".into());
                 drop(s);
-                ui.label(format!("Frame {pos} / {n}   turn {turn} / {last_turn}   your choice: {choice}"));
+                let so_far = if done { "" } else { " so far" };
+                ui.label(format!("Frame {pos} / {n}{so_far}   turn {turn} / {last_turn}   your choice: {choice}"));
                 ui.label(
                     egui::RichText::new("Keys: Space play/pause · Left/Right a frame (Shift: 10) · Up/Down a turn · Home/End · Esc closes")
                         .size(12.0)
@@ -413,7 +519,7 @@ impl Viewer {
             }
         }
         ui.horizontal(|ui| {
-            let can_export = ready && self.export_problem.is_none();
+            let can_export = done && self.export_problem.is_none();
             let button = ui.add_enabled(can_export, egui::Button::new("Export Super Shuckie replay…"));
             let button = match self.export_problem {
                 Some(why) => button.on_disabled_hover_text(why),
@@ -437,9 +543,10 @@ impl Viewer {
             let rec = s.record.as_ref().unwrap();
             ui.separator();
             ui.strong(format!(
-                "Result: {:?}{} after {} turns",
+                "Result: {:?}{}{} after {} turns",
                 rec.outcome,
                 rec.stall_reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default(),
+                rec.gave_up.as_ref().map(|r| format!(" (counted as lost: {r})")).unwrap_or_default(),
                 rec.turns
             ));
             ui.label(egui::RichText::new("Click a turn to jump to it.").weak());
@@ -472,77 +579,93 @@ fn run_thread(
     ctx: egui::Context,
     start_at_turn: Option<u32>,
 ) {
-    let driver = Driver {
-        game: &job.game,
-        strategy: &job.strategy,
-        snapshot: &job.snapshot,
-        machine: job.machine,
-        config: RunConfig { keep_log: true, keep_inputs: true, ..job.config.clone() },
-        master_seed: job.seed,
-    };
+    let config = RunConfig { keep_log: true, keep_inputs: true, ..job.config.clone() };
+    let driver = Driver { game: &job.game, strategy: &job.strategy, snapshot: &job.snapshot, machine: job.machine, config: config.clone(), master_seed: job.seed };
     let mut emu = driver.emulator();
-
-    // Phase 1: simulate, collecting checkpoints and where each turn starts.
     let start_state = driver.start_state(emu.as_mut(), job.index);
     let every = checkpoint_every(start_state.len());
-    let mut checkpoints = vec![start_state];
-    let mut turn_starts: Vec<u64> = vec![0];
-    let mut hook = |e: &dyn Machine, pr: &RunProgress| -> bool {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        // `pr.turn` was in effect at the start of frame `pr.frame`, i.e. at position `pr.frame - 1`.
-        while turn_starts.len() <= pr.turn as usize {
-            turn_starts.push(pr.frame - 1);
-        }
-        if pr.frame.is_multiple_of(every) {
-            checkpoints.push(e.save_state());
-        }
-        if pr.frame.is_multiple_of(64) {
-            shared.lock().unwrap().sim_frame = pr.frame;
-            ctx.request_repaint();
-        }
-        true
-    };
-    let record = driver.run(emu.as_mut(), job.index, Some(&mut hook));
-    if stop.load(Ordering::Relaxed) {
-        return;
-    }
-    let inputs = record.inputs.clone().unwrap_or_default();
-    {
-        let mut s = shared.lock().unwrap();
-        s.n = inputs.len() as u64;
-        s.turn_starts = turn_starts.clone();
-        s.record = Some(record);
-        s.phase = Phase::Playing;
-    }
 
-    // Phase 2: play back.
+    // Simulate on a second emulator, handing over each frame's buttons, a checkpoint every
+    // `every` frames and where each turn starts, while this thread plays them back.
+    let feed = Arc::new(Mutex::new(Feed::default()));
+    let quit = Arc::new(AtomicBool::new(false));
+    let simulation = {
+        let (feed, quit, stop, shared, ctx) = (feed.clone(), quit.clone(), stop.clone(), shared.clone(), ctx.clone());
+        let (game, strategy, snapshot, machine, seed, index) = (job.game.clone(), job.strategy.clone(), job.snapshot.clone(), job.machine, job.seed, job.index);
+        std::thread::spawn(move || {
+            let driver = Driver { game: &game, strategy: &strategy, snapshot: &snapshot, machine, config, master_seed: seed };
+            let mut emu = driver.emulator();
+            // `pr.turn` was in effect at the start of frame `pr.frame`, i.e. at position `pr.frame - 1`.
+            let mut turns_seen = 1;
+            let mut hook = |e: &dyn Machine, pr: &RunProgress| -> bool {
+                if stop.load(Ordering::Relaxed) || quit.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let checkpoint = pr.frame.is_multiple_of(every).then(|| e.save_state());
+                let mut f = feed.lock().unwrap();
+                f.inputs.push(pr.buttons);
+                f.checkpoints.extend(checkpoint);
+                while turns_seen <= pr.turn as usize {
+                    f.turn_starts.push(pr.frame - 1);
+                    turns_seen += 1;
+                }
+                drop(f);
+                if pr.frame.is_multiple_of(64) {
+                    shared.lock().unwrap().sim_frame = pr.frame;
+                    ctx.request_repaint();
+                }
+                true
+            };
+            let record = driver.run(emu.as_mut(), index, Some(&mut hook));
+            if record.stall_reason.as_deref() == Some(sim::driver::CANCELLED) {
+                return;
+            }
+            // The record's buttons are the ones handed over frame by frame.
+            let frames = record.inputs.as_ref().map_or(0, |i| i.len() as u64);
+            shared.lock().unwrap().sim_frame = frames;
+            let mut f = feed.lock().unwrap();
+            f.record = Some(record);
+            f.done = true;
+            drop(f);
+            ctx.request_repaint();
+        })
+    };
+
     emu.set_rendering(true);
     let mut player = Player {
         emu,
         machine: job.machine,
         game: &job.game,
         rom_path: job.rom_path.clone(),
-        inputs,
-        checkpoints,
+        inputs: Vec::new(),
+        checkpoints: vec![start_state],
         every,
-        turn_starts,
+        turn_starts: vec![0],
+        done: false,
+        // Open at the turn asked for, else at the start, as soon as it is there.
+        pending_turn: Some(start_at_turn.unwrap_or(0)),
+        open_turn: start_at_turn.unwrap_or(0),
+        navigated: false,
         pos: 0,
         playing: true,
         buf: Vec::new(),
         shared: shared.clone(),
         ctx: ctx.clone(),
     };
-    match start_at_turn {
-        Some(t) => player.seek_turn(t),
-        None => player.seek(1),
-    }
+    play(&mut player, &feed, &speed, &stop, &rx);
+    quit.store(true, Ordering::Relaxed);
+    let _ = simulation.join();
+}
+
+/// Play back what the simulation hands over, following the commands, until told to stop.
+fn play(player: &mut Player, feed: &Mutex<Feed>, speed: &AtomicU32, stop: &AtomicBool, rx: &Receiver<Cmd>) {
     let mut next = Instant::now();
+    let mut waiting = false;
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
         }
+        player.take_feed(feed);
         loop {
             match rx.try_recv() {
                 Ok(cmd) => {
@@ -553,12 +676,19 @@ fn run_thread(
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        if player.playing && player.pos < player.n() {
+        // Caught up with the simulation (or waiting for a turn it has not reached).
+        let wait = player.pending_turn.is_some() || (player.playing && player.pos >= player.n() && !player.done);
+        if wait != waiting {
+            waiting = wait;
+            player.shared.lock().unwrap().waiting = wait;
+            player.ctx.request_repaint();
+        }
+        if player.playing && !wait && player.pos < player.n() {
             let speed = speed.load(Ordering::Relaxed);
             player.advance();
-            let done = player.pos >= player.n();
-            if speed != 0 || player.pos.is_multiple_of(8) || done {
-                if done {
+            let end = player.done && player.pos >= player.n();
+            if speed != 0 || player.pos.is_multiple_of(8) || player.pos >= player.n() {
+                if end {
                     player.playing = false;
                 }
                 player.publish();
@@ -573,7 +703,13 @@ fn run_thread(
                 }
             }
         } else {
-            match rx.recv_timeout(Duration::from_millis(50)) {
+            if player.playing && player.done && player.pos >= player.n() {
+                player.playing = false;
+                player.publish();
+            }
+            // Wake for a command, or soon to look for more frames while waiting.
+            let timeout = Duration::from_millis(if wait { 5 } else { 50 });
+            match rx.recv_timeout(timeout) {
                 Ok(cmd) => player.apply(cmd),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -659,6 +795,7 @@ mod tests {
             index: 0,
             rom_path: paths.rom.clone(),
             state_path,
+            expected_frames: None,
         };
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (tx, rx) = std::sync::mpsc::channel();

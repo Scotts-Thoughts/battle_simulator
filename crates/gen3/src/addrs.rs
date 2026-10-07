@@ -15,6 +15,9 @@ pub const MAIN_STATE: u32 = 0x438;
 pub const MAIN_FLAGS: u32 = 0x439;
 pub const MAIN_IN_BATTLE: u8 = 1 << 1;
 
+/// `struct WishFutureKnock::weatherDuration`: turns left of Rain Dance-style weather.
+pub const WFK_WEATHER_DURATION: u32 = 0x28;
+
 /// `struct SaveBlock2`: the options word (text speed in bits 0-2, battle style bit 9, battle scene
 /// off bit 10) and the player's name.
 pub const SB2_PLAYER_NAME: u32 = 0x00;
@@ -180,6 +183,7 @@ addrs! {
     gDisableStructs = "gDisableStructs",
     gProtectStructs = "gProtectStructs",
     gBattleWeather = "gBattleWeather",
+    gWishFutureKnock = "gWishFutureKnock",
 
     // Parties
     gPlayerParty = "gPlayerParty",

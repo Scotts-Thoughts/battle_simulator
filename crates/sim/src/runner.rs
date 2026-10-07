@@ -15,6 +15,9 @@ pub struct StopRule {
     pub max_runs: u64,
     /// Stop once the 95% interval's half-width is under this many percentage points.
     pub until_ci: Option<f64>,
+    /// The first run's index: a later batch of the same test carries on where the last stopped,
+    /// with the battles it would have played next.
+    pub first: u64,
 }
 
 /// Live numbers for progress displays.
@@ -54,10 +57,11 @@ impl Runner<'_> {
                 if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= self.stop.max_runs {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                if n >= self.stop.max_runs {
                     break;
                 }
+                let i = self.stop.first + n;
                 // A user cancel abandons battles in flight; an early stop on the interval lets them
                 // finish so the kept runs have no gaps.
                 let mut check = |_: &dyn emu::Machine, _: &crate::driver::RunProgress| !cancel.load(Ordering::Relaxed);
@@ -109,7 +113,7 @@ impl Runner<'_> {
         // With an early stop, runs past the stopping point may have finished on other threads;
         // keep a gap-free prefix so the set does not depend on scheduling.
         let mut keep = 0;
-        while keep < records.len() && records[keep].run == keep as u64 {
+        while keep < records.len() && records[keep].run == self.stop.first + keep as u64 {
             keep += 1;
         }
         records.truncate(keep);

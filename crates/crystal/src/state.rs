@@ -118,6 +118,8 @@ pub struct Side {
     pub safeguard_count: u8,
     pub light_screen_count: u8,
     pub reflect_count: u8,
+    /// Turns left held by the other side's Wrap, Bind, Fire Spin, Clamp or Whirlpool.
+    pub wrap_count: u8,
     /// Unmodified Attack, Defense, Speed, Sp.Atk, Sp.Def (what a critical hit may fall back to).
     pub base_stats: [u16; 5],
     pub last_move: u8,
@@ -247,7 +249,7 @@ pub struct BattleState {
 }
 
 fn read_side(emu: &impl Mem, a: &Addrs, player: bool) -> Side {
-    let (mon, nick, levels, sub, confuse, toxic, disable, encore, screens, counts, base, last, turns) = if player {
+    let (mon, nick, levels, sub, confuse, toxic, disable, encore, screens, counts, wrap, base, last, turns) = if player {
         (
             a.wBattleMon,
             a.wBattleMonNickname,
@@ -259,6 +261,7 @@ fn read_side(emu: &impl Mem, a: &Addrs, player: bool) -> Side {
             a.wPlayerEncoreCount,
             a.wPlayerScreens,
             a.wPlayerSafeguardCount,
+            a.wPlayerWrapCount,
             a.wPlayerAttack,
             a.wLastPlayerMove,
             a.wPlayerTurnsTaken,
@@ -275,6 +278,7 @@ fn read_side(emu: &impl Mem, a: &Addrs, player: bool) -> Side {
             a.wPlayerEncoreCount.offset(8),
             a.wEnemyScreens,
             a.wEnemySafeguardCount,
+            a.wEnemyWrapCount,
             a.wEnemyAttack,
             a.wLastEnemyMove,
             a.wEnemyTurnsTaken,
@@ -298,6 +302,7 @@ fn read_side(emu: &impl Mem, a: &Addrs, player: bool) -> Side {
         safeguard_count: r(counts),
         light_screen_count: r(counts.offset(1)),
         reflect_count: r(counts.offset(2)),
+        wrap_count: r(wrap),
         base_stats: [w(0), w(2), w(4), w(6), w(8)],
         last_move: r(last),
         turns_taken: r(turns),

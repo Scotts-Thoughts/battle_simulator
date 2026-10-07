@@ -2,7 +2,8 @@
 //! and stop at the very top of the first turn (before the enemy AI picks its move). Every run
 //! starts from that snapshot, so nothing random has happened yet.
 
-use crate::backend::{BattleInfo, MachineKind, MonInfo};
+use crate::backend::{BattleInfo, MachineKind, MonInfo, PATCHED_NOTE};
+use crate::edit::MonConfig;
 use crate::game::Game;
 use anyhow::{Result, bail};
 use emu::{Buttons, Machine};
@@ -15,11 +16,13 @@ pub struct SetupOptions {
     pub opener: Vec<Buttons>,
     /// Give up on the opener after this many frames.
     pub opener_frames: u64,
+    /// Your Pokémon as it should be (see [`crate::edit`]): written into the state first.
+    pub mon: Option<MonConfig>,
 }
 
 impl Default for SetupOptions {
     fn default() -> Self {
-        SetupOptions { fast: true, opener: vec![Buttons::A], opener_frames: 3600 }
+        SetupOptions { fast: true, opener: vec![Buttons::A], opener_frames: 3600, mon: None }
     }
 }
 
@@ -33,6 +36,11 @@ pub struct Prepared {
     pub opening_frames: u64,
     /// The state was saved mid-battle, so the first turn's AI choice is fixed (see the report).
     pub started_mid_battle: bool,
+    /// Your Pokémon as the state has it, before any change (`None` where the game cannot say).
+    pub lead: Option<MonConfig>,
+    /// The change made to it ([`SetupOptions::mon`]), and how it went where it was not simple.
+    pub mon: Option<MonConfig>,
+    pub mon_note: Option<String>,
 }
 
 /// The player's lead party mon as stored before the battle (for `inspect` on an overworld state).
@@ -44,6 +52,9 @@ pub fn apply_speed_flags(game: &Game, emu: &mut dyn Machine) {
     game.backend.apply_speed_flags(emu)
 }
 
+/// Fewer frames than any battle intro with its send-outs takes, even with instant text.
+const MIN_INTRO_FRAMES: u64 = 120;
+
 /// Run the opening on `emu` (already holding the user's state) and snapshot the top of turn 1.
 pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, opts: &SetupOptions) -> Result<Prepared> {
     let b = &*game.backend;
@@ -51,6 +62,28 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
     if opts.fast {
         b.apply_speed_flags(emu);
     }
+    let lead = b.lead_config(emu);
+    let mon = match (&opts.mon, &lead) {
+        (Some(cfg), _) if lead.as_ref() == Some(cfg) => None,
+        (Some(cfg), Some(l)) if cfg.species == l.species => {
+            b.write_lead_config(emu, cfg)?;
+            Some(cfg.clone())
+        }
+        (Some(cfg), Some(l)) => bail!(
+            "the Pokémon settings are for {}, but this state's Pokémon is {}",
+            game.data.species_name(cfg.species),
+            game.data.species_name(l.species)
+        ),
+        (Some(_), None) => bail!("this state has no Pokémon whose settings could be changed"),
+        (None, _) => None,
+    };
+    // Saved in a battle that already built your Pokémon's data: change that too, before the rest
+    // of the intro plays (its send-out then acts on the change: Intimidate, weather, ...).
+    let patched_early = match (&mon, &lead) {
+        (Some(cfg), Some(original)) if b.in_battle(emu) => b.patch_battle_lead(emu, cfg, original)?,
+        _ => false,
+    };
+    let intro_start = emu.frames();
 
     let mut started_mid_battle = false;
     if b.in_battle(emu) {
@@ -81,8 +114,15 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
         b.reach_first_turn(emu)?;
     }
     b.check_battle(emu)?;
+    // Built during the intro from data the change missed (should not happen), or changed with
+    // hardly any intro left: the send-out did not see the change.
+    let patched_late = match (&mon, &lead) {
+        (Some(cfg), Some(original)) => b.patch_battle_lead(emu, cfg, original)?,
+        _ => false,
+    };
+    let mon_note = (patched_late || patched_early && emu.frames() - intro_start < MIN_INTRO_FRAMES).then(|| PATCHED_NOTE.to_string());
     let info = b.battle_info(emu);
-    Ok(Prepared { snapshot: emu.save_state(), machine, info, opening_frames: emu.frames() - start, started_mid_battle })
+    Ok(Prepared { snapshot: emu.save_state(), machine, info, opening_frames: emu.frames() - start, started_mid_battle, lead, mon, mon_note })
 }
 
 pub fn prepare(game: &Game, state: &[u8], opts: &SetupOptions) -> Result<Prepared> {

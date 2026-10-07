@@ -1,0 +1,3 @@
+Watching a run used to show nothing but a frame counter until the whole battle had been played again in the background. (A run keeps only its results, so the battle has to be played again to watch it. On its own it goes at the same speed as during the test; the test just did 24 at once.)
+
+Now playback starts straight away while the rest of the battle is regenerated behind it. A spinning icon, "Waiting… regenerating the battle" with how far it has got, and a progress bar show until it's done. Regeneration runs about six times faster than 4x playback, so you shouldn't catch up with it unless you jump ahead or play at max speed.

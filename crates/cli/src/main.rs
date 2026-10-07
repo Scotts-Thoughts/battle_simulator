@@ -187,7 +187,8 @@ enum Cmd {
         /// Only trainers whose class or party mentions this.
         filter: Option<String>,
     },
-    /// List the trainer battles in a Super Shuckie replay (Generation 4), for `from-replay`.
+    /// List the trainer battles in a Super Shuckie replay, for `from-replay` (major battles
+    /// marked as the router colours them).
     Battles {
         /// The replay file.
         #[arg(long)]
@@ -196,15 +197,15 @@ enum Cmd {
         #[arg(long)]
         save: Option<PathBuf>,
     },
-    /// Make a save state at the start of a trainer battle in a Super Shuckie replay (Generation 4),
-    /// exactly as you played up to it: your party, your items, the trainer's real party.
+    /// Make a save state at the start of a trainer battle in a Super Shuckie replay, exactly as
+    /// you played up to it: your party, your items, the trainer's real party.
     FromReplay {
+        /// The trainer, as `battles` lists it (a number, or CLASS:ID on the Game Boy).
+        #[arg(long)]
+        trainer: String,
         /// The replay file.
         #[arg(long)]
         replay: PathBuf,
-        /// The trainer's number, as `battles` lists it.
-        #[arg(long)]
-        trainer: u16,
         /// Which battle against that trainer, if the replay has several (1 = the first).
         #[arg(long, default_value_t = 1)]
         nth: usize,
@@ -460,9 +461,10 @@ fn print_log(game: &Game, rec: &RunRecord) {
         }
     }
     println!(
-        "Result: {:?}{} after {} turns, {} frames; your HP {}/{}",
+        "Result: {:?}{}{} after {} turns, {} frames; your HP {}/{}",
         rec.outcome,
         rec.stall_reason.as_ref().map(|s| format!(" ({s})")).unwrap_or_default(),
+        rec.gave_up.as_ref().map(|s| format!(" (counted as lost: {s})")).unwrap_or_default(),
         rec.turns,
         rec.frames,
         rec.my_hp,
@@ -472,11 +474,11 @@ fn print_log(game: &Game, rec: &RunRecord) {
 
 fn write_csv(game: &Game, path: &PathBuf, records: &[RunRecord]) -> Result<()> {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-    writeln!(f, "run,outcome,turns,frames,my_hp,my_max_hp,foe_slot,foe_species,foes_left,ko_move,ko_crit,interrupts,fallbacks")?;
+    writeln!(f, "run,outcome,turns,frames,my_hp,my_max_hp,foe_slot,foe_species,foes_left,ko_move,ko_crit,interrupts,fallbacks,lost_when")?;
     for r in records {
         writeln!(
             f,
-            "{},{:?},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{:?},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.run,
             r.outcome,
             r.turns,
@@ -489,7 +491,8 @@ fn write_csv(game: &Game, path: &PathBuf, records: &[RunRecord]) -> Result<()> {
             r.ko.as_ref().map(|k| mv(game, k.move_id).to_string()).unwrap_or_default(),
             r.ko.as_ref().map(|k| k.crit).unwrap_or(false),
             r.interrupts.len(),
-            r.fallbacks
+            r.fallbacks,
+            r.gave_up.as_ref().map(|g| format!("\"{}\"", g.replace('"', "\"\""))).unwrap_or_default()
         )?;
     }
     Ok(())
@@ -517,6 +520,15 @@ fn real_main() -> Result<()> {
         _ => None,
     };
     let game = load_game(&cli.game, state_bytes.as_deref())?;
+    if let Some(player) = &replay {
+        let (same, recorded) = sim::from_replay::recorded_rom(&game, player);
+        if !same {
+            eprintln!(
+                "warning: the replay was recorded on another build of the ROM ({recorded}); its battles are played here on {}, and can play out differently from the recording",
+                game.paths.rom.display()
+            );
+        }
+    }
     if let Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } = &cli.cmd
         && run.turbo
         && !game.backend.turbo_supported()
@@ -548,7 +560,7 @@ fn real_main() -> Result<()> {
             let mode = config.rng;
             let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: run.seed };
             let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
-            let runner = Runner { driver: &driver, threads, stop: StopRule { max_runs: runs, until_ci } };
+            let runner = Runner { driver: &driver, threads, stop: StopRule { max_runs: runs, until_ci, first: 0 } };
             println!("\nRunning up to {runs} battles on {threads} threads (seed {}, {:?} RNG)...", run.seed, mode);
             let cancel = AtomicBool::new(false);
             let t = std::time::Instant::now();
@@ -792,29 +804,26 @@ Running {runs} battles in {other_label} mode to compare...");
             let found = sim::from_replay::battles(&game, player, &|p| eprint!("\r  reading keyframes {:>3.0}%", p * 100.0))?;
             eprintln!();
             if found.is_empty() {
-                println!("No trainer battles found (only Generation 4 replays are read so far).");
+                println!("No trainer battles found.");
             }
-            let mut seen = std::collections::HashMap::<u16, usize>::new();
-            for b in &found {
-                let n = seen.entry(b.trainer).or_default();
-                *n += 1;
-                let t = game.backend.trainers().into_iter().find(|t| t.0 == b.trainer.to_string());
-                let (who, party) = t.map(|t| (t.1, t.2)).unwrap_or_default();
+            let fps = sim::from_replay::frame_rate(&game);
+            for b in sim::from_replay::describe(&game, &found) {
+                let at = b.frame as f64 / fps;
                 println!(
-                    "  trainer {:>4}{}  {:<28} frames {:>8}-{:<8} ({:.0} s)  {}",
-                    b.trainer,
-                    if *n > 1 { format!(" #{n}") } else { "   ".into() },
-                    who,
-                    b.first,
-                    b.last,
-                    (b.last - b.first) as f64 / 59.8261,
-                    party
+                    "  trainer {:>7}{}  {:<28} {:<11} at {}:{:02}:{:02}  {}",
+                    b.key,
+                    if b.nth > 1 { format!(" #{}", b.nth) } else { "   ".into() },
+                    b.label,
+                    b.major.map(|m| m.label()).unwrap_or(""),
+                    (at / 3600.0) as u64,
+                    (at / 60.0) as u64 % 60,
+                    at as u64 % 60,
+                    b.party
                 );
                 if let Some(dir) = &save {
                     std::fs::create_dir_all(dir)?;
-                    let name = if *n > 1 { format!("trainer-{}-{n}.save_state", b.trainer) } else { format!("trainer-{}.save_state", b.trainer) };
-                    match sim::from_replay::battle_state(&game, player, b) {
-                        Ok(state) => std::fs::write(dir.join(&name), state)?,
+                    match sim::from_replay::battle_state(&game, player, &b.battle_seen()) {
+                        Ok(state) => std::fs::write(dir.join(b.file_name()), state)?,
                         Err(e) => println!("    (not saved: {e:#})"),
                     }
                 }
@@ -824,12 +833,13 @@ Running {runs} battles in {other_label} mode to compare...");
             let player = replay.as_mut().expect("replay");
             let found = sim::from_replay::battles(&game, player, &|p| eprint!("\r  reading keyframes {:>3.0}%", p * 100.0))?;
             eprintln!();
-            let Some(b) = found.iter().filter(|b| b.trainer == trainer).nth(nth.max(1) - 1) else {
+            let listed = sim::from_replay::describe(&game, &found);
+            let Some(b) = listed.iter().find(|b| b.key == trainer.trim() && b.nth == nth.max(1)) else {
                 bail!("the replay has no battle #{nth} against trainer {trainer} (see `battles`)");
             };
-            let state = sim::from_replay::battle_state(&game, player, b)?;
+            let state = sim::from_replay::battle_state(&game, player, &b.battle_seen())?;
             std::fs::write(&out, &state).with_context(|| format!("writing {}", out.display()))?;
-            println!("Wrote {} ({} bytes), at the start of the battle (frame {} of the replay).", out.display(), state.len(), b.first);
+            println!("Wrote {} ({} bytes), at the start of the battle (frame {} of the replay).", out.display(), state.len(), b.frame);
             let p = prepare(&game, &state, &SetupOptions::default())?;
             print_battle(&game, &p.info);
         }

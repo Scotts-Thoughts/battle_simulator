@@ -53,12 +53,12 @@ fn analytic(kind: GameKind, mon: &str, trainer: &str, ideal: f64, authentic: (f6
     let Some(game) = game(kind) else { return };
     let state = fixture(game, &[mon], trainer);
     let p = sim::prepare(game, &state, &Default::default()).unwrap();
-    assert_eq!(p.info.foe_party.len(), 1, "the trainer should have one Pokémon");
+    assert_eq!(p.info.foe_party.len(), 1, "the trainer should have one PokÃ©mon");
     let (s, _) = sim::load_strategy("default: Thunder", game, &p.info).unwrap();
     let run = |mode: RngMode, max_delay: Option<u16>, seed: u64| -> (f64, f64) {
         let config = RunConfig { rng: mode, keep_log: false, max_delay, ..Default::default() };
         let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: seed };
-        let runner = Runner { driver: &driver, threads: 8, stop: StopRule { max_runs: 3000, until_ci: None } };
+        let runner = Runner { driver: &driver, threads: 8, stop: StopRule { max_runs: 3000, until_ci: None, first: 0 } };
         let recs = runner.run(&AtomicBool::new(false), &|_| {});
         assert!(recs.iter().all(|r| r.outcome != Outcome::Stalled), "{kind:?} {mode:?}: stalled runs");
         assert!(recs.iter().all(|r| r.turns == 1), "{kind:?} {mode:?}: every battle should last one turn");
@@ -81,7 +81,7 @@ fn analytic(kind: GameKind, mon: &str, trainer: &str, ideal: f64, authentic: (f6
     let z_waits = (r1 - r2) / (pooled * (1.0 - pooled) * (1.0 / n1 + 1.0 / n2)).sqrt();
     eprintln!("{kind:?} Authentic: {r1:.4} with waits up to 120 frames, {r2:.4} up to 300 (z {z_waits:+.2}); expected {expected:.4}");
     assert!(z_waits.abs() < 3.5, "{kind:?} Authentic depends on the wait length: {r1:.4} vs {r2:.4}");
-    assert!((r1 - expected).abs() < tolerance, "{kind:?} Authentic: win rate {r1:.4}, expected {expected:.4} ± {tolerance}");
+    assert!((r1 - expected).abs() < tolerance, "{kind:?} Authentic: win rate {r1:.4}, expected {expected:.4} Â± {tolerance}");
 }
 
 /// A 70% move's hit chance on the Game Boy (an accuracy byte of 178 out of 256).
@@ -350,7 +350,92 @@ fn inputs_reproduce_the_run(game: &Game, state: &[u8], strategy: &str) {
         }
         let fi = game.backend.frame(fresh.as_ref());
         assert_eq!((fi.my_hp, fi.foes_left), (rec.my_hp, rec.foes_left), "{:?}: run {index} did not replay from its inputs", game.kind);
+        if rec.outcome == Outcome::Win {
+            assert!(!game.backend.foe_pic_shown(fresh.as_ref()), "{:?}: run {index} ends before the enemy has slid off", game.kind);
+        }
+        if rec.outcome == Outcome::Loss && rec.gave_up.is_none() {
+            assert!(!game.backend.my_pic_shown(fresh.as_ref()), "{:?}: run {index} ends before the player's Pokémon has slid off", game.kind);
+        }
     }
+}
+
+/// A won battle's inputs play on past the KO until the enemy's picture has slid off the screen
+/// (the run itself stops at the KO, while the HP bar is still draining), and still reproduce it.
+fn win_inputs_reach_the_faint_slide(game: &Game, trainer: &str) {
+    let state = fixture(game, &["Raichu:100:Thunderbolt"], trainer);
+    inputs_reproduce_the_run(game, &state, "default: Thunderbolt");
+    let p = sim::prepare(game, &state, &Default::default()).unwrap();
+    let (s, _) = sim::load_strategy("default: Thunderbolt", game, &p.info).unwrap();
+    let run = |keep_inputs: bool| {
+        let config = RunConfig { keep_inputs, ..Default::default() };
+        let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 11 };
+        driver.run(driver.emulator().as_mut(), 0, None)
+    };
+    let (with, without) = (run(true), run(false));
+    assert_eq!(with.outcome, Outcome::Win);
+    // The record describes the battle, padding or not.
+    assert_eq!((with.frames, with.turns, with.my_hp), (without.frames, without.turns, without.my_hp));
+    assert!(with.inputs.unwrap().len() as u64 > with.frames + 60, "{:?}: the inputs were not padded", game.kind);
+}
+
+/// A lost battle's inputs likewise play on past the player's knockout until its picture has slid
+/// off the screen, and still reproduce it.
+fn loss_inputs_reach_the_faint_slide(game: &Game, trainer: &str) {
+    let state = fixture(game, &["Magikarp:5:Splash::1"], trainer);
+    inputs_reproduce_the_run(game, &state, "default: Splash");
+    let p = sim::prepare(game, &state, &Default::default()).unwrap();
+    let (s, _) = sim::load_strategy("default: Splash", game, &p.info).unwrap();
+    let config = RunConfig { keep_inputs: true, ..Default::default() };
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 11 };
+    let mut emu = driver.emulator();
+    let rec = driver.run(emu.as_mut(), 0, None);
+    assert_eq!(rec.outcome, Outcome::Loss);
+    let inputs = rec.inputs.unwrap();
+    assert!(inputs.len() as u64 > rec.frames + 20, "{:?}: the inputs were not padded", game.kind);
+    // The picture is on screen at the knockout, so the padding waited for it to leave.
+    let start = driver.start_state(emu.as_mut(), 0);
+    let mut fresh = game.machine(p.machine).unwrap();
+    game.backend.load_state(fresh.as_mut(), &start).unwrap();
+    for &b in &inputs[..rec.frames as usize] {
+        fresh.run_frame(emu::Buttons(b));
+    }
+    assert!(game.backend.my_pic_shown(fresh.as_ref()), "{:?}: the player's picture is not seen at the knockout", game.kind);
+}
+
+#[test]
+fn red_loss_inputs_reach_the_faint_slide() {
+    let Some(game) = game(GameKind::Red) else { return };
+    loss_inputs_reach_the_faint_slide(game, "1:2");
+}
+
+#[test]
+fn crystal_loss_inputs_reach_the_faint_slide() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    loss_inputs_reach_the_faint_slide(game, &joey(game));
+}
+
+#[test]
+fn emerald_loss_inputs_reach_the_faint_slide() {
+    let Some(game) = game(GameKind::Emerald) else { return };
+    loss_inputs_reach_the_faint_slide(game, "335");
+}
+
+#[test]
+fn firered_loss_inputs_reach_the_faint_slide() {
+    let Some(game) = game(GameKind::FireRed) else { return };
+    loss_inputs_reach_the_faint_slide(game, "413");
+}
+
+#[test]
+fn red_win_inputs_reach_the_faint_slide() {
+    let Some(game) = game(GameKind::Red) else { return };
+    win_inputs_reach_the_faint_slide(game, "1:2");
+}
+
+#[test]
+fn crystal_win_inputs_reach_the_faint_slide() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    win_inputs_reach_the_faint_slide(game, &joey(game));
 }
 
 #[test]
@@ -453,4 +538,222 @@ fn emerald_battle_starts_from_the_overworld() {
 fn firered_battle_starts_from_the_overworld() {
     // Viridian Forest (group 1, map 0): Bug Catcher Sammy at (7, 22), facing left.
     from_the_overworld(GameKind::FireRed, (1, 0), (7, 21), 104, "WEEDLE");
+}
+
+/// `Wrap retrap`: Wrap again whenever the enemy gets free, and only then. In Generation 2 the
+/// player picks moves while the enemy is held (Leer here), so this also checks the hold is read
+/// right; in Generation 1 the game picks Wrap for me while it lasts, so the next menu is a retrap.
+fn retrap(kind: GameKind, trainer: &str, leer_while_bound: bool) {
+    let Some(game) = game(kind) else { return };
+    let state = fixture(game, &["Ekans:12:Wrap,Leer"], trainer);
+    let p = sim::prepare(game, &state, &Default::default()).unwrap();
+    let (s, _) = sim::load_strategy("default: Wrap retrap, Leer", game, &p.info).unwrap();
+    let wrap = game.data.find_move("Wrap").unwrap().id;
+    let leer = game.data.find_move("Leer").unwrap().id;
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 5 };
+    let mut emu = driver.emulator();
+    let (mut retraps, mut leers) = (0, 0);
+    for i in 0..6 {
+        let r = driver.run(emu.as_mut(), i, None);
+        assert_ne!(r.outcome, Outcome::Stalled, "{:?} run {i}: {:?}", kind, r.stall_reason);
+        for t in &r.log {
+            let why = t.reason.as_deref().unwrap_or("");
+            if why.contains("again (the trap wore off)") {
+                assert_eq!(t.my_move, wrap, "{:?} run {i} turn {}", kind, t.turn);
+                retraps += 1;
+            }
+            if t.my_move == leer {
+                leers += 1;
+            }
+        }
+    }
+    assert!(retraps > 0, "{kind:?}: Wrap was never used again");
+    if leer_while_bound {
+        assert!(leers > 0, "{kind:?}: the hold was never seen, so Leer was never used");
+    }
+}
+
+#[test]
+fn red_retrap_reuses_wrap_when_the_hold_ends() {
+    retrap(GameKind::Red, "1:2", false);
+}
+
+#[test]
+fn crystal_retrap_reuses_wrap_when_the_hold_ends() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    retrap(GameKind::Crystal, &joey(game), true);
+}
+
+#[test]
+fn firered_retrap_reuses_wrap_when_the_hold_ends() {
+    retrap(GameKind::FireRed, "104", true);
+}
+
+/// Your Pokémon changed without a new save state (`sim::edit`): another move, a higher level, IVs
+/// and EVs (the stats worked out again), a held item and an ability where the game has them. From an overworld
+/// state the change goes into the party and the game builds the battle from it; from a state saved
+/// after the send-out (the snapshot itself) the battle data is patched instead.
+fn configure(kind: GameKind, mon: &str, trainer: &str, new_move: &str, item: Option<&str>) {
+    let Some(game) = game(kind) else { return };
+    let state = fixture(game, &[mon], trainer);
+    let p0 = sim::prepare(game, &state, &Default::default()).unwrap();
+    let lead = p0.lead.clone().expect("the lead's settings");
+    assert_eq!((lead.species, lead.level, lead.moves), (p0.info.me.species, p0.info.me.level, p0.info.me.moves), "{kind:?}");
+    let rules = game.backend.edit_rules();
+    let mut cfg = lead.clone();
+    let mv = game.data.find_move(new_move).expect("the new move");
+    cfg.moves[1] = mv.id;
+    cfg.pp[1] = mv.pp;
+    cfg.ivs[1] = 0;
+    cfg.evs[3] = 252;
+    cfg.level = lead.level + 2;
+    if let Some(i) = item {
+        cfg.item = game.data.find_item(i).expect("the item");
+    }
+    if rules.abilities {
+        let own = game.backend.species_abilities(cfg.species);
+        cfg.ability = own.iter().copied().find(|&a| a != lead.ability).unwrap_or(own[0]);
+    }
+    cfg.normalize(&rules);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    assert_eq!(game.backend.calc_stats(&lead), lead.stats, "{kind:?}: the stat formula reproduces the game's");
+    let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
+
+    let p = sim::prepare(game, &state, &opts).unwrap();
+    assert_eq!(p.mon_note, None, "{kind:?}: built by the game from the party");
+    assert_eq!((p.info.me.level, p.info.me.moves, p.info.me.max_hp, p.info.me.item), (cfg.level, cfg.moves, cfg.stats[0], cfg.item), "{kind:?}");
+    assert!(p.info.me.stats[0] < p0.info.me.stats[0], "{kind:?}: Attack IV 0 lowers Attack");
+    if game.backend.generation() >= 3 {
+        assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..], "{kind:?}");
+    }
+    sim::load_strategy(&format!("default: {new_move}"), game, &p.info).expect("the new move is usable");
+
+    let p2 = sim::prepare(game, &p0.snapshot, &opts).unwrap();
+    assert!(p2.mon_note.is_some(), "{kind:?}: the snapshot's battle data needed patching");
+    assert_eq!((p2.info.me.level, p2.info.me.moves, p2.info.me.max_hp, p2.info.me.item), (cfg.level, cfg.moves, cfg.stats[0], cfg.item), "{kind:?}");
+    assert_eq!(p2.info.me.stats[..3], p.info.me.stats[..3], "{kind:?}: patched as the game builds it");
+
+    // Battles run on the changed Pokémon.
+    let (s, _) = sim::load_strategy(&format!("default: {new_move}"), game, &p.info).unwrap();
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 3 };
+    let mut emu = driver.emulator();
+    for i in 0..5 {
+        let r = driver.run(emu.as_mut(), i, None);
+        assert!(matches!(r.outcome, Outcome::Win | Outcome::Loss), "{kind:?}: run {i} {:?}", r.stall_reason);
+    }
+}
+
+#[test]
+fn red_configured_pokemon_reaches_the_battle() {
+    configure(GameKind::Red, "Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam", "43:1", "Surf", None);
+}
+
+#[test]
+fn crystal_configured_pokemon_reaches_the_battle() {
+    configure(GameKind::Crystal, "Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers", "RED", "Body Slam", Some("Quick Claw"));
+}
+
+#[test]
+fn emerald_configured_pokemon_reaches_the_battle() {
+    configure(GameKind::Emerald, WALLACE_MON, "335", "Rock Slide", Some("Choice Band"));
+}
+
+#[test]
+fn firered_configured_pokemon_reaches_the_battle() {
+    configure(GameKind::FireRed, LANCE_MON, "413", "Blizzard", Some("Leftovers"));
+}
+
+/// A Super Shuckie recording from the overworld into a battle, made here (keyframes every two
+/// seconds, A until the battle starts, then B, and a RAM tool writing a byte of WRAM every frame
+/// as Poke-A-Byte does): the replay reader finds the battle and its trainer, makes a state at its
+/// start with the tool's writes applied, and a change to your Pokémon reaches the battle through
+/// the party (the state is from before the send-out).
+fn replay_battle(kind: GameKind, mon: &str, trainer: &str) {
+    let Some(game) = game(kind) else { return };
+    let state = fixture(game, &[mon], trainer);
+    let machine = game.backend.machine_kind_for_state(&state).unwrap();
+    let mut m = game.machine(machine).unwrap();
+    game.backend.load_state(m.as_mut(), &state).unwrap();
+    let (mut keyframes, mut inputs, mut in_battle) = (Vec::new(), Vec::new(), 0);
+    for f in 0..8000u64 {
+        if f % 120 == 0 {
+            keyframes.push((f, m.save_state()));
+        }
+        let button = if in_battle == 0 { emu::Buttons::A } else { emu::Buttons::B };
+        let b = if f % 12 < 6 { button } else { emu::Buttons::NONE };
+        inputs.push(b.0);
+        m.run_frame(b);
+        if game.backend.in_battle(m.as_ref()) {
+            in_battle += 1;
+            if in_battle > 700 {
+                break;
+            }
+        }
+    }
+    assert!(in_battle > 0, "{kind:?}: the battle never started");
+    let path = std::env::temp_dir().join(format!("battlesim-test-{kind:?}.replay"));
+    // A byte the battle does not write: on the Game Boy the high byte of your trainer ID (from the
+    // symbols; WRAM below 0xE000 has Super Shuckie's address as it is), on the GBA the last byte
+    // of EWRAM.
+    let (tool_address, check): (u64, Box<dyn Fn(&[u8]) -> u8>) = if game.backend.generation() <= 2 {
+        let syms = std::fs::read_to_string(&game.paths.sym).unwrap();
+        let line = syms.lines().find(|l| l.ends_with(" wPlayerID")).expect("wPlayerID");
+        let (bank, addr) = line.split_whitespace().next().unwrap().split_once(':').unwrap();
+        let (bank, addr) = (u8::from_str_radix(bank, 16).unwrap(), u16::from_str_radix(addr, 16).unwrap());
+        assert!(bank <= 1 && (0xC000..0xE000).contains(&addr));
+        (addr as u64, Box::new(move |s: &[u8]| {
+            use emu::Mem;
+            let mut m = game.machine(machine).unwrap();
+            game.backend.load_state(m.as_mut(), s).unwrap();
+            m.as_any().downcast_ref::<emu::Emulator>().unwrap().read(bank, addr)
+        }))
+    } else {
+        (0x0203_FFFF, Box::new(|s: &[u8]| {
+            use emu::gba::GbaMem;
+            let mut m = game.machine(machine).unwrap();
+            game.backend.load_state(m.as_mut(), s).unwrap();
+            m.as_any().downcast_ref::<emu::gba::Gba>().unwrap().read_u8(0x0203_FFFF)
+        }))
+    };
+    let writes: Vec<(u64, u64, Vec<u8>)> = (0..inputs.len() as u64).map(|f| (f, tool_address, vec![0x5A])).collect();
+    sim::replay::write_recording(&path, game, machine, &game.paths.rom, &keyframes, &inputs, &writes).unwrap();
+    let mut player = sim::from_replay::open(&path).unwrap();
+    let found = sim::from_replay::battles(game, &mut player, &|_| {}).unwrap();
+    let listed = sim::from_replay::describe(game, &found);
+    assert_eq!(listed.len(), 1, "{kind:?}: {listed:?}");
+    let start = sim::from_replay::battle_state(game, &mut player, &found[0]).unwrap();
+    drop(player);
+    assert_eq!(check(&start), 0x5A, "{kind:?}: the RAM tool's write was applied");
+    let _ = std::fs::remove_file(&path);
+
+    let p0 = sim::prepare(game, &start, &Default::default()).unwrap();
+    assert_eq!(listed[0].key, sim::from_replay::trainer_key(game, found[0].trainer));
+    let id = if game.backend.generation() <= 2 { p0.info.trainer_class << 8 | p0.info.trainer_id } else { p0.info.trainer_id };
+    assert_eq!(found[0].trainer, id, "{kind:?}: the battle's trainer");
+    let mut cfg = p0.lead.clone().unwrap();
+    cfg.moves[1] = game.data.find_move("Tackle").unwrap().id;
+    cfg.pp[1] = 1;
+    let p = sim::prepare(game, &start, &sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() }).unwrap();
+    assert_eq!((p.mon_note.as_deref(), p.info.me.moves, p.info.me.pp[1]), (None, cfg.moves, 1), "{kind:?}");
+}
+
+#[test]
+fn red_replay_battles_are_found_and_started() {
+    replay_battle(GameKind::Red, "Raichu:100:Thunder", "1:2");
+}
+
+#[test]
+fn crystal_replay_battles_are_found_and_started() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    replay_battle(GameKind::Crystal, "Raichu:100:Thunder", &joey(game));
+}
+
+#[test]
+fn emerald_replay_battles_are_found_and_started() {
+    replay_battle(GameKind::Emerald, WALLACE_MON, "335");
+}
+
+#[test]
+fn firered_replay_battles_are_found_and_started() {
+    replay_battle(GameKind::FireRed, "Raichu:100:Thunder", "104");
 }

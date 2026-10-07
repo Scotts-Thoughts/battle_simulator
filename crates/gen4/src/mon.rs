@@ -316,10 +316,95 @@ pub fn build(rom: &RomData, m: &NewMon, personality: u32, codec: Codec) -> Vec<u
     out
 }
 
+/// What [`rewrite`] changes in a Pokémon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonEdit {
+    pub item: u16,
+    pub ability: u8,
+    pub exp: u32,
+    /// HP, Attack, Defense, Speed, Sp.Atk, Sp.Def.
+    pub evs: [u8; 6],
+    pub moves: [u16; 4],
+    pub pp: [u8; 4],
+    pub pp_ups: [u8; 4],
+    pub ivs: [u8; 6],
+    /// Level, current HP, and max HP, Attack, Defense, Speed, Sp.Atk, Sp.Def (party Pokémon only).
+    pub level: u8,
+    pub hp: u16,
+    pub stats: [u16; 6],
+}
+
+/// Change a Pokémon (236 bytes; a 136-byte box Pokémon gets no stats) in place: decode it, set what
+/// `e` holds, and encode it again as it was (the blocks re-checksummed, each part encrypted again
+/// unless the game has it decrypted right now).
+pub fn rewrite(bytes: &mut [u8], codec: Codec, e: &MonEdit) {
+    let personality = le32(bytes, 0);
+    let flags = le16(bytes, 4);
+    let (mut blocks, mut ext) = Mon::plain_parts(bytes, codec);
+    let a = 0;
+    blocks[a + 2..a + 4].copy_from_slice(&e.item.to_le_bytes());
+    blocks[a + 8..a + 12].copy_from_slice(&e.exp.to_le_bytes());
+    blocks[a + 13] = e.ability;
+    blocks[a + 16..a + 22].copy_from_slice(&e.evs);
+    let b = 32;
+    for k in 0..4 {
+        blocks[b + k * 2..b + k * 2 + 2].copy_from_slice(&e.moves[k].to_le_bytes());
+        blocks[b + 8 + k] = e.pp[k];
+        blocks[b + 12 + k] = e.pp_ups[k];
+    }
+    let old = le32(&blocks, b + 16);
+    let ivs = e.ivs.iter().enumerate().fold(0u32, |acc, (k, &v)| acc | ((v as u32 & 31) << (5 * k)));
+    blocks[b + 16..b + 20].copy_from_slice(&(ivs | (old & 0xC000_0000)).to_le_bytes());
+    if ext.len() >= 0x14 {
+        ext[4] = e.level;
+        ext[6..8].copy_from_slice(&e.hp.to_le_bytes());
+        for (k, v) in e.stats.iter().enumerate() {
+            ext[8 + k * 2..10 + k * 2].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    let sum = checksum(&blocks);
+    bytes[6..8].copy_from_slice(&sum.to_le_bytes());
+    match codec {
+        Codec::Plain => {
+            bytes[BLOCKS..BOX_SIZE].copy_from_slice(&blocks);
+        }
+        Codec::Encrypted => {
+            let o = order(personality);
+            for k in 0..4 {
+                let at = BLOCKS + o[k] as usize * 32;
+                bytes[at..at + 32].copy_from_slice(&blocks[k * 32..k * 32 + 32]);
+            }
+            if flags & 2 == 0 {
+                crypt(&mut bytes[BLOCKS..BOX_SIZE], sum as u32);
+            }
+            if flags & 1 == 0 && !ext.is_empty() {
+                crypt(&mut ext, personality);
+            }
+        }
+    }
+    if bytes.len() >= MON_SIZE && !ext.is_empty() {
+        bytes[EXT..MON_SIZE].copy_from_slice(&ext);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rom::{MoveData, SpeciesInfo};
+
+    #[test]
+    fn rewritten_mons_read_back() {
+        for (codec, pid) in [(Codec::Plain, 0x1234_5678), (Codec::Encrypted, 0x1234_5678), (Codec::Encrypted, 0x0002_6000)] {
+            let mut bytes = sample(codec, pid);
+            let e = MonEdit { item: 99, ability: 7, exp: 2000, evs: [252, 0, 4, 252, 0, 2], moves: [94, 33, 57, 0], pp: [10, 35, 15, 0], pp_ups: [3, 0, 0, 0], ivs: [31, 30, 29, 28, 27, 26], level: 14, hp: 40, stats: [41, 1, 2, 3, 4, 5] };
+            rewrite(&mut bytes, codec, &e);
+            let m = Mon::read(&bytes, codec);
+            assert_eq!((m.species, m.item, m.ability, m.evs, m.moves, m.pp, m.ivs), (412, 99, 7, e.evs, e.moves, e.pp, e.ivs), "{codec:?} {pid:#x}");
+            assert_eq!((m.hp, m.max_hp, m.stats, m.level, m.exp, m.nickname.as_str(), m.pp_ups), (40, 41, [1, 2, 3, 4, 5], 14, 2000, "A", e.pp_ups));
+            let (blocks, _) = Mon::plain_parts(&bytes, codec);
+            assert_eq!(checksum(&blocks), u16::from_le_bytes([bytes[6], bytes[7]]));
+        }
+    }
 
     fn sample(codec: Codec, personality: u32) -> Vec<u8> {
         // Blocks in A, B, C, D order: species 412 (A), Tackle in move slot 1 (B), nickname "A" (C).

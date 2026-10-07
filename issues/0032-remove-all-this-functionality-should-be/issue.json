@@ -1,0 +1,36 @@
+{
+  "id": 32,
+  "title": "remove - all this functionality should be in the save tab",
+  "description": "",
+  "status": "fix-applied",
+  "created": "2026-10-06T15:34:27Z",
+  "updated": "2026-10-06T15:47:10Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Weepinbell L31 vs Sage Ping",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 1000, Authentic RNG, seed 1, 24 threads",
+    "running": "745 / 1000 battles done",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\c-weepinbell-1-21230-19a832b8\\052 Sage Ping (56-6).save_state",
+    "screen": "3 Strategy",
+    "strategy_file": "C:\\Users\\scott\\Desktop\\battle simulator\\strategies\\nidorina-vs-red.strat",
+    "window": "1280×860 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T15:34:27Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T15:47:10Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Test name and New test moved off the tab row into the Save tab's Test card"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": 30,
+  "title": "show estimated time remaining",
+  "description": "",
+  "status": "fix-applied",
+  "created": "2026-10-06T01:52:44Z",
+  "updated": "2026-10-06T02:36:44Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Weepinbell L12 vs Bird Keeper Abe",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "50 battles, win rate 100.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 10000, Authentic RNG, seed 1, 24 threads",
+    "running": "463 / 10000 battles done",
+    "save_state": "A:\\Dropbox\\stp-projects\\programs\\supershuckie 2\\UserData\\Crystal-2026 v2.2.0.gbc-data\\save states\\weepinbell-abe-lv12.save_state",
+    "screen": "3 Run",
+    "window": "1786×1400 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T01:52:44Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T02:36:44Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "The progress strip shows the estimated time left"
+    }
+  ]
+}

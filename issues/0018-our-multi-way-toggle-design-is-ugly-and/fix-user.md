@@ -1,0 +1,1 @@
+The switches with several choices (like 50 / 100 / 1 000 / 5 000, or authentic / ideal) now have more space between the choices, a clear outline, and the chosen one is filled in orange instead of grey.

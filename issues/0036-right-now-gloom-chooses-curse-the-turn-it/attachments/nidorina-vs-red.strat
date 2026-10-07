@@ -1,0 +1,23 @@
+# Weepinbell vs ?
+#
+# Two guesses to confirm (see PLAN.md 6.3): Return as the finishing move against Pikachu, and
+# Curse as the stalling move while Reflect is up (it fails harmlessly at +6).
+default: Sludge Bomb until KO
+Pikachu:
+  Protect, Curse to atk +6, Sludge Bomb until KO
+  when my.status == par: Rest
+  when in_ko_range(Thunder): Rest
+  when my.atk < +6 and my.hp% < 93: Rest
+Snorlax:
+  Sludge Bomb until KO
+  when in_ko_range(Body Slam, crit) or my.hp% < 93: Rest
+Venusaur:
+  Rest
+  Curse until foe.pp(Sunny Day) == 0 and weather == none
+  Protect until foe.pp(Sunny Day) == 0 and weather == none
+  Rest
+  Sludge Bomb until KO
+  when my.hp% < 100: Rest
+Espeon: Sludge Bomb until KO
+Charizard: Sludge Bomb until KO
+Blastoise: Protect, Sludge Bomb until KO

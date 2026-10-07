@@ -1,0 +1,1329 @@
+//! The loaded battle's variants in the app: bringing the last one back with the battle, keeping
+//! edits in the variant being edited, switching, adding and copying them (the bar on 2 Configure
+//! and 3 Strategy), comparing them, and testing one across levels (the cards on 4 Test).
+
+use super::{App, PathBuf, Screen, mtime};
+use crate::compare::{self, CompareJob, Kind, Live, Until};
+use crate::form::display_name;
+use crate::library;
+use crate::mon_edit;
+use crate::theme;
+use crate::variants::{self, Variant, VariantResult};
+use sim::edit::MonConfig;
+use std::time::{Duration, Instant};
+
+/// What a click on the bar or the card asks for, done once the drawing is over.
+enum Act {
+    Switch(u64),
+    New,
+    Duplicate,
+    StartRename(u64),
+    Rename(u64, String),
+    CancelRename,
+    AskDelete(u64),
+    Delete(u64),
+    CancelDelete,
+    CopyFrom(PathBuf),
+    SaveDetached,
+    BackToVariants,
+    GoCompare,
+    Include(u64, bool),
+    Compare,
+    StopCompare,
+    TestLevels,
+    OpenResult(PathBuf),
+}
+
+impl App {
+    /// The variant being edited, if the editor holds one of the loaded battle's variants.
+    pub(super) fn active_variant(&self) -> Option<&Variant> {
+        let set = self.variants.as_ref().filter(|s| !self.detached && s.state == self.state.trim())?;
+        set.active.and_then(|id| set.get(id))
+    }
+
+    /// The loaded state has variants kept for it.
+    fn has_variants(&self) -> bool {
+        self.variants.as_ref().is_some_and(|s| s.state == self.state.trim() && !s.variants.is_empty())
+    }
+
+    /// A battle (`self.state`) is being loaded: bring back its variants, the last one edited in
+    /// the editor; without any, the Pokémon changes kept for the state as before.
+    pub(super) fn enter_variants(&mut self) {
+        let state = self.state.trim().to_owned();
+        self.variants = variants::load_for(&state);
+        self.detached = false;
+        self.renaming = None;
+        self.confirm_delete = None;
+        self.others.0 = None;
+        self.levels = (0, 0);
+        let current = self.variants.as_ref().and_then(|s| s.current().cloned());
+        match current {
+            Some(v) => {
+                if let Some(set) = &mut self.variants {
+                    set.active = Some(v.id);
+                }
+                self.put_on_editor(&v);
+                self.results = None;
+                self.selected = None;
+            }
+            None => {
+                self.mon = mon_edit::saved_for(&state);
+                self.mon_changed = None;
+            }
+        }
+    }
+
+    /// Put a variant's strategy and Pokémon in the editor (the battle is prepared again by the
+    /// caller if its Pokémon changed).
+    fn put_on_editor(&mut self, v: &Variant) {
+        self.text = v.strategy.clone();
+        // Keep the file only if it still holds this text; otherwise an unsaved copy.
+        let path = v.strategy_path.as_ref().map(PathBuf::from).filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t == v.strategy));
+        self.dirty = path.is_none() && !v.strategy.trim().is_empty();
+        self.strategy_mtime = path.as_deref().and_then(mtime);
+        self.strategy_path = path;
+        self.disk_conflict = false;
+        self.put_aside = None;
+        self.test_name.clear();
+        self.mon = v.mon.clone();
+        self.mon_changed = None;
+        mon_edit::save_for(self.state.trim(), self.mon.as_ref());
+        self.revalidate();
+    }
+
+    /// Switch the editor to another variant of this battle.
+    fn activate_variant(&mut self, id: u64) {
+        self.flush_variants();
+        let Some(v) = self.variants.as_ref().and_then(|s| s.get(id)).cloned() else { return };
+        if let Some(set) = &mut self.variants {
+            set.active = Some(id);
+        }
+        self.detached = false;
+        let mon_before = self.mon.clone();
+        self.put_on_editor(&v);
+        self.results = None;
+        self.selected = None;
+        if self.mon != mon_before {
+            self.load_setup();
+        }
+        self.save_variants();
+    }
+
+    /// Copy the editor into the variant being edited; true if anything changed.
+    fn capture_editor(&mut self) -> bool {
+        if self.detached {
+            return false;
+        }
+        let state = self.state.trim().to_owned();
+        let path = self.strategy_path.as_ref().map(|p| p.display().to_string());
+        let (text, mon) = (&self.text, &self.mon);
+        let Some(set) = self.variants.as_mut().filter(|s| s.state == state) else { return false };
+        let Some(v) = set.active.and_then(|id| set.variants.iter_mut().find(|v| v.id == id)) else { return false };
+        if v.strategy == *text && v.mon == *mon && v.strategy_path == path {
+            return false;
+        }
+        v.strategy = text.clone();
+        v.mon = mon.clone();
+        v.strategy_path = path;
+        v.modified = crate::issues::now();
+        true
+    }
+
+    /// Keep edits in the variant being edited, written once they pause.
+    pub(super) fn sync_variants(&mut self, ctx: &egui::Context) {
+        if self.capture_editor() {
+            self.variants_changed = Some(Instant::now());
+        }
+        if let Some(t) = self.variants_changed {
+            if t.elapsed() >= Duration::from_millis(400) {
+                self.save_variants();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Write the variants now (before the editor is given something else).
+    pub(super) fn flush_variants(&mut self) {
+        self.capture_editor();
+        if self.variants_changed.is_some() {
+            self.save_variants();
+        }
+    }
+
+    fn save_variants(&mut self) {
+        self.variants_changed = None;
+        if let Some(set) = &self.variants
+            && let Err(e) = variants::save(set)
+        {
+            self.say(format!("Could not keep the variants: {e:#}"));
+        }
+        self.briefs.0 = None;
+    }
+
+    /// The battle has loaded: make sure it has its variants (the strategy in the editor is the
+    /// first), and that they are for this battle.
+    pub(super) fn settle_variants(&mut self) {
+        let (Some(game), Some(p)) = (&self.game, &self.prepared) else { return };
+        let state = self.state.trim().to_owned();
+        let info = &p.info;
+        let trainer = format!("{}:{}", info.trainer_class, info.trainer_id);
+        let trainer_name = format!("{} {}", display_name(&info.class_name), display_name(&info.trainer_name));
+        let battle = format!("{} L{} vs {trainer_name}", display_name(&info.me.species_name), info.me.level);
+        let game = game.kind.title().to_string();
+        if let Some(set) = &self.variants
+            && set.state == state
+            && !set.trainer.is_empty()
+            && set.trainer != trainer
+        {
+            // The file now holds another battle: its old variants are kept aside, not used.
+            variants::put_aside(set);
+            self.variants = None;
+            self.detached = false;
+            self.say("This save state now holds another battle: its old variants were put aside");
+        }
+        if self.variants.as_ref().is_none_or(|s| s.state != state) {
+            self.variants = Some(variants::new_for(&state));
+            self.detached = false;
+        }
+        let first_name = self.strategy_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
+        let (text, path, mon, detached) = (self.text.clone(), self.strategy_path.as_ref().map(|p| p.display().to_string()), self.mon.clone(), self.detached);
+        let set = self.variants.as_mut().unwrap();
+        let mut changed = false;
+        for (field, value) in [(&mut set.game, game), (&mut set.trainer, trainer), (&mut set.trainer_name, trainer_name), (&mut set.battle, battle)] {
+            if *field != value {
+                *field = value;
+                changed = true;
+            }
+        }
+        if set.variants.is_empty() && !detached {
+            let name = first_name.unwrap_or_else(|| set.next_name());
+            let id = set.add(&name, text, path, mon);
+            set.active = Some(id);
+            changed = true;
+        }
+        if changed {
+            self.save_variants();
+        }
+    }
+
+    /// A saved test or past result was opened: the variant it is, if one has its strategy and
+    /// Pokémon; else it is edited apart from the variants.
+    pub(super) fn match_variant(&mut self, state: &str) {
+        self.variants = variants::load_for(state);
+        self.renaming = None;
+        self.confirm_delete = None;
+        self.others.0 = None;
+        let found = self.variants.as_ref().and_then(|s| s.variants.iter().find(|v| v.strategy == self.text && v.mon == self.mon)).map(|v| v.id);
+        match found {
+            Some(id) => {
+                self.variants.as_mut().unwrap().active = Some(id);
+                self.detached = false;
+            }
+            None => self.detached = self.variants.as_ref().is_some_and(|s| !s.variants.is_empty()),
+        }
+    }
+
+    /// The strategy just read into the editor (from `path`, named `name`) is this battle's
+    /// variant: the one with the same text, or a new one.
+    pub(super) fn take_editor_as_variant(&mut self, name: &str) {
+        let path = self.strategy_path.as_ref().map(|p| p.display().to_string());
+        let same = self.variants.as_ref().and_then(|s| s.variants.iter().find(|v| v.strategy == self.text)).map(|v| v.id);
+        match same {
+            Some(id) => {
+                if let Some(v) = self.variants.as_mut().and_then(|s| s.get_mut(id)) {
+                    v.strategy_path = path;
+                }
+                let n = self.variants.as_ref().and_then(|s| s.get(id)).map(|v| v.name.clone()).unwrap_or_default();
+                self.activate_variant(id);
+                self.say(format!("The variant \"{n}\" has this strategy: switched to it"));
+            }
+            None => {
+                self.add_variant_from_editor(Some(name));
+            }
+        }
+    }
+
+    /// The editor as a new variant of the loaded battle (if it has variants), named `name` or
+    /// "Variant N".
+    pub(super) fn add_variant_from_editor(&mut self, name: Option<&str>) {
+        if !self.has_variants() {
+            return;
+        }
+        let (text, path, mon) = (self.text.clone(), self.strategy_path.as_ref().map(|p| p.display().to_string()), self.mon.clone());
+        let set = self.variants.as_mut().unwrap();
+        let name = name.map(str::to_owned).unwrap_or_else(|| set.next_name());
+        let id = set.add(&name, text, path, mon);
+        set.active = Some(id);
+        let name = set.get(id).map(|v| v.name.clone()).unwrap_or_default();
+        self.detached = false;
+        self.test_name.clear();
+        self.results = None;
+        self.selected = None;
+        self.save_variants();
+        self.say(format!("New variant \"{name}\" for this battle (the others are kept)"));
+    }
+
+    /// "+ New": a fresh strategy, your Pokémon as the save state has it.
+    fn new_variant(&mut self) {
+        self.flush_variants();
+        self.detached = true;
+        self.text = self.starter_strategy();
+        self.strategy_path = None;
+        self.strategy_mtime = None;
+        self.disk_conflict = false;
+        self.dirty = true;
+        self.put_aside = None;
+        let had_mon = self.mon.take().is_some();
+        self.mon_changed = None;
+        mon_edit::save_for(self.state.trim(), None);
+        self.revalidate();
+        self.detached = false;
+        self.add_variant_from_editor(None);
+        if had_mon {
+            self.load_setup();
+        }
+    }
+
+    /// "Duplicate": the variant being edited, copied (not tied to its strategy file, so saving one
+    /// does not change the other).
+    fn duplicate_variant(&mut self) {
+        self.flush_variants();
+        let name = self.active_variant().map(|v| format!("{} copy", v.name));
+        self.strategy_path = None;
+        self.strategy_mtime = None;
+        self.disk_conflict = false;
+        self.dirty = true;
+        self.add_variant_from_editor(name.as_deref());
+    }
+
+    fn delete_variant(&mut self, id: u64) {
+        self.confirm_delete = None;
+        let Some(set) = &mut self.variants else { return };
+        if set.variants.len() < 2 {
+            return;
+        }
+        let was_active = set.active == Some(id) && !self.detached;
+        let name = set.get(id).map(|v| v.name.clone()).unwrap_or_default();
+        set.remove(id);
+        let next = set.active;
+        self.save_variants();
+        if was_active && let Some(n) = next {
+            // The editor still holds the deleted one: not to be kept in the next.
+            self.detached = true;
+            self.activate_variant(n);
+        }
+        self.say(format!("Deleted the variant \"{name}\""));
+    }
+
+    /// Copy another battle's variants (the same trainer, another playthrough): their strategies,
+    /// with your Pokémon as this save state has it.
+    fn copy_variants_from(&mut self, file: &std::path::Path) {
+        let Some(from) = variants::read_file(file) else {
+            self.say("Could not read those variants");
+            return;
+        };
+        let Some(set) = &mut self.variants else { return };
+        for v in &from.variants {
+            set.add(&v.name, v.strategy.clone(), None, None);
+        }
+        self.save_variants();
+        self.say(format!("Copied {} variant{} from {} (strategies only; your Pokémon as this save state has it)", from.variants.len(), if from.variants.len() == 1 { "" } else { "s" }, from.source));
+    }
+
+    /// Keep a finished run's numbers with its variant (this battle's, or another's on disk).
+    pub(super) fn record_variant_result(&mut self, state: &str, id: u64, r: VariantResult) {
+        match self.variants.as_mut().filter(|s| s.state == state) {
+            Some(set) => {
+                if let Some(v) = set.get_mut(id) {
+                    v.last = Some(r);
+                }
+                self.save_variants();
+            }
+            None => variants::update(state, |s| {
+                if let Some(v) = s.get_mut(id) {
+                    v.last = Some(r);
+                }
+            }),
+        }
+    }
+
+    /// Every save state with variants, by path (lower case), read again every few seconds.
+    pub(super) fn variant_briefs(&mut self) -> &std::collections::HashMap<String, variants::Brief> {
+        if self.briefs.0.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.briefs = (Some(Instant::now()), variants::briefs());
+        }
+        &self.briefs.1
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Comparing
+
+    fn compare_until(&self) -> Until {
+        if self.prefs.compare_until_clear { Until::Clear { cap: self.prefs.compare_cap.max(1) } } else { Until::Fixed(self.prefs.compare_runs.max(1)) }
+    }
+
+    /// Why nothing can be compared now (something else is running, no battle), if so.
+    fn compare_busy(&self) -> Option<&'static str> {
+        if let Some(c) = &self.compare {
+            Some(if c.kind == Kind::Levels { "levels are being tested" } else { "a comparison is running" })
+        } else if self.job.is_some() {
+            Some("a run is in progress")
+        } else if self.queue_running || self.queue_job.is_some() {
+            Some("the queue is running (Queue)")
+        } else if self.loading.is_some() || self.mon_changed.is_some() {
+            Some("the battle is still being prepared")
+        } else if self.prepared.is_none() {
+            Some("choose a battle first (1 Load)")
+        } else {
+            None
+        }
+    }
+
+    /// Why the variants cannot be compared now, if they cannot.
+    fn compare_not_ready(&self) -> Option<&'static str> {
+        let n = self.variants.as_ref().filter(|s| s.state == self.state.trim()).map(|s| s.to_compare().len()).unwrap_or(0);
+        self.compare_busy().or((n < 2).then_some("tick at least two variants"))
+    }
+
+    /// Why the strategy cannot be tested across levels now, if it cannot.
+    fn levels_not_ready(&self) -> Option<&'static str> {
+        self.compare_busy().or(self.levels_base().is_none().then_some("this game cannot change your Pokémon's level"))
+    }
+
+    /// Your Pokémon as tested across levels: as edited (2 Configure), else as the save state has it.
+    fn levels_base(&self) -> Option<MonConfig> {
+        let lead = self.prepared.as_ref().and_then(|p| p.lead.clone())?;
+        Some(self.mon.clone().filter(|m| m.species == lead.species).unwrap_or(lead))
+    }
+
+    /// The levels to test, lowest first: as chosen, else five either side of your Pokémon's.
+    fn levels_range(&self) -> (u8, u8) {
+        let own = self.levels_base().map(|c| c.level).unwrap_or(50);
+        let (a, b) = if self.levels == (0, 0) { (own.saturating_sub(5), own.saturating_add(5)) } else { self.levels };
+        (a.min(b).clamp(1, 100), a.max(b).clamp(1, 100))
+    }
+
+    /// The variant being edited, by name (or the test's title when the editor holds none).
+    fn levels_who(&self) -> String {
+        self.active_variant().map(|v| v.name.clone()).unwrap_or_else(|| self.test_title())
+    }
+
+    /// Test the strategy being edited with your Pokémon at each level of the range: its stats
+    /// worked out again for the level (moves, IVs, EVs, item and the rest as they are), every
+    /// level on the same battles.
+    fn start_levels(&mut self) {
+        if self.levels_not_ready().is_some() {
+            return;
+        }
+        self.flush_variants();
+        self.save_prefs();
+        let (Some(game), Some(base)) = (self.game.clone(), self.levels_base()) else { return };
+        let lead = self.prepared.as_ref().and_then(|p| p.lead.clone());
+        let (lo, hi) = self.levels_range();
+        self.levels = (lo, hi);
+        let until = Until::Fixed(self.prefs.levels_runs.max(1));
+        let who = self.levels_who();
+        let mut spec = self.current_spec();
+        spec.name = who.clone();
+        spec.runs = until.most();
+        spec.use_ci = false;
+        let entries: Vec<compare::Entry> = (lo..=hi)
+            .map(|level| {
+                let mut spec = spec.clone();
+                spec.mon = Some(at_level(&game, &base, level)).filter(|c| Some(c) != lead.as_ref());
+                compare::Entry { id: level as u64, name: format!("Level {level}"), spec }
+            })
+            .collect();
+        let n = entries.len();
+        self.compare = Some(CompareJob::start(Kind::Levels, self.state.trim().to_owned(), entries, until, Some(game)));
+        self.say(format!("Testing {who} at {n} levels ({lo}–{hi}): {}", until.text()));
+    }
+
+    fn start_compare(&mut self) {
+        if self.compare_not_ready().is_some() {
+            return;
+        }
+        self.flush_variants();
+        self.save_prefs();
+        let until = self.compare_until();
+        let base = self.current_spec();
+        let Some(set) = &self.variants else { return };
+        let entries: Vec<compare::Entry> = set
+            .to_compare()
+            .into_iter()
+            .map(|v| {
+                let mut spec = base.clone();
+                spec.name = v.name.clone();
+                spec.strategy = v.strategy.clone();
+                spec.strategy_path = v.strategy_path.clone();
+                spec.mon = v.mon.clone();
+                spec.runs = until.most();
+                spec.use_ci = false;
+                compare::Entry { id: v.id, name: v.name.clone(), spec }
+            })
+            .collect();
+        let n = entries.len();
+        self.compare = Some(CompareJob::start(Kind::Variants, set.state.clone(), entries, until, self.game.clone()));
+        self.say(format!("Comparing {n} variants: {}", until.text()));
+    }
+
+    /// Pick up a finished comparison: its numbers go with the variants.
+    pub(super) fn poll_compare(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.compare else { return };
+        if !job.is_finished() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+        let (state, kind) = (job.state.clone(), job.kind);
+        let result = job.take();
+        self.compare = None;
+        self.last_scan = None;
+        match result {
+            Ok(f) => {
+                let verdict = f.comparison.verdict.clone();
+                let apply = |s: &mut variants::VariantSet| {
+                    if kind == Kind::Levels {
+                        s.levels = Some(f.comparison.clone());
+                        return;
+                    }
+                    for (id, r) in &f.results {
+                        if let Some(v) = s.get_mut(*id) {
+                            v.last = Some(r.clone());
+                        }
+                    }
+                    s.comparison = Some(f.comparison.clone());
+                };
+                match self.variants.as_mut().filter(|s| s.state == state) {
+                    Some(set) => {
+                        apply(set);
+                        self.save_variants();
+                    }
+                    None => variants::update(&state, apply),
+                }
+                self.say(verdict);
+            }
+            Err(e) => self.say(format!("The {} did not finish: {e:#}", if kind == Kind::Levels { "test across levels" } else { "comparison" })),
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Drawing
+
+    fn do_acts(&mut self, acts: Vec<Act>) {
+        for a in acts {
+            match a {
+                Act::Switch(id) => self.activate_variant(id),
+                Act::New => self.new_variant(),
+                Act::Duplicate => self.duplicate_variant(),
+                Act::StartRename(id) => {
+                    let name = self.variants.as_ref().and_then(|s| s.get(id)).map(|v| v.name.clone()).unwrap_or_default();
+                    self.renaming = Some((id, name));
+                }
+                Act::Rename(id, name) => {
+                    self.renaming = None;
+                    if let Some(set) = &mut self.variants {
+                        let others_named = set.variants.iter().any(|v| v.id != id && v.name.eq_ignore_ascii_case(name.trim()));
+                        let name = if others_named { set.unique_name(&name) } else { name.trim().to_owned() };
+                        if let Some(v) = set.get_mut(id).filter(|_| !name.is_empty()) {
+                            v.name = name;
+                        }
+                    }
+                    self.save_variants();
+                }
+                Act::CancelRename => self.renaming = None,
+                Act::AskDelete(id) => self.confirm_delete = Some(id),
+                Act::Delete(id) => self.delete_variant(id),
+                Act::CancelDelete => self.confirm_delete = None,
+                Act::CopyFrom(f) => self.copy_variants_from(&f),
+                Act::SaveDetached => {
+                    let name = (!self.test_name.trim().is_empty()).then(|| self.test_name.trim().to_owned());
+                    self.detached = false;
+                    self.add_variant_from_editor(name.as_deref());
+                }
+                Act::BackToVariants => {
+                    if let Some(id) = self.variants.as_ref().and_then(|s| s.current()).map(|v| v.id) {
+                        self.activate_variant(id);
+                    }
+                }
+                Act::GoCompare => self.screen = Screen::Test,
+                Act::Include(id, on) => {
+                    if let Some(v) = self.variants.as_mut().and_then(|s| s.get_mut(id)) {
+                        v.skip_compare = !on;
+                    }
+                    self.save_variants();
+                }
+                Act::Compare => self.start_compare(),
+                Act::TestLevels => self.start_levels(),
+                Act::StopCompare => {
+                    if let Some(c) = &self.compare {
+                        c.stop();
+                    }
+                }
+                Act::OpenResult(dir) => match library::read_meta(&dir) {
+                    Some(m) if self.job.is_none() => self.open_result(&m),
+                    Some(_) => self.say("Wait for the run to finish (or stop it) before opening another result"),
+                    None => self.say("That result is no longer on disk (History)"),
+                },
+            }
+        }
+    }
+
+    /// The battle's variants, across the top of 2 Configure and 3 Strategy: one chip each (click
+    /// to switch, double-click to rename), and New, Duplicate, Rename, Delete, Copy from, Compare.
+    pub(super) fn variant_bar(&mut self, ui: &mut egui::Ui) {
+        let state = self.state.trim().to_owned();
+        let Some(set) = self.variants.as_ref().filter(|s| s.state == state && !s.variants.is_empty()) else { return };
+        let mut acts = Vec::new();
+        let active = if self.detached { None } else { set.active };
+        let (game, trainer) = (set.game.clone(), set.trainer.clone());
+        if self.others.0.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            self.others = (Some(Instant::now()), variants::others(&game, &trainer, &state));
+        }
+        let set = self.variants.as_ref().unwrap();
+        let others = &self.others.1;
+        let compare_n = set.to_compare().len();
+        let mut renaming = self.renaming.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            theme::caption(ui, "Variants");
+            for v in &set.variants {
+                if let Some((id, name)) = renaming.as_mut()
+                    && *id == v.id
+                {
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(140.0));
+                    if !r.has_focus() && !r.lost_focus() {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if enter || ui.add(theme::ghost("OK").small()).clicked() {
+                        acts.push(Act::Rename(v.id, name.clone()));
+                    } else if escape || ui.add(theme::ghost("Cancel").small()).clicked() {
+                        acts.push(Act::CancelRename);
+                    }
+                    continue;
+                }
+                let on = active == Some(v.id);
+                let stale = v.last.as_ref().is_some_and(|r| r.strategy != v.strategy || r.mon != v.mon);
+                let label = match &v.last {
+                    Some(r) => format!("{}  {:.1}%{}", v.name, r.win_rate * 100.0, if stale { "*" } else { "" }),
+                    None => v.name.clone(),
+                };
+                let chip = if on { theme::chip(&label, theme::GROUND, theme::ACCENT, theme::ACCENT) } else { theme::chip(&label, theme::TEXT2, theme::PANEL2, theme::BORDER2) };
+                let mut tip = if on { "Being edited. Double-click to rename.".to_string() } else { "Click to switch to it (this one is kept as it is). Double-click to rename.".to_string() };
+                if let Some(r) = &v.last {
+                    tip += &format!(
+                        "\n\nLatest: {:.1}% of {} battles (95% CI {:.1} – {:.1}), {}{}",
+                        r.win_rate * 100.0,
+                        library::group(r.battles),
+                        r.ci_low * 100.0,
+                        r.ci_high * 100.0,
+                        crate::issues::ago(&r.finished),
+                        if stale { "\n* changed since" } else { "" }
+                    );
+                }
+                if v.mon.is_some() {
+                    tip += "\nYour Pokémon is changed in this variant (2 Configure).";
+                }
+                let r = ui.add(chip).on_hover_text(tip);
+                if r.double_clicked() {
+                    acts.push(Act::StartRename(v.id));
+                } else if r.clicked() && !on {
+                    acts.push(Act::Switch(v.id));
+                }
+            }
+            if ui.add(theme::dashed("+ New")).on_hover_text("A fresh strategy for this battle as another variant, your Pokémon as the save state has it").clicked() {
+                acts.push(Act::New);
+            }
+            if active.is_some() && ui.add(theme::ghost("Duplicate")).on_hover_text("A copy of this variant to change").clicked() {
+                acts.push(Act::Duplicate);
+            }
+            if let Some(id) = active {
+                ui.menu_button(egui::RichText::new("⋯").size(14.0), |ui| {
+                    if ui.button("Rename").clicked() {
+                        acts.push(Act::StartRename(id));
+                        ui.close();
+                    }
+                    if ui.add_enabled(set.variants.len() > 1, egui::Button::new("Delete…")).on_disabled_hover_text("A battle keeps at least one variant").clicked() {
+                        acts.push(Act::AskDelete(id));
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Copy variants from the same trainer in").size(12.0).color(theme::MUTED));
+                    if others.is_empty() {
+                        ui.label(egui::RichText::new("(no other playthrough has any)").size(12.0).color(theme::FAINT));
+                    }
+                    for (label, file, n) in others {
+                        if ui.button(format!("{label}  ({n})")).on_hover_text("Their strategies are added as variants here; your Pokémon stays as this save state has it").clicked() {
+                            acts.push(Act::CopyFrom(file.clone()));
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Rename, delete, copy from another playthrough");
+            }
+            ui.add_space(8.0);
+            let b = ui.add_enabled(compare_n >= 2 || set.variants.len() >= 2, theme::ghost(&format!("Compare ({compare_n})")));
+            if b.on_hover_text("Test the variants against each other on the same battles (4 Test)").on_disabled_hover_text("Add a second variant to compare").clicked() {
+                acts.push(Act::GoCompare);
+            }
+        });
+        if let Some(id) = self.confirm_delete {
+            let name = set.get(id).map(|v| v.name.clone()).unwrap_or_default();
+            egui::Frame::new().fill(theme::BAD_BG).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("Delete the variant \"{name}\"? Its strategy file (if saved) stays on disk.")).size(12.5).color(theme::BAD));
+                    if ui.add(theme::danger("Delete")).clicked() {
+                        acts.push(Act::Delete(id));
+                    }
+                    if ui.add(theme::ghost("Cancel").small()).clicked() {
+                        acts.push(Act::CancelDelete);
+                    }
+                });
+            });
+        }
+        if self.detached {
+            let back = set.current().map(|v| v.name.clone()).unwrap_or_default();
+            egui::Frame::new().fill(theme::WARN_BG).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Opened from a saved test or result: none of this battle's variants, and edits here are not kept in one.").size(12.5).color(theme::WARN));
+                    if ui.add(theme::ghost("Save as a new variant").small()).clicked() {
+                        acts.push(Act::SaveDetached);
+                    }
+                    if ui.add(theme::ghost(&format!("Back to \"{back}\"")).small()).clicked() {
+                        acts.push(Act::BackToVariants);
+                    }
+                });
+            });
+        }
+        // The name typed so far (a rename finished or cancelled below clears it).
+        self.renaming = renaming;
+        self.do_acts(acts);
+    }
+
+    /// 4 Test: compare the battle's variants on the same battles, and the last comparison.
+    pub(super) fn compare_card(&mut self, ui: &mut egui::Ui) {
+        let state = self.state.trim().to_owned();
+        let mut acts = Vec::new();
+        let why = self.compare_not_ready();
+        let until = self.compare_until();
+        let threads = self.threads;
+        let live = self.compare.as_ref().filter(|c| c.kind == Kind::Variants).map(|c| (c.live.lock().unwrap().clone(), c.started.elapsed(), c.stopped()));
+        let mut until_clear = self.prefs.compare_until_clear;
+        let (mut runs, mut cap) = (self.prefs.compare_runs, self.prefs.compare_cap);
+        theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Compare variants").strong().size(13.0));
+                ui.label(egui::RichText::new("every variant of this battle on the same battles (the same seed), side by side").size(12.0).color(theme::FAINT));
+            });
+            let Some(set) = self.variants.as_ref().filter(|s| s.state == state && !s.variants.is_empty()) else {
+                ui.label(egui::RichText::new("Load a battle first (1 Load). Its variants show on 2 Configure and 3 Strategy.").color(theme::FAINT));
+                return;
+            };
+            if set.variants.len() < 2 {
+                ui.label(egui::RichText::new("This battle has one variant. Add another with + New or Duplicate (2 Configure or 3 Strategy) to compare them.").color(theme::MUTED));
+                return;
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, "Include");
+                for v in &set.variants {
+                    let mut on = !v.skip_compare;
+                    let text = if v.mon.is_some() { format!("{} (Pokémon changed)", v.name) } else { v.name.clone() };
+                    if ui.add_enabled(live.is_none(), egui::Checkbox::new(&mut on, text)).changed() {
+                        acts.push(Act::Include(v.id, on));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, "Run");
+                let items = [("Until a clear winner".to_string(), until_clear), ("A set number".to_string(), !until_clear)];
+                if let Some(i) = theme::segmented(ui, &items, 28.0) {
+                    until_clear = i == 0;
+                }
+                if until_clear {
+                    ui.label("at most");
+                    ui.add(egui::DragValue::new(&mut cap).range(100..=1_000_000).speed(50));
+                    ui.label("battles each");
+                } else {
+                    ui.add(egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
+                    ui.label("battles each");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if live.is_some() {
+                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(8)).on_hover_text("Esc · the battles so far are kept and compared").clicked() {
+                            acts.push(Act::StopCompare);
+                        }
+                    } else {
+                        let n = set.to_compare().len();
+                        let b = ui.add_enabled(why.is_none(), theme::primary(&format!("▶  Compare {n} variants")));
+                        let b = match why {
+                            Some(w) => b.on_disabled_hover_text(w),
+                            None => b.on_hover_text(format!("{}; the RNG, seed, threads and turbo from the run settings above", until.text())),
+                        };
+                        if b.clicked() {
+                            acts.push(Act::Compare);
+                        }
+                    }
+                });
+            });
+            ui.label(
+                egui::RichText::new(if until_clear {
+                    format!(
+                        "Runs in rounds of {} battles each, and stops once the best is better than every other beyond chance (99%, judged on the battles that went differently for the two), or at the cap.",
+                        compare::round_size(threads)
+                    )
+                } else {
+                    "Every variant plays the same battles; at the end, the best is checked against each other (95%, judged on the battles that went differently for the two).".to_string()
+                })
+                .size(12.0)
+                .color(theme::FAINT),
+            );
+            ui.add_space(8.0);
+
+            if let Some((live, elapsed, stopping)) = &live {
+                live_view(ui, "compare-live", "Variant", live, *elapsed, *stopping);
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            } else if let Some(c) = &set.comparison {
+                let color = if c.winner.is_some() { theme::GOOD } else { theme::WARN };
+                ui.label(egui::RichText::new(&c.verdict).strong().color(color));
+                ui.label(egui::RichText::new(format!("{} · {}", c.settings, crate::issues::ago(&c.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&c.finished));
+                ui.add_space(4.0);
+                egui::Grid::new("compare-last").striped(true).num_columns(8).spacing([14.0, 5.0]).show(ui, |ui| {
+                    for h in ["Variant", "Battles", "Win rate", "95% CI", "Against the best", "Loses most to", "Most losses by", ""] {
+                        ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+                    }
+                    ui.end_row();
+                    let mut rows: Vec<&variants::CompareRow> = c.rows.iter().collect();
+                    rows.sort_by(|a, b| {
+                        let rate = |r: &variants::CompareRow| r.result.as_ref().map(|x| x.win_rate).unwrap_or(-1.0);
+                        rate(b).total_cmp(&rate(a))
+                    });
+                    for row in rows {
+                        let winner = c.winner == Some(row.id);
+                        let name = if winner { format!("★ {}", row.name) } else { row.name.clone() };
+                        let changed = set.get(row.id).zip(row.result.as_ref()).is_some_and(|(v, r)| v.strategy != r.strategy || v.mon != r.mon);
+                        let gone = set.get(row.id).is_none();
+                        let r = ui.label(egui::RichText::new(name).strong().color(if winner { theme::GOOD } else { theme::TEXT }));
+                        if gone {
+                            r.on_hover_text("This variant has been deleted since");
+                        } else if changed {
+                            r.on_hover_text("Changed since this comparison");
+                        }
+                        match (&row.result, &row.error) {
+                            (Some(res), _) => {
+                                ui.label(egui::RichText::new(library::group(res.battles)).monospace());
+                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).strong());
+                                ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
+                                let vs = if row.vs_best.contains("clearly") { theme::BAD } else { theme::MUTED };
+                                ui.label(egui::RichText::new(&row.vs_best).size(12.5).color(if row.vs_best == "best" { theme::GOOD } else { vs }));
+                                ui.label(egui::RichText::new(&res.top_foe).size(12.5).color(theme::TEXT2));
+                                ui.label(egui::RichText::new(&res.top_cause).size(12.5).color(theme::TEXT2));
+                                if !res.dir.as_os_str().is_empty() && ui.add(theme::ghost("Results").small()).on_hover_text("Open its battles under 5 Results (switches to this variant)").clicked() {
+                                    acts.push(Act::OpenResult(res.dir.clone()));
+                                }
+                            }
+                            (None, Some(e)) => {
+                                ui.label(egui::RichText::new("could not run").color(theme::BAD)).on_hover_text(e);
+                                for _ in 0..6 {
+                                    ui.label("");
+                                }
+                            }
+                            (None, None) => {
+                                ui.label(egui::RichText::new("no battles").color(theme::FAINT));
+                                for _ in 0..6 {
+                                    ui.label("");
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            } else {
+                ui.label(egui::RichText::new("Not compared yet.").color(theme::FAINT));
+            }
+        });
+        if until_clear != self.prefs.compare_until_clear || runs != self.prefs.compare_runs || cap != self.prefs.compare_cap {
+            self.prefs.compare_until_clear = until_clear;
+            self.prefs.compare_runs = runs;
+            self.prefs.compare_cap = cap;
+            self.prefs.save();
+        }
+        self.do_acts(acts);
+    }
+
+    /// The status strip while comparing.
+    pub(super) fn compare_status(&self, ui: &mut egui::Ui) -> bool {
+        let Some(c) = &self.compare else { return false };
+        let live = c.live.lock().unwrap().clone();
+        let levels = c.kind == Kind::Levels;
+        ui.label(egui::RichText::new(if levels { "Testing levels" } else { "Comparing" }).strong());
+        let done: u64 = live.rows.iter().map(|r| r.done).sum();
+        let total = live.most * live.rows.iter().filter(|r| r.error.is_none()).count() as u64;
+        ui.add_sized([160.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::ACCENT).corner_radius(255));
+        ui.label(egui::RichText::new(&live.phase).size(13.0).color(theme::MUTED));
+        for r in live.rows.iter().filter(|r| r.error.is_none() && !levels) {
+            ui.label(egui::RichText::new(format!("{} {:.1}%", r.name, r.wins as f64 * 100.0 / r.decided.max(1) as f64)).size(13.0));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new("Esc stops · battles so far are kept").size(12.0).color(theme::FAINT));
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        true
+    }
+
+    /// 4 Test: the strategy being edited at each level of a range, and the last such test.
+    pub(super) fn levels_card(&mut self, ui: &mut egui::Ui) {
+        let state = self.state.trim().to_owned();
+        let mut acts = Vec::new();
+        let why = self.levels_not_ready();
+        let base = self.levels_base();
+        let lead = self.prepared.as_ref().and_then(|p| p.lead.clone());
+        let (mut lo, mut hi) = self.levels_range();
+        let (lo_was, hi_was) = (lo, hi);
+        let mut runs = self.prefs.levels_runs;
+        let who = self.levels_who();
+        let split = self.game.as_ref().is_none_or(|g| g.backend.edit_rules().split_special);
+        let text = self.text.clone();
+        let live = self.compare.as_ref().filter(|c| c.kind == Kind::Levels).map(|c| (c.live.lock().unwrap().clone(), c.started.elapsed(), c.stopped()));
+        theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Across levels").strong().size(13.0));
+                ui.label(egui::RichText::new("one strategy with your Pokémon at each level of a range, its stats worked out again for each, every level on the same battles").size(12.0).color(theme::FAINT));
+            });
+            let Some(base) = &base else {
+                ui.label(egui::RichText::new(if self.prepared.is_none() { "Load a battle first (1 Load)." } else { "This game cannot change your Pokémon's level." }).color(theme::FAINT));
+                return;
+            };
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, "Levels");
+                ui.label("from");
+                let a = ui.add_enabled(live.is_none(), egui::DragValue::new(&mut lo).range(1..=100).speed(0.2));
+                ui.label("to");
+                let b = ui.add_enabled(live.is_none(), egui::DragValue::new(&mut hi).range(1..=100).speed(0.2));
+                // Keep the lowest at or below the highest, moving the other one along.
+                if a.changed() && lo > hi {
+                    hi = lo;
+                }
+                if b.changed() && hi < lo {
+                    lo = hi;
+                }
+                ui.label(egui::RichText::new(format!("(yours is level {})", base.level)).size(12.0).color(theme::FAINT));
+                ui.add_space(12.0);
+                theme::caption(ui, "Battles");
+                ui.add_enabled(live.is_none(), egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
+                ui.label("at each level");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if live.is_some() {
+                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(8)).on_hover_text("Esc · the battles so far are kept").clicked() {
+                            acts.push(Act::StopCompare);
+                        }
+                    } else {
+                        let n = hi - lo + 1;
+                        let b = ui.add_enabled(why.is_none(), theme::primary(&format!("▶  Test {n} level{}", if n == 1 { "" } else { "s" })));
+                        let b = match why {
+                            Some(w) => b.on_disabled_hover_text(w),
+                            None => b.on_hover_text(format!("{} battles in all; the RNG, seed, threads and turbo from the run settings above", library::group(n as u64 * runs.max(1)))),
+                        };
+                        if b.clicked() {
+                            acts.push(Act::TestLevels);
+                        }
+                    }
+                });
+            });
+            ui.label(
+                egui::RichText::new(format!(
+                    "Tests {who}: its strategy, and your Pokémon as 2 Configure has it (moves, {}, item and the rest kept), with the stats for each level.",
+                    if split { "IVs, EVs" } else { "DVs, stat exp" }
+                ))
+                .size(12.0)
+                .color(theme::FAINT),
+            );
+            ui.add_space(8.0);
+
+            let set = self.variants.as_ref().filter(|s| s.state == state);
+            if let Some((live, elapsed, stopping)) = &live {
+                live_view(ui, "levels-live", "Level", live, *elapsed, *stopping);
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            } else if let Some(c) = set.and_then(|s| s.levels.as_ref()) {
+                ui.label(egui::RichText::new(&c.verdict).strong().color(theme::GOOD));
+                ui.label(egui::RichText::new(format!("{} · {}", c.settings, crate::issues::ago(&c.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&c.finished));
+                let changed = c.rows.iter().filter_map(|r| r.result.as_ref()).any(|r| r.strategy != text || r.mon.as_ref().or(lead.as_ref()).is_some_and(|m| !same_but_level(m, base)));
+                if changed {
+                    ui.label(egui::RichText::new("The strategy or your Pokémon has changed since this test.").size(12.0).color(theme::WARN));
+                }
+                ui.add_space(4.0);
+                let stat_names = if split { "HP / Atk / Def / Spe / SpA / SpD" } else { "HP / Atk / Def / Spe / Spc" };
+                egui::Grid::new("levels-last").striped(true).num_columns(8).spacing([14.0, 5.0]).show(ui, |ui| {
+                    for h in ["Level", "Stats", "Battles", "Win rate", "", "95% CI", "Loses most to", ""] {
+                        let r = ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+                        if h == "Stats" {
+                            r.on_hover_text(stat_names);
+                        }
+                    }
+                    ui.end_row();
+                    for row in &c.rows {
+                        ui.label(egui::RichText::new(row.id.to_string()).strong());
+                        match (&row.result, &row.error) {
+                            (Some(res), _) => {
+                                let mon = res.mon.as_ref().or(lead.as_ref());
+                                let stats = mon.map(|m| m.stats[..if split { 6 } else { 5 }].iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" / ")).unwrap_or_default();
+                                ui.label(egui::RichText::new(stats).monospace().size(12.0).color(theme::TEXT2)).on_hover_text(stat_names);
+                                ui.label(egui::RichText::new(library::group(res.battles)).monospace());
+                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).strong());
+                                rate_bar(ui, res);
+                                ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
+                                ui.label(egui::RichText::new(&res.top_foe).size(12.5).color(theme::TEXT2));
+                                if !res.dir.as_os_str().is_empty() && ui.add(theme::ghost("Results").small()).on_hover_text("Open its battles under 5 Results").clicked() {
+                                    acts.push(Act::OpenResult(res.dir.clone()));
+                                }
+                            }
+                            (None, Some(e)) => {
+                                ui.label(egui::RichText::new("could not run").color(theme::BAD)).on_hover_text(e);
+                                for _ in 0..6 {
+                                    ui.label("");
+                                }
+                            }
+                            (None, None) => {
+                                ui.label(egui::RichText::new("no battles").color(theme::FAINT));
+                                for _ in 0..6 {
+                                    ui.label("");
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            } else {
+                ui.label(egui::RichText::new("Not tested across levels yet.").color(theme::FAINT));
+            }
+        });
+        if (lo, hi) != (lo_was, hi_was) {
+            self.levels = (lo, hi);
+        }
+        if runs != self.prefs.levels_runs {
+            self.prefs.levels_runs = runs;
+            self.prefs.save();
+        }
+        self.do_acts(acts);
+    }
+}
+
+/// `base` at `level`: the stats worked out again from its IVs, EVs (or DVs and stat exp) and
+/// nature; everything else as it is.
+fn at_level(game: &sim::game::Game, base: &MonConfig, level: u8) -> MonConfig {
+    let rules = game.backend.edit_rules();
+    let mut cfg = base.clone();
+    cfg.level = level;
+    cfg.normalize(&rules);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    cfg.normalize(&rules);
+    cfg
+}
+
+/// The same Pokémon apart from its level and the stats that follow from it.
+fn same_but_level(a: &MonConfig, b: &MonConfig) -> bool {
+    (a.species, a.moves, a.pp, a.ivs, a.evs, a.item, a.ability) == (b.species, b.moves, b.pp, b.ivs, b.evs, b.item, b.ability)
+}
+
+/// A win rate as a bar, with its 95% CI as a line across it.
+fn rate_bar(ui: &mut egui::Ui, r: &VariantResult) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(140.0, 10.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 3.0, theme::RAISED);
+    let x = |v: f64| rect.min.x + rect.width() * v.clamp(0.0, 1.0) as f32;
+    p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(x(r.win_rate).max(rect.min.x + 2.0), rect.max.y)), 3.0, theme::ACCENT);
+    p.line_segment([egui::pos2(x(r.ci_low), rect.center().y), egui::pos2(x(r.ci_high), rect.center().y)], egui::Stroke::new(1.5, theme::TEXT));
+    resp.on_hover_text(format!("{:.1}% (95% CI {:.1} – {:.1})", r.win_rate * 100.0, r.ci_low * 100.0, r.ci_high * 100.0));
+}
+
+/// A running comparison's numbers: what it is doing, how far along, and each row so far.
+fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, elapsed: Duration, stopping: bool) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(egui::RichText::new(if stopping { "Stopping…".to_string() } else { live.phase.clone() }).strong());
+        let done: u64 = live.rows.iter().map(|r| r.done).sum();
+        let total = live.most * live.rows.iter().filter(|r| r.error.is_none()).count() as u64;
+        ui.add_sized([200.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::ACCENT).corner_radius(255));
+        if let Some(t) = super::time_left(done, total, elapsed) {
+            ui.label(egui::RichText::new(format!("{t} left at most")).size(12.5).color(theme::MUTED));
+        }
+    });
+    egui::Grid::new(id).striped(true).num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
+        for h in [what, "Battles", "Win rate", "95% CI"] {
+            ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+        }
+        ui.end_row();
+        for r in &live.rows {
+            ui.label(egui::RichText::new(&r.name).strong());
+            if let Some(e) = &r.error {
+                ui.label(egui::RichText::new("cannot run").color(theme::BAD)).on_hover_text(e);
+                ui.label("");
+                ui.label("");
+            } else {
+                let (lo, hi) = sim::stats::wilson(r.wins, r.decided);
+                ui.label(egui::RichText::new(library::group(r.done)).monospace());
+                ui.label(egui::RichText::new(format!("{:.1}%", r.wins as f64 * 100.0 / r.decided.max(1) as f64)).strong());
+                ui.label(egui::RichText::new(format!("{:.1} – {:.1}", lo * 100.0, hi * 100.0)).size(12.5).color(theme::MUTED));
+            }
+            ui.end_row();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{App, PathOverrides, load_game_and_state};
+    use super::*;
+    use super::tests_support::test_state;
+    use sim::game::Game;
+    use std::sync::Arc;
+
+    /// Draw a step for one frame without a window.
+    fn draw(app: &mut App, screen: Screen) {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        app.screen = screen;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| match screen {
+                Screen::Configure => app.configure_screen(ui),
+                Screen::Strategy => app.strategy_screen(ui),
+                Screen::Test => app.run_screen(ui),
+                _ => {}
+            });
+        });
+    }
+
+    fn load(app: &mut App, game: &Arc<Game>) {
+        let loaded = load_game_and_state(PathOverrides::default(), Some(game.clone()), app.state.clone(), true, vec![emu::Buttons::A], app.mon.clone());
+        app.loading = None;
+        app.finish_load(loaded);
+        assert!(app.prepared.is_some(), "{:?}", app.setup_error);
+    }
+
+    #[test]
+    fn a_battle_keeps_its_variants() {
+        let Some((game, state)) = test_state("keeps") else { return };
+        let mut app = App::new(PathOverrides::default());
+        app.state = state.clone();
+        app.enter_variants();
+        assert!(app.variants.is_none());
+        load(&mut app, &game);
+        // The strategy in the editor became the battle's first variant.
+        let set = app.variants.as_ref().unwrap();
+        assert_eq!(set.variants.len(), 1);
+        assert!(!set.trainer.is_empty() && set.battle.contains("Raichu"), "{set:?}");
+        let first = app.active_variant().unwrap().id;
+
+        // Edits go into the variant being edited.
+        app.text = "default: Thunder\n".into();
+        app.flush_variants();
+        assert_eq!(app.active_variant().unwrap().strategy, "default: Thunder\n");
+
+        // A copy to change; switching back brings the first one's text.
+        app.duplicate_variant();
+        let second = app.active_variant().unwrap().id;
+        assert_ne!(first, second);
+        app.text = "default: Thunderbolt\n".into();
+        app.flush_variants();
+        app.activate_variant(first);
+        assert_eq!(app.text, "default: Thunder\n");
+
+        // Loaded again later (another launch): the last one edited comes back, both kept.
+        let mut again = App::new(PathOverrides::default());
+        again.state = state.clone();
+        again.enter_variants();
+        assert_eq!(again.text, "default: Thunder\n");
+        assert_eq!(again.variants.as_ref().unwrap().variants.len(), 2);
+
+        // A saved test with the second variant's strategy is that variant; another one is apart
+        // from them, and its edits change no variant.
+        let mut spec = app.current_spec();
+        spec.strategy = "default: Thunderbolt\n".into();
+        app.apply_spec(&spec);
+        assert_eq!(app.active_variant().map(|v| v.id), Some(second));
+        spec.strategy = "default: Growl\n".into();
+        app.apply_spec(&spec);
+        assert!(app.detached && app.active_variant().is_none());
+        app.text = "default: Growl\nfoo".into();
+        app.flush_variants();
+        let set = variants::load_for(&state).unwrap();
+        assert!(set.variants.iter().all(|v| !v.strategy.contains("Growl")));
+
+        // Saving it as a variant makes a third.
+        app.do_acts(vec![Act::SaveDetached]);
+        assert!(!app.detached);
+        assert_eq!(app.variants.as_ref().unwrap().variants.len(), 3);
+        app.flush_variants();
+        assert_eq!(variants::load_for(&state).unwrap().variants.len(), 3);
+        // Opening a file with another variant's text switches to that one; the one being edited
+        // keeps its own text.
+        app.activate_variant(first);
+        let file = std::path::Path::new(&state).with_extension("strat");
+        std::fs::write(&file, "default: Thunderbolt\n").unwrap();
+        app.open_strategy(file.clone());
+        assert_eq!(app.active_variant().map(|v| v.id), Some(second));
+        let kept = |app: &App, id: u64| app.variants.as_ref().unwrap().get(id).unwrap().strategy.clone();
+        assert_eq!(kept(&app, first), "default: Thunder\n");
+        // A file with new text is a new variant, named after it.
+        std::fs::write(&file, "default: Growl\ndefault2: x\n").unwrap();
+        app.open_strategy(file.clone());
+        assert_eq!(app.active_variant().map(|v| v.name.as_str()), Some("keeps"));
+        assert_eq!(kept(&app, second), "default: Thunderbolt\n");
+
+        // Deleting the one being edited goes to another without writing over it.
+        let gone = app.active_variant().unwrap().id;
+        app.delete_variant(gone);
+        assert!(app.variants.as_ref().unwrap().get(gone).is_none());
+        assert_eq!(kept(&app, first), "default: Thunder\n");
+        assert_eq!(kept(&app, second), "default: Thunderbolt\n");
+        assert_eq!(app.text, kept(&app, app.active_variant().unwrap().id));
+
+        for screen in [Screen::Configure, Screen::Strategy, Screen::Test] {
+            draw(&mut app, screen);
+        }
+    }
+
+    #[test]
+    fn variants_are_compared_on_the_same_battles() {
+        let Some((game, state)) = test_state("compare") else { return };
+        let mut app = App::new(PathOverrides::default());
+        app.state = state.clone();
+        app.enter_variants();
+        load(&mut app, &game);
+        app.text = "default: Thunder\n".into();
+        app.flush_variants();
+        app.duplicate_variant();
+        app.text = "default: Thunderbolt\n".into();
+        app.flush_variants();
+        app.threads = 2;
+        app.prefs.compare_until_clear = false;
+        app.prefs.compare_runs = 6;
+        app.start_compare();
+        assert!(app.compare.is_some(), "{:?}", app.compare_not_ready());
+        let started = Instant::now();
+        while !app.compare.as_ref().unwrap().is_finished() {
+            assert!(started.elapsed().as_secs() < 600, "the comparison never finished");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.poll_compare(&egui::Context::default());
+        let set = app.variants.as_ref().unwrap();
+        let c = set.comparison.as_ref().expect("a comparison");
+        assert_eq!(c.rows.len(), 2);
+        for row in &c.rows {
+            let r = row.result.as_ref().unwrap_or_else(|| panic!("{row:?}"));
+            assert_eq!(r.battles, 6);
+            assert!(library::read_meta(&r.dir).is_some_and(|m| m.source == "compare"));
+            // The same battles: runs 0 to 5 of the same seed.
+            let runs: Vec<u64> = library::load_records(&r.dir).unwrap().iter().map(|x| x.run).collect();
+            assert_eq!(runs, (0..6).collect::<Vec<_>>());
+            assert!(set.get(row.id).unwrap().last.is_some());
+        }
+        // A Raichu at level 100 wins either way.
+        assert!(c.rows.iter().all(|r| r.result.as_ref().unwrap().win_rate > 0.5), "{c:?}");
+        assert!(!c.verdict.is_empty());
+        // The card shows it.
+        draw(&mut app, Screen::Test);
+    }
+
+    #[test]
+    fn a_strategy_is_tested_at_each_level_with_the_stats_for_it() {
+        let Some((game, state)) = test_state("levels") else { return };
+        let mut app = App::new(PathOverrides::default());
+        app.state = state.clone();
+        app.enter_variants();
+        load(&mut app, &game);
+        app.text = "default: Thunderbolt\n".into();
+        app.flush_variants();
+        app.threads = 2;
+        app.prefs.levels_runs = 4;
+        // Five either side of its own level, kept within 1-100.
+        assert_eq!(app.levels_range(), (95, 100));
+        app.levels = (100, 97);
+        assert_eq!(app.levels_range(), (97, 100));
+        app.start_levels();
+        assert!(app.compare.as_ref().is_some_and(|c| c.kind == Kind::Levels), "{:?}", app.levels_not_ready());
+        assert_eq!(app.compare_not_ready(), Some("levels are being tested"));
+        let started = Instant::now();
+        while !app.compare.as_ref().unwrap().is_finished() {
+            assert!(started.elapsed().as_secs() < 600, "the test across levels never finished");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.poll_compare(&egui::Context::default());
+        let set = app.variants.as_ref().unwrap();
+        // Kept apart from the variants' own numbers and comparison.
+        assert!(set.comparison.is_none() && set.variants.iter().all(|v| v.last.is_none()));
+        let c = set.levels.as_ref().expect("a test across levels");
+        assert_eq!(c.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![97, 98, 99, 100]);
+        let lead = app.prepared.as_ref().unwrap().lead.clone().unwrap();
+        let mut hp = 0;
+        for row in &c.rows {
+            let r = row.result.as_ref().unwrap_or_else(|| panic!("{row:?}"));
+            assert_eq!(r.battles, 4);
+            assert!(library::read_meta(&r.dir).is_some_and(|m| m.source == "levels" && m.spec.name.ends_with(&format!("Level {}", row.id))));
+            let runs: Vec<u64> = library::load_records(&r.dir).unwrap().iter().map(|x| x.run).collect();
+            assert_eq!(runs, (0..4).collect::<Vec<_>>());
+            // Its own level runs as the save state has it; the others with their stats worked out.
+            let mon = r.mon.clone().unwrap_or_else(|| lead.clone());
+            assert_eq!(mon.level as u64, row.id);
+            assert_eq!(mon.stats, game.backend.calc_stats(&mon));
+            assert!(mon.stats[0] > hp, "{c:?}");
+            hp = mon.stats[0];
+        }
+        assert!(c.rows[3].result.as_ref().unwrap().mon.is_none());
+        assert!(c.verdict.contains("level 97") && c.verdict.contains("level 100"), "{}", c.verdict);
+        draw(&mut app, Screen::Test);
+    }
+}
+
+#[cfg(test)]
+mod rounds {
+    use super::tests_support::*;
+
+    /// A comparison runs in rounds: two rounds of 3 battles are the same battles as one of 6.
+    #[test]
+    fn rounds_carry_on_where_the_last_stopped() {
+        use sim::driver::{Driver, RunConfig};
+        use sim::runner::{Runner, StopRule};
+        use std::sync::atomic::AtomicBool;
+        let Some((game, state)) = test_state("rounds") else { return };
+        let p = sim::prepare(&game, &std::fs::read(&state).unwrap(), &Default::default()).unwrap();
+        let (s, _) = sim::load_strategy("default: Thunder", &game, &p.info).unwrap();
+        let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 7 };
+        let run = |first: u64, n: u64| {
+            let runner = Runner { driver: &driver, threads: 2, stop: StopRule { max_runs: n, until_ci: None, first } };
+            runner.run(&AtomicBool::new(false), &|_| {}).into_iter().map(|r| (r.run, r.outcome, r.turns, r.frames)).collect::<Vec<_>>()
+        };
+        let mut two = run(0, 3);
+        two.extend(run(3, 3));
+        assert_eq!(two, run(0, 6));
+    }
+}
+
+#[cfg(test)]
+mod tests_support {
+    use crate::prefs;
+    use sim::game::{Game, GameKind, GamePaths};
+    use std::sync::Arc;
+
+    /// An Emerald save state facing trainer 318 (one Pokémon) with a Raichu that wins in a turn or
+    /// two (if the ROM is on this PC).
+    pub fn test_state(name: &str) -> Option<(Arc<Game>, String)> {
+        let game = Game::load(&GamePaths::for_game(GameKind::Emerald)).ok()?;
+        let dir = prefs::use_temp_dir().join("variant-ui");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = game.backend.new_game(game.default_machine_kind()).unwrap();
+        let spec = sim::backend::FixtureSpec { mons: vec!["Raichu:100:Thunder,Thunderbolt,Growl".into()], trainer: Some("318".into()), badges: true };
+        let state = dir.join(format!("{name}.save_state"));
+        std::fs::write(&state, game.backend.fixture(&base, &spec).unwrap()).unwrap();
+        Some((Arc::new(game), state.display().to_string()))
+    }
+
+}

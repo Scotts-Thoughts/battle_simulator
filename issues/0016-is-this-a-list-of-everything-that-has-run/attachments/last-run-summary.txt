@@ -1,0 +1,7 @@
+Gloom vs PKMN TRAINER RED
+Win rate: 0.0%  (95% CI 0.0% – 100.0%)  over 0 decided battles
+  wins 0  losses 0  draws 0  stalled 0
+  RNG mode: Authentic   seed 1   0.00 battles/s   (2 s)
+
+Losses by enemy Pokémon:
+Losses by cause (the move that landed the KO):

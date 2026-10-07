@@ -7,6 +7,8 @@ use crate::ast::*;
 
 /// What validation needs to know about the game and this battle.
 pub trait GameInfo {
+    /// 1 to 4.
+    fn generation(&self) -> u8;
     /// Move id by (case- and punctuation-insensitive) name.
     fn move_id(&self, name: &str) -> Option<u16>;
     fn move_name(&self, id: u16) -> String;
@@ -43,6 +45,7 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
     let mut problems = Vec::new();
     let my_moves = info.my_moves();
     let party = info.foe_party();
+    let mut warnings = Vec::new();
     let mut error = |line: usize, message: String| problems.push(Problem { line, message, warning: false });
 
     let mine_list = my_moves.iter().filter(|&&m| m != 0).map(|&m| info.move_name(m)).collect::<Vec<_>>().join(", ");
@@ -112,6 +115,16 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
 
         for step in &mut section.steps {
             check_mine(&mut step.action, step.line, &mut error);
+            for m in &mut step.alternate {
+                check_mine(m, step.line, &mut error);
+            }
+            if step.retrap && step.action.id != 0 && !is_trapping_move(&info.move_name(step.action.id)) {
+                warnings.push(Problem {
+                    line: step.line,
+                    message: format!("{} does not trap, so `retrap` never fires", info.move_name(step.action.id)),
+                    warning: true,
+                });
+            }
             if let Repeat::ToStage(stat @ None, _) = &mut step.repeat {
                 match info.raised_stat(step.action.id) {
                     Some(s) => *stat = Some(s),
@@ -132,7 +145,17 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
         if let Some(fb) = &mut section.fallback {
             check_mine(fb, section.line, &mut error);
         }
+        for rule in &mut section.lose {
+            check_expr(&mut rule.cond, rule.line, info, &my_moves, &foe_moves, foe_known, &mut error);
+        }
     }
+    // Rules for the whole battle: any enemy's moves.
+    let all_foe_moves: Vec<u16> = party.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+    let all_known = !all_foe_moves.is_empty();
+    for rule in &mut strategy.lose {
+        check_expr(&mut rule.cond, rule.line, info, &my_moves, &all_foe_moves, all_known, &mut error);
+    }
+    problems.extend(warnings);
     problems
 }
 
@@ -149,6 +172,7 @@ fn check_expr(
     foe_known: bool,
     error: &mut dyn FnMut(usize, String),
 ) {
+    let generation = info.generation();
     e.moves_mut(&mut |m, usage| {
         let Some(id) = info.move_id(&m.name) else {
             error(line, format!("`{}` is not a move", m.name));
@@ -162,11 +186,14 @@ fn check_expr(
                     error(line, format!("your Pokémon does not know {name}"));
                 }
             }
-            MoveUse::FoeAny | MoveUse::FoeDamage => {
+            MoveUse::FoeAny | MoveUse::FoeDamage | MoveUse::FoePp => {
                 if foe_known && !foe_moves.contains(&id) {
                     error(line, format!("the enemy Pokémon this section covers does not know {name}"));
                 }
             }
+        }
+        if usage == MoveUse::FoePp && generation == 1 {
+            error(line, format!("Generation 1 never uses up the enemy's PP, so `foe.pp({name})` would never change"));
         }
         if matches!(usage, MoveUse::MineDamage | MoveUse::FoeDamage)
             && let Err(why) = info.damage_supported(id) {

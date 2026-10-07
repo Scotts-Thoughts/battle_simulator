@@ -9,6 +9,7 @@
 use crate::backend::*;
 use crate::calibrate::{self, CritRow, DamageCheck, Mismatch, RngGate};
 use crate::driver::{Driver, Outcome, RngMode, RunProgress, RunRecord};
+use crate::edit::{BattleLead, MonConfig, patch_battle};
 use crate::game::{GameKind, GamePaths};
 use crate::rng::Rng;
 use anyhow::{Context, Result, bail};
@@ -17,8 +18,8 @@ use emu::{Buttons, Machine};
 use gen4::addrs::*;
 use gen4::damage::{Attack, Context as DmgContext, divide};
 use gen4::fixture::{FixtureBuilder, MonSpec};
-use gen4::mon::Mon;
-use gen4::state::{BattleMon, BattlePtrs, Snapshot, badges, battle_party, battle_ptrs, player_party};
+use gen4::mon::{MON_SIZE, Mon, MonEdit};
+use gen4::state::{BattleMon, BattlePtrs, Snapshot, badges, battle_party, battle_ptrs, battle_setup, player_party, save_body, save_layout};
 use gen4::{Addrs, RomData, Syms, Version};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -76,6 +77,8 @@ mod side {
 /// `FIELD_CONDITION_*`: weather (temporary and permanent bits) and Gravity's counter.
 mod field {
     pub const RAIN: u32 = 0x3;
+    /// The bits of weather that never runs out (abilities, the overworld's).
+    pub const PERMANENT: u32 = 0x2 | 0x8 | 0x20 | 0x80;
     pub const SANDSTORM: u32 = 0xC;
     pub const SUNNY: u32 = 0x30;
     pub const HAIL: u32 = 0xC0;
@@ -270,6 +273,7 @@ impl Gen4 {
             items: data.items.iter().map(|i| i.name.clone()).collect(),
             types: data.type_names.clone(),
             trainer_classes: data.trainer_classes.clone(),
+            abilities: data.ability_names.clone(),
         };
         let ids = |names: &[&str]| names.iter().filter_map(|n| data.find_move(n).map(|m| m.id)).collect::<Vec<u16>>();
         let known = Known {
@@ -443,6 +447,8 @@ impl Gen4 {
             (Flag::Ingrain, m.effects_mask & move_effect::INGRAIN != 0),
             (Flag::Taunted, (m.effects_word(0) >> 8) & 7 != 0),
             (Flag::Trapped, v & (volatile::BIND | volatile::MEAN_LOOK) != 0),
+            // Held by the other side's Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb or Magma Storm.
+            (Flag::Bound, v & volatile::BIND != 0),
         ] {
             out.set(f, on);
         }
@@ -662,6 +668,36 @@ impl Gen4 {
         se
     }
 
+    /// The player's parties in RAM, the one the battle uses first: the battle's own copy and the
+    /// setup data's (in a battle), then the save's.
+    fn player_parties(&self, mem: &impl NdsMem) -> Vec<u32> {
+        let a = &self.addrs;
+        let mut out = Vec::new();
+        if let Some(p) = battle_ptrs(mem, a) {
+            out.push(mem.read_u32(p.bs + BS_PARTIES));
+        }
+        if let Some(dto) = battle_setup(mem, a) {
+            out.push(mem.read_u32(dto + SETUP_PARTIES));
+        }
+        if let Some(body) = save_body(mem, a) {
+            out.push(body + save_layout(a.version).party);
+        }
+        out.retain(|&p| mem.is_ram(p));
+        out.dedup();
+        out
+    }
+
+    /// The least experience a species (in a form) has at `level`.
+    fn exp_at_level(&self, species: u16, form: u8, level: u8) -> u32 {
+        self.data.species_info(species, form).map(|s| self.data.exp_at_level(s.growth_rate, level)).unwrap_or(0)
+    }
+
+    /// The first Pokémon of a party able to fight (HP left, not an egg): its slot and data.
+    fn lead_of(&self, mem: &impl NdsMem, party: u32) -> Option<(u32, Mon)> {
+        let n = mem.read_u32(party + PARTY_COUNT).min(6);
+        (0..n).map(|i| (i, Mon::read(&mem.read_bytes(party + PARTY_MONS + i * MON_SIZE as u32, MON_SIZE), self.addrs.mon_codec))).find(|(_, m)| m.species != 0 && m.hp != 0 && !m.is_egg)
+    }
+
     fn trainer_party_text(&self, t: &gen4::rom::TrainerData) -> String {
         t.party.iter().map(|m| format!("{} L{}", self.data.species_name(m.species), m.level)).collect::<Vec<_>>().join(", ")
     }
@@ -729,11 +765,13 @@ impl Backend for Gen4 {
     }
 
     fn battle_trainer(&self, m: &dyn Machine) -> Option<u16> {
+        // From the setup data, there from the battle's first frame: the battle's own structures
+        // (and your Pokémon's battle data) come later, so a state made here is from before them.
         let n = nds(m);
-        let p = self.ptrs(n)?;
-        let t = n.read_u32(p.bs + BS_BATTLE_TYPE);
-        let id = n.read_u16(p.bs + BS_TRAINER_IDS + 2);
-        (t & BATTLE_TYPE_TRAINER != 0 && t < 0x800 && id != 0).then_some(id)
+        let dto = battle_setup(n, &self.addrs)?;
+        let t = n.read_u32(dto + SETUP_BATTLE_TYPE);
+        let id = n.read_u32(dto + SETUP_TRAINER_IDS + 4);
+        (t & BATTLE_TYPE_TRAINER != 0 && t < 0x800 && id != 0 && id <= u16::MAX as u32).then_some(id as u16)
     }
 
     fn at_menu(&self, m: &dyn Machine) -> bool {
@@ -858,6 +896,12 @@ impl Backend for Gen4 {
         true
     }
 
+    /// The game gives its verdict on a lost battle once the player's picture has slid off and the
+    /// "fainted" message has shown: until then, the picture counts as on screen.
+    fn my_pic_shown(&self, m: &dyn Machine) -> bool {
+        self.frame(m).ended.is_none()
+    }
+
     fn seed(&self, m: &mut dyn Machine, rng: &mut Rng, _mode: RngMode) {
         let n = nds_mut(m);
         let Some(p) = self.ptrs(n) else { return };
@@ -978,6 +1022,12 @@ impl Backend for Gen4 {
         } else {
             WeatherKind::None
         };
+        let weather_turns = match weather {
+            WeatherKind::None => 0,
+            WeatherKind::Fog => WEATHER_FOREVER,
+            _ if w & field::PERMANENT != 0 => WEATHER_FOREVER,
+            _ => st.weather_turns.min(WEATHER_FOREVER as u32 - 1) as u8,
+        };
         let (hp, species) = match self.ptrs(n) {
             Some(p) => {
                 let party = battle_party(n, &self.addrs, p.bs, 1);
@@ -1001,6 +1051,7 @@ impl Backend for Gen4 {
             me: self.side_state(&st, 0),
             foe: self.side_state(&st, 1),
             weather,
+            weather_turns,
             foe_slot: st.foe_slot,
             foe_party_hp: hp,
             foe_party_species: species,
@@ -1176,6 +1227,115 @@ impl Backend for Gen4 {
                 (t.id.to_string(), class, self.trainer_party_text(t))
             })
             .collect()
+    }
+
+    fn lead_config(&self, m: &dyn Machine) -> Option<MonConfig> {
+        let n = nds(m);
+        let (_, mon) = self.player_parties(n).into_iter().find_map(|p| self.lead_of(n, p))?;
+        Some(MonConfig {
+            species: mon.species,
+            level: mon.level,
+            stats: [mon.max_hp, mon.stats[0], mon.stats[1], mon.stats[2], mon.stats[3], mon.stats[4]],
+            moves: mon.moves,
+            pp: mon.pp,
+            ivs: mon.ivs,
+            evs: mon.evs.map(|e| e as u16),
+            item: mon.item,
+            ability: mon.ability as u16,
+            nature: Some(gen4::mon::nature_of(mon.personality)),
+            form: mon.form,
+        })
+    }
+
+    fn calc_stats(&self, cfg: &MonConfig) -> [u16; 6] {
+        let Some(info) = self.data.species_info(cfg.species, cfg.form) else { return cfg.stats };
+        let shedinja = self.data.species_name(cfg.species) == "SHEDINJA";
+        gen4::mon::calc_stats(info.stats, cfg.ivs, cfg.evs.map(|e| e.min(255) as u8), cfg.level, cfg.nature.unwrap_or(0), shedinja)
+    }
+
+    fn species_abilities(&self, species: u16) -> Vec<u16> {
+        let a = self.data.species_info(species, 0).map(|s| s.abilities).unwrap_or_default();
+        if a[1] != 0 && a[1] != a[0] { vec![a[0] as u16, a[1] as u16] } else { vec![a[0] as u16] }
+    }
+
+    fn write_lead_config(&self, m: &mut dyn Machine, cfg: &MonConfig) -> Result<()> {
+        let n = nds_mut(m);
+        let parties = self.player_parties(&*n);
+        let Some((_, lead)) = parties.iter().find_map(|&p| self.lead_of(&*n, p)) else { bail!("the party has no Pokémon able to fight") };
+        let exp = self.exp_at_level(cfg.species, cfg.form, cfg.level);
+        // The same Pokémon in every copy of the party.
+        for party in parties {
+            let Some((slot, old)) = self.lead_of(&*n, party).filter(|(_, m)| m.personality == lead.personality && m.species == lead.species) else { continue };
+            let at = party + PARTY_MONS + slot * MON_SIZE as u32;
+            let mut b = n.read_bytes(at, MON_SIZE);
+            // PP Ups stay with the moves that stay.
+            let hp = if old.hp == old.max_hp { cfg.stats[0] } else { old.hp.min(cfg.stats[0]) };
+            let edit = MonEdit {
+                item: cfg.item,
+                ability: cfg.ability as u8,
+                exp: if cfg.level == old.level { old.exp } else { exp },
+                evs: cfg.evs.map(|e| e.min(255) as u8),
+                moves: cfg.moves,
+                pp: cfg.pp,
+                pp_ups: std::array::from_fn(|k| if cfg.moves[k] == old.moves[k] { old.pp_ups[k] } else { 0 }),
+                ivs: cfg.ivs,
+                level: cfg.level,
+                hp,
+                stats: cfg.stats,
+            };
+            gen4::mon::rewrite(&mut b, self.addrs.mon_codec, &edit);
+            n.write(at, &b);
+        }
+        Ok(())
+    }
+
+    fn patch_battle_lead(&self, m: &mut dyn Machine, cfg: &MonConfig, original: &MonConfig) -> Result<bool> {
+        let n = nds_mut(m);
+        let Some(p) = self.ptrs(&*n) else { return Ok(false) };
+        // Battler 0 is the player's in a single battle.
+        let at = p.ctx + CTX_BATTLE_MONS;
+        let mut b = n.read_bytes(at, BATTLE_MON_SIZE as usize);
+        let w = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let d = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        if w(&b, 0) != cfg.species {
+            return Ok(false);
+        }
+        let ivs_word = d(&b, 0x14);
+        let now = BattleLead {
+            level: b[0x34],
+            hp: (d(&b, 0x4C) as i32).clamp(0, u16::MAX as i32) as u16,
+            max_hp: d(&b, 0x50).min(u16::MAX as u32) as u16,
+            stats: std::array::from_fn(|k| w(&b, 2 + k * 2)),
+            moves: std::array::from_fn(|k| w(&b, 0x0C + k * 2)),
+            pp: std::array::from_fn(|k| b[0x2C + k]),
+            ivs: std::array::from_fn(|k| ((ivs_word >> (k * 5)) & 0x1F) as u8),
+            item: w(&b, 0x78),
+            ability: b[0x27] as u16,
+        };
+        let Some(lead) = patch_battle(original, cfg, &now) else { return Ok(false) };
+        let put = |b: &mut [u8], i: usize, v: u16| b[i..i + 2].copy_from_slice(&v.to_le_bytes());
+        for k in 0..5 {
+            put(&mut b, 2 + k * 2, lead.stats[k]);
+        }
+        for k in 0..4 {
+            if lead.moves[k] != now.moves[k] {
+                b[0x30 + k] = 0;
+            }
+            put(&mut b, 0x0C + k * 2, lead.moves[k]);
+            b[0x2C + k] = lead.pp[k];
+        }
+        let ivs = lead.ivs.iter().enumerate().fold(0u32, |acc, (k, &v)| acc | ((v as u32 & 0x1F) << (k * 5)));
+        b[0x14..0x18].copy_from_slice(&(ivs | (ivs_word & 0xC000_0000)).to_le_bytes());
+        b[0x27] = lead.ability as u8;
+        if lead.level != now.level {
+            b[0x34] = lead.level;
+            b[0x64..0x68].copy_from_slice(&self.exp_at_level(cfg.species, cfg.form, lead.level).to_le_bytes());
+        }
+        b[0x4C..0x50].copy_from_slice(&(lead.hp as u32).to_le_bytes());
+        b[0x50..0x54].copy_from_slice(&(lead.max_hp as u32).to_le_bytes());
+        put(&mut b, 0x78, lead.item);
+        n.write(at, &b);
+        Ok(true)
     }
 }
 

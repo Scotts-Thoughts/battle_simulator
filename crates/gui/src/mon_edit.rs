@@ -1,0 +1,335 @@
+//! Your Pokémon on the Battle tab, and changing it: level, stats, moves, PP, IVs, EVs, held item
+//! and ability, each one click to edit. The change is written into the save state before every test
+//! (`sim::edit`), so trying another move or more Speed needs no new save state.
+//!
+//! Changes are kept per save state between launches (`mon-edits.json` next to the prefs) and go
+//! with a test into the queue and its results.
+
+use crate::form::display_name;
+use crate::prefs;
+use crate::theme;
+use sim::edit::{EditRules, MonConfig, NATURES, nature_effect};
+use sim::game::Game;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+fn store_file() -> Option<PathBuf> {
+    Some(prefs::dir()?.join("mon-edits.json"))
+}
+
+fn load_store() -> BTreeMap<String, MonConfig> {
+    store_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The change kept for a save state, if any.
+pub fn saved_for(state: &str) -> Option<MonConfig> {
+    load_store().remove(state.trim())
+}
+
+/// Keep (or, with `None`, forget) the change for a save state.
+pub fn save_for(state: &str, mon: Option<&MonConfig>) {
+    let Some(path) = store_file() else { return };
+    let mut all = load_store();
+    match mon {
+        Some(m) => {
+            all.insert(state.trim().to_owned(), m.clone());
+        }
+        None => {
+            if all.remove(state.trim()).is_none() {
+                return;
+            }
+        }
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&all) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// A dropdown with a search box, for long lists (moves, items, abilities). True when changed.
+fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16, String)], value: &mut u16, width: f32, original: u16) -> bool {
+    let mut picked = None;
+    let changed = *value != original;
+    let text = egui::RichText::new(selected).color(if changed { theme::ACCENT } else { theme::TEXT });
+    egui::ComboBox::from_id_salt(id).selected_text(text).width(width).height(320.0).show_ui(ui, |ui| {
+        let key = id.with("filter");
+        let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+        let r = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("search").desired_width(width.max(140.0)));
+        if !r.has_focus() && filter.is_empty() {
+            r.request_focus();
+        }
+        ui.data_mut(|d| d.insert_temp(key, filter.clone()));
+        let f = sim::backend::normalize(&filter);
+        for (v, name) in options {
+            if !f.is_empty() && !sim::backend::normalize(name).contains(&f) {
+                continue;
+            }
+            if ui.selectable_label(*v == *value, name).clicked() {
+                picked = Some(*v);
+            }
+        }
+    });
+    match picked {
+        Some(v) if v != *value => {
+            *value = v;
+            ui.data_mut(|d| d.remove::<String>(id.with("filter")));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A number that is one click (or a drag) to edit, in the accent colour when changed.
+fn number<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>, original: T, width: f32) -> bool {
+    let changed = *value != original;
+    let w = egui::DragValue::new(value).range(range).speed(0.25);
+    let r = ui.scope(|ui| {
+        if changed {
+            ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+        }
+        ui.add_sized([width, 22.0], w)
+    });
+    r.inner.on_hover_text("Click to type a value, or drag").changed()
+}
+
+/// What the editor did this frame.
+#[derive(Default)]
+pub struct Outcome {
+    pub changed: bool,
+    pub reset: bool,
+}
+
+/// The editor for `cfg`, starting from `original` (the save state's own values). `cfg` is kept
+/// normalized; level, IV and EV changes work the stats out again.
+pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut MonConfig) -> Outcome {
+    let rules: EditRules = game.backend.edit_rules();
+    let mut out = Outcome::default();
+    let dvs = rules.uses_dvs();
+    // Columns: HP, Atk, Def, Spe, SpA, SpD (Generation 1: Spc) as indices into the stat arrays.
+    let cols: Vec<(usize, &str)> = if rules.split_special {
+        vec![(0, "HP"), (1, "Atk"), (2, "Def"), (3, "Spe"), (4, "SpA"), (5, "SpD")]
+    } else {
+        vec![(0, "HP"), (1, "Atk"), (2, "Def"), (3, "Spe"), (4, "Spc")]
+    };
+    let nature = cfg.nature.and_then(nature_effect);
+    let mut stats_by_hand = false;
+    let mut recompute = false;
+
+    // Level, item, ability and nature.
+    {
+        ui.horizontal_wrapped(|ui| {
+            theme::caption(ui, "Level");
+            let mut level = cfg.level as i64;
+            let r = ui.scope(|ui| {
+                if cfg.level != original.level {
+                    ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+                }
+                theme::stepper(ui, &mut level, 1..=100, "", "")
+            });
+            r.response.on_hover_text(format!("The stats are worked out again from the {} at the new level", if dvs { "DVs and stat exp" } else { "IVs, EVs and nature" }));
+            if r.inner && level as u8 != cfg.level {
+                cfg.level = level as u8;
+                recompute = true;
+            }
+            if rules.items {
+                ui.add_space(8.0);
+                theme::caption(ui, "Item");
+                let mut items: Vec<(u16, String)> = vec![(0, "(none)".into())];
+                items.extend(game.data.items.iter().enumerate().skip(1).filter(|(_, n)| !n.is_empty() && *n != "?" && !n.starts_with("???")).map(|(i, n)| (i as u16, display_name(n))));
+                let label = if cfg.item == 0 { "(none)".to_string() } else { display_name(game.data.item_name(cfg.item)) };
+                out.changed |= search_combo(ui, ui.id().with("item"), &label, &items, &mut cfg.item, 150.0, original.item);
+            }
+            if rules.abilities {
+                ui.add_space(8.0);
+                theme::caption(ui, "Ability");
+                let own = game.backend.species_abilities(cfg.species);
+                let mut list: Vec<(u16, String)> = own.iter().map(|&a| (a, display_name(game.data.ability_name(a)))).collect();
+                if rules.any_ability {
+                    let mut rest: Vec<(u16, String)> = game.data.abilities.iter().enumerate().skip(1).filter(|(i, n)| !n.is_empty() && !own.contains(&(*i as u16))).map(|(i, n)| (i as u16, display_name(n))).collect();
+                    rest.sort_by(|a, b| a.1.cmp(&b.1));
+                    list.extend(rest);
+                }
+                let label = display_name(game.data.ability_name(cfg.ability));
+                let r = search_combo(ui, ui.id().with("ability"), &label, &list, &mut cfg.ability, 130.0, original.ability);
+                out.changed |= r;
+                if !rules.any_ability {
+                    ui.label(egui::RichText::new("(the species' own)").size(11.5).color(theme::FAINT))
+                        .on_hover_text("Generation 3 stores which of the species' two abilities it has, so only those can be picked");
+                }
+            }
+            if let Some(n) = cfg.nature {
+                ui.add_space(8.0);
+                theme::caption(ui, "Nature");
+                let effect = match nature {
+                    Some((up, down)) => {
+                        const S: [&str; 5] = ["Atk", "Def", "Spe", "SpA", "SpD"];
+                        format!(" (+{} −{})", S[up], S[down])
+                    }
+                    None => String::new(),
+                };
+                ui.label(egui::RichText::new(format!("{}{effect}", NATURES[n as usize % 25])).size(12.5).color(theme::TEXT2))
+                    .on_hover_text("Set by the personality value, which also decides gender and ability, so it is not changed here");
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    // Stats, IVs and EVs: one column per stat.
+    let (iv_name, ev_name) = if dvs { ("DV", "Stat exp") } else { ("IV", "EV") };
+    egui::Grid::new(ui.id().with("stats")).num_columns(cols.len() + 1).spacing([6.0, 3.0]).show(ui, |ui| {
+        ui.label("");
+        for &(k, name) in &cols {
+            let tint = match nature {
+                Some((up, _)) if k >= 1 && up == k - 1 => theme::GOOD,
+                Some((_, down)) if k >= 1 && down == k - 1 => theme::BAD,
+                _ => theme::MUTED,
+            };
+            ui.label(egui::RichText::new(name).size(12.0).strong().color(tint));
+        }
+        ui.end_row();
+
+        ui.label(egui::RichText::new("Stat").size(12.0).color(theme::MUTED)).on_hover_text("Max HP and the stats as the party holds them (badge boosts come on top in battle). Typing one sets it as it is; changing an IV or EV works them all out again.");
+        for &(k, _) in &cols {
+            let max = if rules.generation <= 2 { 999 } else { 9999 };
+            if number(ui, &mut cfg.stats[k], 1..=max, original.stats[k], 46.0) {
+                if !rules.split_special && k == 4 {
+                    cfg.stats[5] = cfg.stats[4];
+                }
+                stats_by_hand = true;
+            }
+        }
+        ui.end_row();
+
+        ui.label(egui::RichText::new(iv_name).size(12.0).color(theme::MUTED))
+            .on_hover_text(if dvs { "0-15. The HP DV is made of the others' lowest bits, and Special is one DV." } else { "0-31." });
+        for &(k, _) in &cols {
+            if dvs && k == 0 {
+                ui.label(egui::RichText::new(cfg.ivs[0].to_string()).size(12.5).color(theme::FAINT)).on_hover_text("Follows from the other DVs");
+                continue;
+            }
+            if number(ui, &mut cfg.ivs[k], 0..=rules.iv_max, original.ivs[k], 46.0) {
+                recompute = true;
+            }
+        }
+        ui.end_row();
+
+        ui.label(egui::RichText::new(ev_name).size(12.0).color(theme::MUTED))
+            .on_hover_text(if dvs { "0-65535 per stat; Special is one value." } else { "0-255 per stat, 510 in all." });
+        for &(k, _) in &cols {
+            if number(ui, &mut cfg.evs[k], 0..=rules.ev_max, original.evs[k], 46.0) {
+                recompute = true;
+            }
+        }
+        ui.end_row();
+    });
+    if let Some(cap) = rules.ev_total {
+        let total: u32 = cfg.evs.iter().map(|&e| e as u32).sum();
+        if total > cap {
+            ui.label(egui::RichText::new(format!("EVs total {total}, more than the game's {cap}")).size(12.0).color(theme::WARN));
+        }
+    }
+    ui.add_space(4.0);
+
+    // Moves and PP.
+    let mut moves: Vec<(u16, String)> = vec![(0, "(none)".into())];
+    let mut named: Vec<(u16, String)> = game.data.moves.iter().skip(1).filter(|m| !m.name.is_empty()).map(|m| (m.id, display_name(&m.name))).collect();
+    named.sort_by(|a, b| a.1.cmp(&b.1));
+    moves.extend(named);
+    ui.horizontal(|ui| {
+        let gap = ui.spacing().item_spacing.x;
+        let w = ((ui.available_width() - 3.0 * gap) / 4.0).max(90.0);
+        for s in 0..4 {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                let label = if cfg.moves[s] == 0 { "(none)".to_string() } else { display_name(game.data.move_name(cfg.moves[s])) };
+                let before = cfg.moves[s];
+                // The first slot always holds a move.
+                let list = if s == 0 { &moves[1..] } else { &moves[..] };
+                if search_combo(ui, ui.id().with(("move", s)), &label, list, &mut cfg.moves[s], w - 8.0, original.moves[s]) {
+                    // A new move starts with its full PP (without PP Ups).
+                    cfg.pp[s] = if cfg.moves[s] == 0 { 0 } else { game.data.moves.get(cfg.moves[s] as usize).map(|m| m.pp).unwrap_or(0) };
+                    out.changed |= cfg.moves[s] != before;
+                }
+                if cfg.moves[s] != 0 {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("PP").size(12.0).color(theme::MUTED));
+                        out.changed |= number(ui, &mut cfg.pp[s], 0..=if dvs { 63 } else { 64 }, original.pp[s], 40.0);
+                    });
+                }
+            });
+        }
+    });
+
+    if recompute {
+        cfg.normalize(&rules);
+        cfg.stats = game.backend.calc_stats(cfg);
+        out.changed = true;
+    }
+    if stats_by_hand {
+        out.changed = true;
+    }
+    if out.changed {
+        cfg.normalize(&rules);
+    }
+    if cfg != original {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Changed values are in this colour; this variant's tests use them.").size(12.0).color(theme::ACCENT));
+            if ui.add(theme::ghost("Reset to the save state")).clicked() {
+                *cfg = original.clone();
+                out.reset = true;
+                out.changed = true;
+            }
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::game::{GameKind, GamePaths};
+
+    /// Lay out the editor for one frame without a window (games whose ROM is on this PC).
+    #[test]
+    fn the_editor_lays_out_for_every_generation() {
+        for kind in [GameKind::Red, GameKind::Crystal, GameKind::Emerald, GameKind::Platinum] {
+            let Ok(game) = Game::load(&GamePaths::for_game(kind)) else { continue };
+            let species = game.data.find_species(match kind {
+                GameKind::Red => "NIDOKING",
+                GameKind::Crystal => "JIGGLYPUFF",
+                _ => "SNORLAX",
+            });
+            let rules = game.backend.edit_rules();
+            let mut original = MonConfig {
+                species: species.unwrap(),
+                level: 50,
+                stats: [0; 6],
+                moves: [game.data.find_move("Tackle").unwrap().id, 0, 0, 0],
+                pp: [35, 0, 0, 0],
+                ivs: [rules.iv_max; 6],
+                evs: [0; 6],
+                item: 0,
+                ability: game.backend.species_abilities(species.unwrap()).first().copied().unwrap_or(0),
+                nature: (rules.generation >= 3).then_some(3),
+                form: 0,
+            };
+            original.normalize(&rules);
+            original.stats = game.backend.calc_stats(&original);
+            assert!(original.stats.iter().all(|&s| s > 0), "{kind:?}: {:?}", original.stats);
+            let mut cfg = original.clone();
+            cfg.ivs[1] = 0;
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = editor(ui, &game, &original, &mut cfg);
+                    assert!(!out.changed && !out.reset);
+                });
+            });
+        }
+    }
+}

@@ -1,0 +1,35 @@
+{
+  "id": 31,
+  "title": "when player's attack stage -2 -> use X move",
+  "description": "we need to conditionally be able to choose moves based on the current board state\n- if the player has certain stage modifiers, do x move\n- if the enemy has certain stage modifiers, do x move\n- if the weather is x, do y move\n- if player health is x%, do z move\netc",
+  "status": "fix-applied",
+  "created": "2026-10-06T02:11:07Z",
+  "updated": "2026-10-06T02:36:44Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Weepinbell L21 vs Rival ?",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "1000 battles, win rate 36.1%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 1000, Authentic RNG, seed 1, 24 threads",
+    "save_state": "A:\\Dropbox\\stp-projects\\programs\\supershuckie 2\\UserData\\Crystal-2026 v2.2.0.gbc-data\\save states\\weepinbell-rival2-lv21.save_state",
+    "screen": "2 Strategy",
+    "window": "1659×1162 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-06T02:11:07Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-10-06T02:36:44Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Interrupt rows reworded: \"when <condition> → use <move>\", the list called \"When … use\""
+    }
+  ]
+}

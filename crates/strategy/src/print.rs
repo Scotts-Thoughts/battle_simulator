@@ -49,10 +49,11 @@ impl Flag {
             Flag::AquaRing => "aqua_ring",
             Flag::Ingrain => "ingrain",
             Flag::Taunted => "taunted",
+            Flag::Bound => "bound",
         }
     }
 
-    pub const ALL: [Flag; 33] = [
+    pub const ALL: [Flag; 34] = [
         Flag::Reflect,
         Flag::LightScreen,
         Flag::Safeguard,
@@ -86,6 +87,7 @@ impl Flag {
         Flag::AquaRing,
         Flag::Ingrain,
         Flag::Taunted,
+        Flag::Bound,
     ];
 }
 
@@ -118,6 +120,8 @@ fn quantity(q: &Quantity, other_is_stage: bool) -> String {
         Quantity::MaxHp(w) => format!("{}.max_hp", who(*w)),
         Quantity::Stage(w, s) => format!("{}.{}", who(*w), s.name()),
         Quantity::Pp(m) => format!("my.pp({})", move_name(m)),
+        Quantity::FoePp(m) => format!("foe.pp({})", move_name(m)),
+        Quantity::WeatherTurns => "weather_turns".into(),
         Quantity::Turn => "turn".into(),
         Quantity::TurnsHere => "turns_here".into(),
         Quantity::Level(w) => format!("{}.level", who(*w)),
@@ -170,7 +174,7 @@ impl Display for Expr {
 
 impl Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let m = move_name(&self.action);
+        let m = self.moves().map(move_name).collect::<Vec<_>>().join(" / ");
         match &self.repeat {
             Repeat::Once => write!(f, "{m}"),
             Repeat::Times(n) => write!(f, "{m} x{n}"),
@@ -178,7 +182,11 @@ impl Display for Step {
             Repeat::UntilKo => write!(f, "{m} until KO"),
             Repeat::ToStage(None, n) => write!(f, "{m} to {n:+}"),
             Repeat::ToStage(Some(s), n) => write!(f, "{m} to {} {n:+}", s.name()),
+        }?;
+        if self.retrap {
+            write!(f, " retrap")?;
         }
+        Ok(())
     }
 }
 
@@ -187,7 +195,7 @@ impl Display for Section {
         let steps: Vec<String> = self.steps.iter().map(|s| s.to_string()).collect();
         // Steps with conditions go one per line; plain ones share a line.
         let simple = self.steps.iter().all(|s| !matches!(s.repeat, Repeat::Until(_)));
-        if self.interrupts.is_empty() && self.fallback.is_none() && simple {
+        if self.interrupts.is_empty() && self.fallback.is_none() && self.lose.is_empty() && simple {
             return writeln!(f, "{}: {}", self.target, steps.join(", "));
         }
         // The plan first, then the interrupts that can break into it.
@@ -205,12 +213,18 @@ impl Display for Section {
         if let Some(fb) = &self.fallback {
             writeln!(f, "  fallback: {}", move_name(fb))?;
         }
+        for r in &self.lose {
+            writeln!(f, "  lose when {}", r.cond)?;
+        }
         Ok(())
     }
 }
 
 impl Display for Strategy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for r in &self.lose {
+            writeln!(f, "lose when {}", r.cond)?;
+        }
         for s in &self.sections {
             write!(f, "{s}")?;
         }
@@ -237,10 +251,16 @@ mod tests {
     use crate::parse::parse;
 
     fn strip_lines(mut s: crate::ast::Strategy) -> crate::ast::Strategy {
+        for r in &mut s.lose {
+            r.line = 0;
+        }
         for sec in &mut s.sections {
             sec.line = 0;
             for i in &mut sec.interrupts {
                 i.line = 0;
+            }
+            for r in &mut sec.lose {
+                r.line = 0;
             }
             for st in &mut sec.steps {
                 st.line = 0;
@@ -256,6 +276,9 @@ mod tests {
             "Venusaur: Return, Rain Dance, Return, Return\nCharizard: Thunder until KO\n#3: Thunder x2\ndefault: Return\n",
             "Snorlax:\n  when (my.hp% < 50 or foe.status == slp) and not weather == rain: Rest\n  when foe.last_move != \"Body Slam\" and in_ko_range(any, crit): Rest\n  Curse to atk +6\n  fallback: Return\n",
             "Espeon:\n  when always_kos(Return, crit) and my.pp(Return) > 0 and turns_here >= 2: Return\n  Return\n",
+            "Ho-Oh:\n  Curse until foe.pp(Sunny Day) == 0 and weather != sun or weather == sun and weather_turns == 1\n  Return\n",
+            "Venusaur:\n  Curse / Protect until foe.pp(Sunny Day) == 0 and weather == none\n  Leech Seed / Protect / Toxic x2, Return\n",
+            "lose when my.hp% < 50 or my.flinched\nVenusaur:\n  Return\n  lose when foe.used(Sunny Day)\n  lose when my.spd <= -2\ndefault: Return\n",
         ];
         for t in texts {
             let a = strip_lines(parse(t).unwrap());

@@ -12,10 +12,12 @@
 //!
 //! A line ending in `Name:` (or `Name: steps`) at the start of a line opens a section; indented
 //! lines continue it. `when <condition>: Move` adds an interrupt (after the steps or before
-//! them), `fallback: Move` sets the fallback move, `lose when <condition>` counts the battle as
+//! them; `off when ...` keeps one but turns it off; before the first section: whichever enemy is
+//! out), `fallback: Move` sets the fallback move, `lose when <condition>` counts the battle as
 //! lost when the condition holds (before the first section: whichever enemy is out), anything
 //! else is a comma-separated list of steps. `#` starts a comment, except `#3:` which names an
-//! enemy party slot.
+//! enemy party slot. Before the first section, `learn Move over Move`, `learn Move in slot N` and
+//! `don't learn Move` say what to do when a level-up offers a move with every slot full.
 
 use crate::ast::*;
 use std::fmt;
@@ -84,7 +86,8 @@ fn section_header(line: &str, n: usize) -> Result<Option<(Target, String)>, Pars
     let Some(colon) = line.find(':') else { return Ok(None) };
     let name = line[..colon].trim();
     let rest = line[colon + 1..].trim().to_string();
-    if name.eq_ignore_ascii_case("when") || name.to_ascii_lowercase().starts_with("when ") {
+    let lower = name.to_ascii_lowercase();
+    if lower == "when" || lower.starts_with("when ") || lower.starts_with("off when") {
         return Ok(None);
     }
     if name.eq_ignore_ascii_case("fallback") {
@@ -116,9 +119,70 @@ fn loss_rule(body: &str, n: usize) -> Result<Option<LossRule>, ParseError> {
     Ok(Some(LossRule { cond: parse_expr(rest, n)?, line: n }))
 }
 
+/// `when <condition>: Move` (or `off when ...`, kept but turned off), if `body` is one.
+fn interrupt(body: &str, n: usize) -> Result<Option<Interrupt>, ParseError> {
+    let (body, off) = match body.get(..4) {
+        Some(p) if p.eq_ignore_ascii_case("off ") => (body[4..].trim_start(), true),
+        _ => (body, false),
+    };
+    let lower = body.to_ascii_lowercase();
+    if !(lower.starts_with("when ") || lower.starts_with("when(")) {
+        if off {
+            return err(n, "only an interrupt can be turned off: `off when <condition>: Move`");
+        }
+        return Ok(None);
+    }
+    let parts = split_top_level(&body[4..], ':');
+    if parts.len() != 2 {
+        return err(n, "an interrupt looks like `when <condition>: Move`");
+    }
+    let cond = parse_expr(parts[0].trim(), n)?;
+    let action = parts[1].trim();
+    if action.is_empty() || action.contains(',') {
+        return err(n, "an interrupt uses exactly one move");
+    }
+    Ok(Some(Interrupt { cond, action: MoveRef::action(action), off, line: n }))
+}
+
+/// `learn Move over Move`, `learn Move in slot N` or `don't learn Move`, if `body` is one.
+fn learn_rule(body: &str, n: usize) -> Result<Option<LearnRule>, ParseError> {
+    let lower = body.to_ascii_lowercase();
+    if let Some(p) = ["don't learn ", "dont learn ", "don’t learn ", "skip "].iter().find(|p| lower.starts_with(*p)) {
+        let mv = body[p.len()..].trim();
+        if mv.is_empty() {
+            return err(n, "write `don't learn Move`");
+        }
+        return Ok(Some(LearnRule { mv: MoveRef::new(mv), slot: LearnSlot::Skip, line: n }));
+    }
+    let Some(rest) = lower.strip_prefix("learn ").map(|_| body[6..].trim()) else { return Ok(None) };
+    let rest_lower = rest.to_ascii_lowercase();
+    let usage = "write `learn Move over Move`, `learn Move in slot N` or `don't learn Move`";
+    if let Some(pos) = find_word(&rest_lower, "over") {
+        let (mv, old) = (rest[..pos].trim(), rest[pos + 4..].trim());
+        if mv.is_empty() || old.is_empty() {
+            return err(n, usage);
+        }
+        return Ok(Some(LearnRule { mv: MoveRef::new(mv), slot: LearnSlot::Over(MoveRef::new(old)), line: n }));
+    }
+    if let Some(pos) = find_word(&rest_lower, "in slot").or_else(|| find_word(&rest_lower, "slot")) {
+        let mv = rest[..pos].trim();
+        let num = rest_lower[pos..].trim_start_matches("in slot").trim_start_matches("slot").trim();
+        if mv.is_empty() {
+            return err(n, usage);
+        }
+        return match num.parse::<u8>() {
+            Ok(s) if (1..=4).contains(&s) => Ok(Some(LearnRule { mv: MoveRef::new(mv), slot: LearnSlot::Slot(s), line: n })),
+            _ => err(n, format!("`{num}` is not a move slot (1 to 4)")),
+        };
+    }
+    err(n, usage)
+}
+
 pub fn parse(text: &str) -> Result<Strategy, ParseError> {
     let mut sections: Vec<Section> = Vec::new();
     let mut lose: Vec<LossRule> = Vec::new();
+    let mut interrupts: Vec<Interrupt> = Vec::new();
+    let mut learn: Vec<LearnRule> = Vec::new();
     // Notepad and PowerShell save UTF-8 with a byte-order mark.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (i, raw) in text.lines().enumerate() {
@@ -139,10 +203,24 @@ pub fn parse(text: &str) -> Result<Strategy, ParseError> {
         if body.is_empty() {
             continue;
         }
-        if sections.is_empty()
-            && let Some(rule) = loss_rule(&body, n)?
-        {
-            lose.push(rule);
+        if sections.is_empty() {
+            if let Some(rule) = loss_rule(&body, n)? {
+                lose.push(rule);
+                continue;
+            }
+            if let Some(int) = interrupt(&body, n)? {
+                interrupts.push(int);
+                continue;
+            }
+        }
+        if let Some(rule) = learn_rule(&body, n)? {
+            if !sections.is_empty() {
+                return err(n, "learning a move is for the whole battle: put the `learn` line before the first section");
+            }
+            if learn.iter().any(|r| r.mv.name.eq_ignore_ascii_case(&rule.mv.name)) {
+                return err(n, format!("{} has two `learn` lines", rule.mv.name));
+            }
+            learn.push(rule);
             continue;
         }
         let Some(section) = sections.last_mut() else {
@@ -158,7 +236,7 @@ pub fn parse(text: &str) -> Result<Strategy, ParseError> {
             return err(s.line, format!("`{}` has no steps (it needs at least one move)", s.target));
         }
     }
-    Ok(Strategy { sections, lose })
+    Ok(Strategy { sections, lose, interrupts, learn })
 }
 
 fn parse_body(section: &mut Section, body: &str, n: usize) -> Result<(), ParseError> {
@@ -166,28 +244,18 @@ fn parse_body(section: &mut Section, body: &str, n: usize) -> Result<(), ParseEr
         section.lose.push(rule);
         return Ok(());
     }
-    let lower = body.to_ascii_lowercase();
-    if lower.starts_with("when ") || lower.starts_with("when(") {
-        let rest = &body[4..];
-        let parts = split_top_level(rest, ':');
-        if parts.len() != 2 {
-            return err(n, "an interrupt looks like `when <condition>: Move`");
-        }
-        let cond = parse_expr(parts[0].trim(), n)?;
-        let action = parts[1].trim();
-        if action.is_empty() || action.contains(',') {
-            return err(n, "an interrupt uses exactly one move");
-        }
-        section.interrupts.push(Interrupt { cond, action: MoveRef::new(action), line: n });
+    if let Some(int) = interrupt(body, n)? {
+        section.interrupts.push(int);
         return Ok(());
     }
+    let lower = body.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("fallback")
         && rest.trim_start().starts_with(':') {
             let mv = body[body.find(':').unwrap() + 1..].trim();
             if mv.is_empty() {
                 return err(n, "`fallback:` needs a move");
             }
-            section.fallback = Some(MoveRef::new(mv));
+            section.fallback = Some(MoveRef::action(mv));
             return Ok(());
         }
     for part in split_top_level(body, ',') {
@@ -221,7 +289,7 @@ fn step_moves(names: &str, repeat: Repeat, n: usize) -> Result<Step, ParseError>
         if name.is_empty() {
             return err(n, "write `Move / Move` to use moves in turn");
         }
-        moves.push(MoveRef::new(name));
+        moves.push(MoveRef::action(name));
     }
     let action = moves.remove(0);
     Ok(Step { action, alternate: moves, repeat, retrap: false, line: n })
@@ -532,6 +600,11 @@ impl P<'_> {
         }
         let mut args = vec![self.move_arg()?];
         loop {
+            // `50%`: a percentage argument.
+            if matches!(self.peek(), Some(Tok::Percent)) {
+                self.pos += 1;
+                args.last_mut().unwrap().push('%');
+            }
             match self.next() {
                 Some(Tok::Comma) => args.push(self.move_arg()?),
                 Some(Tok::RParen) => break,
@@ -573,15 +646,29 @@ impl P<'_> {
             "foes_left" => return Ok(Term::Quantity(Quantity::FoesLeft)),
             "weather" => return Ok(Term::Weather(())),
             "weather_turns" => return Ok(Term::Quantity(Quantity::WeatherTurns)),
+            "outspeeds" | "outspeed" => return Ok(Term::Bool(Expr::Outspeeds(Who::Me))),
             "in_ko_range" | "can_ko" | "always_kos" => {
                 let args = self.call_args()?;
-                let crit = match args.get(1).map(|s| s.to_ascii_lowercase()) {
-                    None => false,
-                    Some(s) if s == "crit" => true,
-                    Some(s) if s == "nocrit" || s == "no_crit" => false,
-                    Some(s) => return self.fail(format!("`{s}`: the second argument can only be `crit`")),
-                };
-                if args.len() > 2 {
+                let (mut crit, mut chance) = (false, None);
+                for a in &args[1..] {
+                    let a = a.to_ascii_lowercase();
+                    if a == "crit" {
+                        crit = true;
+                    } else if a == "nocrit" || a == "no_crit" {
+                        crit = false;
+                    } else if lw == "can_ko"
+                        && let Some(n) = a.strip_suffix('%').and_then(|n| n.trim().parse::<u8>().ok())
+                        && n <= 100
+                        && chance.is_none()
+                    {
+                        chance = Some(n);
+                    } else if lw == "can_ko" {
+                        return self.fail(format!("`{a}`: after the move, `can_ko` takes only `crit` and a chance like `50%`"));
+                    } else {
+                        return self.fail(format!("`{a}`: the second argument can only be `crit`"));
+                    }
+                }
+                if args.len() > 3 || (lw != "can_ko" && args.len() > 2) {
                     return self.fail("too many arguments");
                 }
                 if lw == "in_ko_range" {
@@ -591,7 +678,8 @@ impl P<'_> {
                 if args[0].eq_ignore_ascii_case("any") {
                     return self.fail(format!("`{lw}` needs a move of yours"));
                 }
-                return Ok(Term::Bool(Expr::CanKo { mv: MoveRef::new(&args[0]), crit, always: lw == "always_kos" }));
+                let chance = if lw == "always_kos" { 100 } else { chance.unwrap_or(0) };
+                return Ok(Term::Bool(Expr::CanKo { mv: MoveRef::new(&args[0]), crit, chance }));
             }
             _ => {}
         }
@@ -615,6 +703,7 @@ impl P<'_> {
             "level" | "lv" => Term::Quantity(Quantity::Level(who)),
             "status" => Term::Status(who),
             "last_move" => Term::LastMove(who),
+            "outspeeds" | "outspeed" => Term::Bool(Expr::Outspeeds(who)),
             "pp" => {
                 let args = self.call_args()?;
                 if args.len() != 1 {
@@ -808,10 +897,40 @@ Blastoise: Return
         assert_eq!(parse_expr("not foe.light_screen", 1).unwrap(), Expr::Not(Box::new(Expr::Flag(Who::Foe, Flag::LightScreen))));
         assert_eq!(
             parse_expr("can_ko(Return)", 1).unwrap(),
-            Expr::CanKo { mv: MoveRef::new("Return"), crit: false, always: false }
+            Expr::CanKo { mv: MoveRef::new("Return"), crit: false, chance: 0 }
         );
+        assert_eq!(
+            parse_expr("can_ko(Return, 50%)", 1).unwrap(),
+            Expr::CanKo { mv: MoveRef::new("Return"), crit: false, chance: 50 }
+        );
+        assert_eq!(
+            parse_expr("can_ko(\"Body Slam\", crit, 75 %)", 1).unwrap(),
+            Expr::CanKo { mv: MoveRef::new("Body Slam"), crit: true, chance: 75 }
+        );
+        assert_eq!(parse_expr("outspeeds", 1).unwrap(), Expr::Outspeeds(Who::Me));
+        assert_eq!(parse_expr("my.outspeed", 1).unwrap(), Expr::Outspeeds(Who::Me));
+        assert_eq!(parse_expr("not foe.outspeeds", 1).unwrap(), Expr::Not(Box::new(Expr::Outspeeds(Who::Foe))));
+        assert_eq!(parse_expr("always_kos(Return)", 1).unwrap(), Expr::CanKo { mv: MoveRef::new("Return"), crit: false, chance: 100 });
+        assert!(parse_expr("can_ko(Return, 150%)", 1).is_err());
+        assert!(parse_expr("always_kos(Return, 50%)", 1).is_err());
+        assert!(parse_expr("in_ko_range(any, 50%)", 1).is_err());
         assert!(parse_expr("my.hp% <", 1).is_err());
         assert!(parse_expr("foe.bogus", 1).is_err());
+    }
+
+    #[test]
+    fn mimic_names_the_move_to_copy() {
+        let s = parse("Spearow:
+  Mimic(Leer) x2, Mimic(\"Body Slam\") until KO
+  when foe.used(Peck): Mimic( Peck )
+").unwrap();
+        let sec = &s.sections[0];
+        let copied = |m: &MoveRef| (m.name.clone(), m.copies.as_ref().map(|c| c.name.clone()));
+        assert_eq!(copied(&sec.steps[0].action), ("Mimic".into(), Some("Leer".into())));
+        assert_eq!(sec.steps[0].repeat, Repeat::Times(2));
+        assert_eq!(copied(&sec.steps[1].action), ("Mimic".into(), Some("Body Slam".into())));
+        assert_eq!(copied(&sec.interrupts[0].action), ("Mimic".into(), Some("Peck".into())));
+        assert_eq!(copied(&parse("Spearow: Mimic").unwrap().sections[0].steps[0].action), ("Mimic".into(), None));
     }
 
     #[test]
@@ -853,6 +972,41 @@ Blastoise: Return
         assert_eq!(s.sections[0].lose.iter().map(|r| r.cond.to_string()).collect::<Vec<_>>(), ["foe.used(Sunny Day)", "my.status == par"]);
         assert!(s.sections[1].lose.is_empty());
         assert!(parse("lose when\nPikachu: Return").is_err());
+    }
+
+    #[test]
+    fn learn_rules() {
+        let s = parse("learn Thunderbolt over Tail Whip\nLEARN Body Slam in slot 3\nlearn Agility slot 1\ndon't learn Light Screen\nskip Thunder\nPikachu: Thunderbolt\n").unwrap();
+        let got: Vec<(String, LearnSlot)> = s.learn.iter().map(|r| (r.mv.name.clone(), r.slot.clone())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Thunderbolt".into(), LearnSlot::Over(MoveRef::new("Tail Whip"))),
+                ("Body Slam".into(), LearnSlot::Slot(3)),
+                ("Agility".into(), LearnSlot::Slot(1)),
+                ("Light Screen".into(), LearnSlot::Skip),
+                ("Thunder".into(), LearnSlot::Skip),
+            ]
+        );
+        assert_eq!(s.learn[1].line, 2);
+        for bad in ["learn Thunderbolt in slot 5\nPikachu: Tackle", "learn Thunderbolt\nPikachu: Tackle", "learn over Tackle\nPikachu: Tackle", "learn Thunder over Tackle\nlearn thunder in slot 1\nPikachu: Tackle"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        // Only before the first section.
+        let e = parse("Pikachu:\n  Tackle\n  learn Thunderbolt over Tackle\n").unwrap_err();
+        assert_eq!(e.line, 3);
+        let mut s = s;
+        for (r, id) in s.learn.iter_mut().zip([10, 11, 12, 13, 14]) {
+            r.mv.id = id;
+        }
+        if let LearnSlot::Over(m) = &mut s.learn[0].slot {
+            m.id = 39;
+        }
+        assert_eq!(s.learn_slot(10, [33, 39, 0, 0]), Some(1));
+        assert_eq!(s.learn_slot(10, [33, 45, 0, 0]), None, "the move to forget is gone");
+        assert_eq!(s.learn_slot(11, [33, 45, 1, 2]), Some(2));
+        assert_eq!(s.learn_slot(13, [33, 45, 1, 2]), None);
+        assert_eq!(s.learn_slot(99, [33, 45, 1, 2]), None, "no rule: not learned");
     }
 
     #[test]

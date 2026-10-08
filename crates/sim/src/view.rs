@@ -103,9 +103,18 @@ impl strategy::BattleView for View<'_> {
         moves.into_iter().any(|m| self.range(Who::Foe, m, crit).total_max() >= hp)
     }
 
-    fn i_can_ko_foe(&self, mv: u16, crit: bool, always: bool) -> bool {
+    fn speed_order(&self) -> std::cmp::Ordering {
+        self.game.backend.speed_order(self.state)
+    }
+
+    fn i_can_ko_foe(&self, mv: u16, crit: bool, chance: u8) -> bool {
         let hp = self.state.foe.hp as u32;
         let r = self.range(Who::Me, mv, crit);
-        if always { r.total_min() >= hp } else { r.total_max() >= hp }
+        match chance {
+            0 => r.total_max() >= hp,
+            100.. => r.total_min() >= hp,
+            // A hair of slack so that e.g. exactly 1/2 counts as 50%.
+            c => r.ko_chance(hp) * 100.0 + 1e-9 >= c as f64,
+        }
     }
 }

@@ -526,3 +526,43 @@ fn platinum_configured_pokemon_reaches_the_battle() {
     assert!(p2.mon_note.is_some(), "the snapshot's battle data needed patching");
     assert_eq!((p2.info.me.level, p2.info.me.moves, p2.info.me.max_hp, p2.info.me.item, p2.info.me.stats), (cfg.level, cfg.moves, cfg.stats[0], cfg.item, p.info.me.stats));
 }
+
+/// Picnicker Diana's lone Bidoof, with your battler given `moves` with `pp` and the Attack and
+/// Defense given, at the top of turn 1; it always moves first. Then one battle.
+fn diana_with(game: &Game, moves: [&str; 4], pp: [u8; 4], attack: u16, defense: u16) -> Option<sim::RunRecord> {
+    let state = fixture("platinum-picnicker-diana.save_state")?;
+    let p = sim::prepare(game, &state, &Default::default()).unwrap();
+    let syms = gen4::Syms::load(&game.paths.sym).unwrap();
+    let a = gen4::Addrs::resolve(&syms, gen4::Version::Platinum).unwrap();
+    let mut m = game.machine(MachineKind::Nds).unwrap();
+    m.restore(&p.snapshot);
+    let n = m.as_any_mut().downcast_mut::<Nds>().unwrap();
+    let ptrs = gen4::state::battle_ptrs(n, &a).unwrap();
+    let mon = ptrs.ctx + gen4::addrs::CTX_BATTLE_MONS;
+    for (k, name) in moves.iter().enumerate() {
+        let id = if name.is_empty() { 0 } else { game.data.find_move(name).unwrap().id };
+        n.write_u16(mon + 0x0C + 2 * k as u32, id);
+        n.write_u8(mon + 0x2C + k as u32, pp[k]);
+    }
+    n.write_u16(mon + 0x02, attack);
+    n.write_u16(mon + 0x04, defense);
+    n.write_u16(mon + 0x06, 999); // Speed
+    let info = game.backend.battle_info(m.as_ref());
+    let snapshot = m.save_state();
+    let (s, _) = sim::load_strategy(&format!("default: {}", moves[0]), game, &info).unwrap();
+    let driver = Driver { game, strategy: &s, snapshot: &snapshot, machine: MachineKind::Nds, config: RunConfig::default(), master_seed: 11 };
+    Some(driver.run(driver.emulator().as_mut(), 0, None))
+}
+
+/// With no PP at all the game uses Struggle from turn 1 (and wins with it here); with only Splash
+/// left to use, the battle is lost out of attacks, before Struggle.
+#[test]
+fn platinum_out_of_moves_is_reported() {
+    let Some(game) = game(GameKind::Platinum) else { return };
+    let Some(r) = diana_with(&game, ["THUNDER", "", "", ""], [0; 4], 999, 999) else { return };
+    assert_eq!((r.outcome, r.out_of_attacks, r.struggled), (Outcome::Win, Some(1), Some(1)));
+    assert_eq!(r.log[0].my_move, game.data.find_move("STRUGGLE").unwrap().id, "the log shows the move the game used");
+    let Some(r) = diana_with(&game, ["TACKLE", "SPLASH", "", ""], [0, 40, 0, 0], 1, 1) else { return };
+    assert_eq!((r.outcome, r.out_of_attacks, r.struggled), (Outcome::Loss, Some(1), None));
+    assert!(r.lost_out_of_attacks());
+}

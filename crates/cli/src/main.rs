@@ -57,6 +57,9 @@ struct SetupArgs {
     /// Buttons pressed to start the battle, comma-separated (default: a).
     #[arg(long, default_value = "a")]
     opener: String,
+    /// Your Pokémon's experience points (within its level; `inspect` shows the range).
+    #[arg(long)]
+    exp: Option<u32>,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -256,7 +259,19 @@ fn setup_options(s: &SetupArgs) -> Result<SetupOptions> {
 
 fn load_prepared(game: &Game, s: &SetupArgs) -> Result<Prepared> {
     let state = sim::read_state(&s.state)?;
-    let p = prepare(game, &state, &setup_options(s)?).with_context(|| format!("preparing {}", s.state.display()))?;
+    let mut opts = setup_options(s)?;
+    let mut p = prepare(game, &state, &opts).with_context(|| format!("preparing {}", s.state.display()))?;
+    if let Some(exp) = s.exp {
+        let Some(mut cfg) = p.lead.clone() else { bail!("--exp: this state's Pokémon cannot be changed") };
+        if let Some((lo, hi)) = game.backend.exp_range(cfg.species, cfg.form, cfg.level)
+            && !(lo..=hi).contains(&exp)
+        {
+            bail!("--exp {exp}: a level {} {} has {lo} to {hi}", cfg.level, game.data.species_name(cfg.species));
+        }
+        cfg.exp = Some(exp);
+        opts.mon = Some(cfg);
+        p = prepare(game, &state, &opts).with_context(|| format!("preparing {}", s.state.display()))?;
+    }
     if p.started_mid_battle {
         eprintln!(
             "note: this state was saved during the battle, so the enemy's first move is already chosen and \
@@ -325,6 +340,11 @@ fn print_battle(game: &Game, info: &BattleInfo) {
                 d.accuracy
             );
         }
+    }
+    let learns: Vec<String> =
+        game.backend.learnset(me.species, 0).iter().filter(|&&(l, _)| l > me.level).map(|&(l, m)| format!("L{l} {}", mv(game, m))).collect();
+    if !learns.is_empty() {
+        println!("  learns next: {}", learns.join(", "));
     }
     println!("Party size {}; badges: {}", info.my_party_size, info.badges);
 }
@@ -395,6 +415,9 @@ fn print_summary(game: &Game, strat: &strategy::Strategy, records: &[RunRecord],
         if run.turbo {
             base += " --turbo";
         }
+        if let Some(exp) = run.setup.exp {
+            base += &format!(" --exp {exp}");
+        }
         for e in &s.examples {
             println!("  {:<48} run {:>6}, turn {}", e.label, e.run, e.key_turn);
             println!("      {base} --index {} --watch --turn {}", e.run, e.key_turn);
@@ -408,6 +431,19 @@ fn print_summary(game: &Game, strat: &strategy::Strategy, records: &[RunRecord],
     }
     if s.runs_with_fallbacks > 0 {
         println!("\nRuns where a planned move was unusable and another was used: {}", s.runs_with_fallbacks);
+    }
+    if s.out_of_attacks_losses > 0 {
+        println!("Losses after running out of damaging moves, before using Struggle: {}", s.out_of_attacks_losses);
+    }
+    if s.struggle_wins + s.struggle_losses > 0 {
+        println!("Battles that came to Struggle: {} won, {} lost", s.struggle_wins, s.struggle_losses);
+    }
+    if !s.level_ups.is_empty() {
+        println!("\nLevel-ups (in how many battles; the turn of the knockout):");
+        for c in &s.level_ups {
+            let turns = if c.turns.0 == c.turns.1 { format!("turn {}", c.turns.0) } else { format!("turns {}-{}", c.turns.0, c.turns.1) };
+            println!("  {:<64} {:>6}  ({turns}; {} won, {} lost)", c.label, c.count, c.wins, c.losses);
+        }
     }
     if !s.hp_left_histogram.is_empty() {
         println!("\nHP left after wins:");
@@ -435,6 +471,10 @@ fn print_summary(game: &Game, strat: &strategy::Strategy, records: &[RunRecord],
 
 fn print_log(game: &Game, rec: &RunRecord) {
     for t in &rec.log {
+        // A level-up shows before the first turn after the knockout that brought it.
+        for l in rec.level_ups.iter().filter(|l| l.turn + 1 == t.turn) {
+            println!("           ** {}", sim::stats::level_up_text(game, l));
+        }
         let st = |s: &str| if s == "none" { String::new() } else { format!(" {s}") };
         println!(
             "Turn {:>3} vs #{} {:<10} me {:>3} HP{:<4} foe {:>3} HP{:<4} | me: {:<13} foe: {:<13} {}",
@@ -546,6 +586,16 @@ fn real_main() -> Result<()> {
             let p = sim::prepare::prepare_loaded(&game, emu.as_mut(), machine, &setup_options(&setup)?)?;
             println!("Battle started after {} frames of opening.\n", p.opening_frames);
             print_battle(&game, &p.info);
+            if let Some(c) = &p.lead
+                && let Some(exp) = c.exp
+            {
+                let range = game.backend.exp_range(c.species, c.form, c.level);
+                let next = match range {
+                    Some((lo, hi)) if c.level < 100 => format!(" (level {} has {lo} to {hi}; {} more to level {})", c.level, hi + 1 - exp, c.level + 1),
+                    _ => String::new(),
+                };
+                println!("Experience: {exp}{next}");
+            }
         }
         Cmd::Check { setup, strategy } => {
             let p = load_prepared(&game, &setup)?;

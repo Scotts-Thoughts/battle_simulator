@@ -16,8 +16,13 @@ pub enum Screen {
     BattleMenu { cursor: Option<u8> },
     /// The move list. Cursor: slot 0-3.
     MoveMenu { cursor: Option<u8> },
+    /// The player's Mimic: "WHICH TECHNIQUE?" over the enemy's moves. Cursor: slot 0-3.
+    MimicMenu { cursor: Option<u8> },
     /// A YES/NO box, with the text above it. `yes_selected` is where the cursor is.
     YesNo { text: String, yes_selected: bool },
+    /// "Which move should be forgotten?" over a list of the learning Pokémon's moves. Cursor:
+    /// slot 0-3.
+    ForgetMenu { cursor: Option<u8> },
     Other,
 }
 
@@ -79,6 +84,18 @@ impl Tilemap {
         if self.has(1, 9, "TYPE/") {
             let cursor = (0..4).find(|&i| self.at(5, 13 + i) == CURSOR);
             return Screen::MoveMenu { cursor: cursor.map(|c| c as u8) };
+        }
+        // Mimic's list of the enemy's moves: a box from (0,7), moves at (2, 8..11), cursor in
+        // column 1, "WHICH TECHNIQUE?" in the text box.
+        if self.at(0, 7) == 0x79 && self.textbox().contains("WHICH TECHNIQUE?") {
+            let cursor = (0..4).find(|&i| self.at(1, 8 + i) == CURSOR);
+            return Screen::MimicMenu { cursor: cursor.map(|c| c as u8) };
+        }
+        // The move to forget for a new one (`LearnMove`'s `TryingToLearn`): a box from (4,7),
+        // moves at (6, 8..11), cursor in column 5, "Which move should be forgotten?" below.
+        if self.at(4, 7) == 0x79 && self.textbox().to_ascii_lowercase().contains("forgotten") {
+            let cursor = (0..4).find(|&i| self.at(5, 8 + i) == CURSOR);
+            return Screen::ForgetMenu { cursor: cursor.map(|c| c as u8) };
         }
         // Yes/no box: YES and NO one above the other with a cursor beside one of them.
         for y in 0..HEIGHT - 2 {

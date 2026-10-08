@@ -128,6 +128,7 @@ pub fn read_party(b: &[u8], l: &Layout) -> MonConfig {
     MonConfig {
         species: b[0] as u16,
         level: b[l.level],
+        exp: Some(u32::from_be_bytes([0, b[l.exp], b[l.exp + 1], b[l.exp + 2]])),
         stats: [w(b, l.max_hp), s[0], s[1], s[2], s[3], s[4]],
         moves: std::array::from_fn(|k| b[l.moves + k] as u16),
         pp: std::array::from_fn(|k| b[l.pp + k] & 0x3F),
@@ -140,8 +141,9 @@ pub fn read_party(b: &[u8], l: &Layout) -> MonConfig {
     }
 }
 
-/// Write `cfg` over a party struct. Current HP stays full if it was, else is kept within the new
-/// maximum. A changed level comes with `exp`, the experience to go with it.
+/// Write `cfg` over a party struct, with `exp` experience points (see
+/// [`crate::edit::exp_to_write`]). Current HP stays full if it was, else is kept within the new
+/// maximum.
 pub fn write_party(b: &mut [u8], l: &Layout, cfg: &MonConfig, exp: u32) {
     let old = read_party(b, l);
     if cfg.level != old.level {
@@ -149,8 +151,8 @@ pub fn write_party(b: &mut [u8], l: &Layout, cfg: &MonConfig, exp: u32) {
         if let Some(i) = l.box_level {
             b[i] = cfg.level;
         }
-        b[l.exp..l.exp + 3].copy_from_slice(&exp.min(0xFF_FFFF).to_be_bytes()[1..]);
     }
+    b[l.exp..l.exp + 3].copy_from_slice(&exp.min(0xFF_FFFF).to_be_bytes()[1..]);
     if let Some(i) = l.item {
         b[i] = cfg.item as u8;
     }
@@ -225,7 +227,7 @@ mod tests {
             cfg.level = 52;
             write_party(&mut b, l, &cfg, 140_608);
             let back = read_party(&b, l);
-            assert_eq!((back.level, &b[l.exp..l.exp + 3]), (52, &[0x02, 0x25, 0x40][..]));
+            assert_eq!((back.level, &b[l.exp..l.exp + 3], back.exp), (52, &[0x02, 0x25, 0x40][..], Some(140_608)));
             assert!(l.box_level.is_none_or(|i| b[i] == 52));
             assert_eq!(back.ivs, [hp_dv(15, 14, 13, 12), 15, 14, 13, 12, 12]);
             assert_eq!((back.moves, back.pp, back.evs, back.stats), (cfg.moves, cfg.pp, cfg.evs, cfg.stats));

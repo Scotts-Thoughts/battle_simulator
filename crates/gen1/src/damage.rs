@@ -46,16 +46,19 @@ impl KnownIds {
 }
 
 /// The damage one use of a move can do.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DamageRange {
     pub min: u16,
     pub max: u16,
     pub hits: (u8, u8),
     pub ohko: bool,
+    /// Every damage the roll can produce, equally likely (every hit of a multi-hit move does the
+    /// first hit's damage).
+    pub rolls: Vec<u16>,
 }
 
 impl DamageRange {
-    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false };
+    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false, rolls: Vec::new() };
 }
 
 /// One attack: who hits whom with what.
@@ -191,7 +194,7 @@ impl Attack<'_> {
     pub fn range(&self, move_id: u8, crit: bool) -> Result<DamageRange> {
         is_supported(self.rom, self.ids, move_id)?;
         let m = &self.rom.moves[move_id as usize];
-        let fixed = |v: u16| DamageRange { min: v, max: v, hits: (1, 1), ohko: false };
+        let fixed = |v: u16| DamageRange { min: v, max: v, hits: (1, 1), ohko: false, rolls: vec![v] };
         match m.effect {
             // Set-damage moves skip the formula and the type chart altogether.
             effect::SPECIAL_DAMAGE => {
@@ -220,7 +223,7 @@ impl Attack<'_> {
             effect::ATTACK_TWICE | effect::TWINEEDLE => (2, 2),
             _ => (1, 1),
         };
-        Ok(DamageRange { min, max, hits, ohko: false })
+        Ok(DamageRange { min, max, hits, ohko: false, rolls: Self::rolls(pre) })
     }
 
     /// Every damage value the roll can produce from a pre-roll value, one per roll 217..=255.

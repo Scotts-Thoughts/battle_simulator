@@ -687,11 +687,6 @@ impl Gen4 {
         out
     }
 
-    /// The least experience a species (in a form) has at `level`.
-    fn exp_at_level(&self, species: u16, form: u8, level: u8) -> u32 {
-        self.data.species_info(species, form).map(|s| self.data.exp_at_level(s.growth_rate, level)).unwrap_or(0)
-    }
-
     /// The first Pokémon of a party able to fight (HP left, not an egg): its slot and data.
     fn lead_of(&self, mem: &impl NdsMem, party: u32) -> Option<(u32, Mon)> {
         let n = mem.read_u32(party + PARTY_COUNT).min(6);
@@ -1104,9 +1099,21 @@ impl Backend for Gen4 {
         let attack = Attack::new(&self.data, st, if attacker == Who::Me { 0 } else { 1 });
         let clamp = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
         match attack.range(move_id, crit) {
-            Ok(r) => DamageRange { min: clamp(r.min), max: clamp(r.max), hits: r.hits, ohko: r.ohko },
+            Ok(r) => DamageRange {
+                min: clamp(r.min),
+                max: clamp(r.max),
+                hits: r.hits,
+                ohko: r.ohko,
+                rolls: r.rolls.into_iter().map(clamp).collect(),
+                same_roll_each_hit: false,
+            },
             Err(_) => DamageRange::NONE,
         }
+    }
+
+    fn speed_order(&self, state: &BattleState) -> std::cmp::Ordering {
+        let Some(st) = state.raw.downcast_ref::<Snapshot>() else { return std::cmp::Ordering::Equal };
+        gen4::damage::speed_order(&self.data, st)
     }
 
     fn calibrate(&self, driver: &Driver, runs: u64, threads: usize) -> Result<Calibration> {
@@ -1242,6 +1249,7 @@ impl Backend for Gen4 {
             evs: mon.evs.map(|e| e as u16),
             item: mon.item,
             ability: mon.ability as u16,
+            exp: Some(mon.exp),
             nature: Some(gen4::mon::nature_of(mon.personality)),
             form: mon.form,
         })
@@ -1253,6 +1261,14 @@ impl Backend for Gen4 {
         gen4::mon::calc_stats(info.stats, cfg.ivs, cfg.evs.map(|e| e.min(255) as u8), cfg.level, cfg.nature.unwrap_or(0), shedinja)
     }
 
+    fn exp_at_level(&self, species: u16, form: u8, level: u8) -> Option<u32> {
+        self.data.species_info(species, form).map(|s| self.data.exp_at_level(s.growth_rate, level))
+    }
+
+    fn learnset(&self, species: u16, form: u8) -> Vec<(u8, u16)> {
+        self.data.learnset(species, form).to_vec()
+    }
+
     fn species_abilities(&self, species: u16) -> Vec<u16> {
         let a = self.data.species_info(species, 0).map(|s| s.abilities).unwrap_or_default();
         if a[1] != 0 && a[1] != a[0] { vec![a[0] as u16, a[1] as u16] } else { vec![a[0] as u16] }
@@ -1262,7 +1278,7 @@ impl Backend for Gen4 {
         let n = nds_mut(m);
         let parties = self.player_parties(&*n);
         let Some((_, lead)) = parties.iter().find_map(|&p| self.lead_of(&*n, p)) else { bail!("the party has no Pokémon able to fight") };
-        let exp = self.exp_at_level(cfg.species, cfg.form, cfg.level);
+        let range = self.exp_range(cfg.species, cfg.form, cfg.level);
         // The same Pokémon in every copy of the party.
         for party in parties {
             let Some((slot, old)) = self.lead_of(&*n, party).filter(|(_, m)| m.personality == lead.personality && m.species == lead.species) else { continue };
@@ -1273,7 +1289,7 @@ impl Backend for Gen4 {
             let edit = MonEdit {
                 item: cfg.item,
                 ability: cfg.ability as u8,
-                exp: if cfg.level == old.level { old.exp } else { exp },
+                exp: crate::edit::exp_to_write(cfg, old.level, old.exp, range),
                 evs: cfg.evs.map(|e| e.min(255) as u8),
                 moves: cfg.moves,
                 pp: cfg.pp,
@@ -1329,7 +1345,9 @@ impl Backend for Gen4 {
         b[0x27] = lead.ability as u8;
         if lead.level != now.level {
             b[0x34] = lead.level;
-            b[0x64..0x68].copy_from_slice(&self.exp_at_level(cfg.species, cfg.form, lead.level).to_le_bytes());
+            let range = self.exp_range(cfg.species, cfg.form, lead.level);
+            let exp = crate::edit::exp_to_write(cfg, now.level, u32::from_le_bytes([b[0x64], b[0x65], b[0x66], b[0x67]]), range);
+            b[0x64..0x68].copy_from_slice(&exp.to_le_bytes());
         }
         b[0x4C..0x50].copy_from_slice(&(lead.hp as u32).to_le_bytes());
         b[0x50..0x54].copy_from_slice(&(lead.max_hp as u32).to_le_bytes());

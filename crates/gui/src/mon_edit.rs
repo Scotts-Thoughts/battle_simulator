@@ -94,6 +94,43 @@ fn number<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std:
     r.inner.on_hover_text("Click to type a value, or drag").changed()
 }
 
+/// The experience points, within what the level allows, with how many are left to the next level
+/// and a button for one short of it (so the first experience the battle gives levels it up).
+fn exp_editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut MonConfig) -> bool {
+    let Some((lo, hi)) = game.backend.exp_range(cfg.species, cfg.form, cfg.level) else { return false };
+    // A change saved before the experience was kept: as the game would write it.
+    let Some(mut exp) = cfg.exp.or(if cfg.level == original.level { original.exp } else { Some(lo) }) else { return false };
+    let before = cfg.exp.unwrap_or(exp);
+    exp = exp.clamp(lo, hi);
+    ui.add_space(8.0);
+    theme::caption(ui, "Exp");
+    let changed = exp != original.exp.unwrap_or(exp) || cfg.level != original.level;
+    let r = ui.scope(|ui| {
+        if changed {
+            ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+        }
+        ui.add_sized([72.0, 22.0], egui::DragValue::new(&mut exp).range(lo..=hi).speed(1.0))
+    });
+    let level_note = if cfg.level >= 100 {
+        "the most there is".to_string()
+    } else {
+        format!("level {} takes {lo} to {hi}; {} more reaches level {}", cfg.level, hi + 1 - exp, cfg.level + 1)
+    };
+    r.inner.on_hover_text(format!("Experience points: {level_note}. Click to type a value, or drag"));
+    if cfg.level < 100 {
+        ui.label(egui::RichText::new(format!("{} to L{}", hi + 1 - exp, cfg.level + 1)).size(11.5).color(theme::FAINT));
+        if ui
+            .add(theme::ghost("1 short").small())
+            .on_hover_text(format!("{hi}: one point short of level {}, so the first knockout's experience levels it up", cfg.level + 1))
+            .clicked()
+        {
+            exp = hi;
+        }
+    }
+    cfg.exp = Some(exp);
+    exp != before
+}
+
 /// What the editor did this frame.
 #[derive(Default)]
 pub struct Outcome {
@@ -131,8 +168,11 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             r.response.on_hover_text(format!("The stats are worked out again from the {} at the new level", if dvs { "DVs and stat exp" } else { "IVs, EVs and nature" }));
             if r.inner && level as u8 != cfg.level {
                 cfg.level = level as u8;
+                // A new level starts at the least experience it takes.
+                cfg.exp = game.backend.exp_range(cfg.species, cfg.form, cfg.level).map(|(lo, _)| lo);
                 recompute = true;
             }
+            out.changed |= exp_editor(ui, game, original, cfg);
             if rules.items {
                 ui.add_space(8.0);
                 theme::caption(ui, "Item");
@@ -306,6 +346,7 @@ mod tests {
             let mut original = MonConfig {
                 species: species.unwrap(),
                 level: 50,
+                exp: None,
                 stats: [0; 6],
                 moves: [game.data.find_move("Tackle").unwrap().id, 0, 0, 0],
                 pp: [35, 0, 0, 0],

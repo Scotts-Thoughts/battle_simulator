@@ -1,7 +1,7 @@
 //! Turning run records into the answer: win rate with a confidence interval, and where and why
 //! the losses happen.
 
-use crate::driver::{Outcome, RunRecord};
+use crate::driver::{EVERY_ENEMY, LevelUp, Outcome, RunRecord};
 use crate::game::Game;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -47,11 +47,58 @@ pub struct Summary {
     pub hp_left_histogram: Vec<(u32, u64)>,
     pub interrupts: Vec<Count>,
     pub runs_with_fallbacks: u64,
+    /// Losses after my mon ran out of damaging moves, before it ever used Struggle.
+    pub out_of_attacks_losses: u64,
+    /// Wins and losses where my mon used Struggle.
+    pub struggle_wins: u64,
+    pub struggle_losses: u64,
+    /// Where my Pokémon levelled up, by level, then the most common first.
+    #[serde(default)]
+    pub level_ups: Vec<LevelUpCount>,
     pub mean_frames: f64,
     pub stall_reasons: Vec<Count>,
     /// A few runs worth watching: one loss to each enemy mon, one loss to a critical hit, one
-    /// typical win, and one loss and one win where my mon picked up a status.
+    /// typical win, one loss and one win where my mon picked up a status, one loss after running
+    /// out of attacks, and one loss and one win using Struggle.
     pub examples: Vec<Example>,
+}
+
+/// One way a level-up came about, and in how many battles.
+#[derive(Clone, Debug, Serialize)]
+pub struct LevelUpCount {
+    /// "Lv 26 after knocking out #1 GEODUDE: learned SWIFT over GROWL"
+    pub label: String,
+    pub level: u8,
+    /// The enemy whose knockout gave the experience.
+    pub foe_slot: u8,
+    pub count: u64,
+    /// The earliest and latest turn of the knockout.
+    pub turns: (u32, u32),
+    /// Battles won and lost of those `count`.
+    pub wins: u64,
+    pub losses: u64,
+    /// The first battle it happened in, to watch.
+    pub run: u64,
+}
+
+/// A level-up in words: "Lv 26 after knocking out #1 GEODUDE: learned SWIFT over GROWL, did not
+/// learn THUNDER".
+pub fn level_up_text(game: &Game, l: &LevelUp) -> String {
+    let mut out = format!("Lv {} after knocking out #{} {}", l.level, l.foe_slot + 1, game.data.species_name(l.foe_species));
+    let mut what: Vec<String> = l
+        .learned
+        .iter()
+        .map(|&(slot, old, new)| match old {
+            0 => format!("learned {} (slot {})", game.data.move_name(new), slot + 1),
+            _ => format!("learned {} over {}", game.data.move_name(new), game.data.move_name(old)),
+        })
+        .collect();
+    what.extend(l.declined.iter().map(|&m| format!("did not learn {}", game.data.move_name(m))));
+    if !what.is_empty() {
+        out.push_str(": ");
+        out.push_str(&what.join(", "));
+    }
+    out
 }
 
 /// A run picked as an illustration of one kind of result.
@@ -60,8 +107,8 @@ pub struct Example {
     pub kind: ExampleKind,
     pub run: u64,
     pub label: String,
-    /// The turn worth watching: the KO turn, the crit turn, the final turn of a win, or the
-    /// first turn with the status.
+    /// The turn worth watching: the KO turn, the crit turn, the final turn of a win, the first
+    /// turn with the status, the first turn out of attacks, or the first turn of Struggle.
     pub key_turn: u32,
 }
 
@@ -73,6 +120,13 @@ pub enum ExampleKind {
     /// A loss / a win where my mon picked up a status during the battle (`psn`, `par`, ...).
     StatusLoss { status: String },
     StatusWin { status: String },
+    /// A loss after my mon ran out of damaging moves, before it got to use Struggle.
+    OutOfAttacksLoss,
+    /// A loss / a win where my mon used Struggle.
+    StruggleLoss,
+    StruggleWin,
+    /// My mon levelling up to `level` (the most common way, opening at the knockout).
+    LevelUp { level: u8 },
 }
 
 /// "poisoned", "asleep", ... for a turn log's status name.
@@ -206,6 +260,88 @@ pub fn pick_examples(game: &Game, records: &[RunRecord]) -> Vec<Example> {
             key_turn: turn,
         });
     }
+
+    // A loss after running out of attacks (before Struggle), and a loss and a win using Struggle.
+    let out_of_attacks: Vec<&&RunRecord> = losses.iter().filter(|r| r.lost_out_of_attacks()).collect();
+    if let Some(r) = out_of_attacks.first() {
+        let turn = r.out_of_attacks.unwrap_or(r.turns);
+        out.push(Example {
+            kind: ExampleKind::OutOfAttacksLoss,
+            run: r.run,
+            label: format!(
+                "Loss out of attacks (no damaging move with PP from turn {turn}), before using Struggle; {}",
+                of(out_of_attacks.len(), losses.len(), "loss", "losses")
+            ),
+            key_turn: turn,
+        });
+    }
+    let struggled = |runs: &[&'_ RunRecord]| -> Option<(u64, u32, usize)> {
+        let with: Vec<&&RunRecord> = runs.iter().filter(|r| r.struggled.is_some()).collect();
+        with.first().map(|r| (r.run, r.struggled.unwrap_or(r.turns), with.len()))
+    };
+    if let Some((run, turn, n)) = struggled(&losses) {
+        out.push(Example {
+            kind: ExampleKind::StruggleLoss,
+            run,
+            label: format!("Loss using Struggle (from turn {turn}); {}", of(n, losses.len(), "loss", "losses")),
+            key_turn: turn,
+        });
+    }
+    if let Some((run, turn, n)) = struggled(&wins) {
+        let r = wins.iter().find(|r| r.run == run).unwrap();
+        out.push(Example {
+            kind: ExampleKind::StruggleWin,
+            run,
+            label: format!("Win using Struggle (from turn {turn}, {}/{} HP left); {}", r.my_hp, r.my_max_hp, of(n, wins.len(), "win", "wins")),
+            key_turn: turn,
+        });
+    }
+    // Each level reached: the most common way it came about.
+    let ups = level_up_counts(game, records);
+    let mut levels: Vec<u8> = ups.iter().map(|u| u.level).collect();
+    levels.dedup();
+    for level in levels {
+        let best = ups.iter().filter(|u| u.level == level).max_by_key(|u| (u.count, std::cmp::Reverse(u.run))).unwrap();
+        out.push(Example {
+            kind: ExampleKind::LevelUp { level },
+            run: best.run,
+            label: format!("{}; {}", best.label, of(best.count as usize, records.len(), "battle", "battles")),
+            key_turn: records
+                .iter()
+                .find(|r| r.run == best.run)
+                .and_then(|r| r.level_ups.iter().find(|l| l.level == level))
+                .map_or(best.turns.0, |l| l.turn),
+        });
+    }
+    out
+}
+
+/// The level-ups over `records`, grouped by what happened (level, the enemy knocked out, the moves
+/// learned and not), by level and then the most common first.
+pub fn level_up_counts(game: &Game, records: &[RunRecord]) -> Vec<LevelUpCount> {
+    let mut by: BTreeMap<(u8, u8, String), LevelUpCount> = BTreeMap::new();
+    for r in records {
+        for l in &r.level_ups {
+            let label = level_up_text(game, l);
+            let e = by.entry((l.level, l.foe_slot, label.clone())).or_insert(LevelUpCount {
+                label,
+                level: l.level,
+                foe_slot: l.foe_slot,
+                count: 0,
+                turns: (l.turn, l.turn),
+                wins: 0,
+                losses: 0,
+                run: r.run,
+            });
+            e.count += 1;
+            e.turns = (e.turns.0.min(l.turn), e.turns.1.max(l.turn));
+            e.wins += (r.outcome == Outcome::Win) as u64;
+            e.losses += (r.outcome == Outcome::Loss) as u64;
+            e.run = e.run.min(r.run);
+        }
+    }
+    let mut out: Vec<LevelUpCount> = by.into_values().collect();
+    out.sort_by(|a, b| a.level.cmp(&b.level).then(b.count.cmp(&a.count)).then(a.label.cmp(&b.label)));
     out
 }
 
@@ -260,8 +396,13 @@ pub fn summarize(game: &Game, strategy: &strategy::Strategy, records: &[RunRecor
             *hp_left.entry((pct / 10 * 10).min(90)).or_insert(0u64) += 1;
         }
         for &(sec, i) in &r.interrupts {
-            let s = &strategy.sections[sec as usize];
-            let label = format!("{}: when line {} -> {}", s.target, s.interrupts[i as usize].line, s.interrupts[i as usize].action.name);
+            let (target, int) = if sec == EVERY_ENEMY {
+                ("every enemy".to_string(), &strategy.interrupts[i as usize])
+            } else {
+                let s = &strategy.sections[sec as usize];
+                (s.target.to_string(), &s.interrupts[i as usize])
+            };
+            let label = format!("{target}: when line {} -> {}", int.line, int.action.name);
             *interrupts.entry(label).or_insert(0) += 1;
         }
         if let Some(why) = &r.stall_reason
@@ -285,6 +426,10 @@ pub fn summarize(game: &Game, strategy: &strategy::Strategy, records: &[RunRecor
         hp_left_histogram: hp_left.into_iter().collect(),
         interrupts: sorted(interrupts),
         runs_with_fallbacks: records.iter().filter(|r| r.fallbacks > 0).count() as u64,
+        out_of_attacks_losses: records.iter().filter(|r| r.lost_out_of_attacks()).count() as u64,
+        struggle_wins: records.iter().filter(|r| r.outcome == Outcome::Win && r.struggled.is_some()).count() as u64,
+        struggle_losses: records.iter().filter(|r| r.outcome == Outcome::Loss && r.struggled.is_some()).count() as u64,
+        level_ups: level_up_counts(game, records),
         mean_frames: if records.is_empty() { 0.0 } else { records.iter().map(|r| r.frames as f64).sum::<f64>() / records.len() as f64 },
         stall_reasons: sorted(stall_reasons),
         examples: pick_examples(game, records),
@@ -341,6 +486,9 @@ mod tests {
             fallbacks: 0,
             log,
             gave_up: None,
+            out_of_attacks: None,
+            struggled: None,
+            level_ups: Vec::new(),
             inputs: None,
         }
     }

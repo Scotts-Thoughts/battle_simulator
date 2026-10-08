@@ -120,10 +120,15 @@ pub fn well() -> egui::Frame {
 }
 
 /// A small pill (status chip).
-pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    egui::Frame::new().fill(bg).corner_radius(255).inner_margin(Margin::symmetric(8, 2)).show(ui, |ui| {
-        ui.label(egui::RichText::new(text).size(11.5).strong().color(fg));
-    });
+pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(255)
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).size(11.5).strong().color(fg));
+        })
+        .response
 }
 
 /// Section caption: small, muted, upper case.

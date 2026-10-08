@@ -1,0 +1,32 @@
+{
+  "id": 39,
+  "title": "bars should start at the same place so they are scaled accurately to each other",
+  "description": "",
+  "status": "open",
+  "created": "2026-10-08T01:41:14Z",
+  "updated": "2026-10-08T01:41:14Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/strategy.strat",
+    "attachments/last-run-summary.txt"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Magneton L73 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2-Crystal v2.2.1.gbc)",
+    "last_run": "50 battles, win rate 34.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 50, Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\c-magneton-1-14849-07d8861e\\183 Pkmn Trainer Red (63-1).save_state",
+    "screen": "5 Results",
+    "window": "1852×1303 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-08T01:41:14Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    }
+  ]
+}

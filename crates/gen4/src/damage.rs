@@ -66,6 +66,10 @@ pub mod bits {
     pub const FIELD_GRAVITY: u32 = 0x7 << 12;
     pub const FIELD_WEATHER: u32 = FIELD_RAIN | FIELD_SANDSTORM | FIELD_SUNNY | FIELD_HAIL | FIELD_FOG;
     pub const FIELD_SOLAR_DOWN: u32 = FIELD_RAIN | FIELD_SANDSTORM | FIELD_HAIL | FIELD_FOG;
+    pub const FIELD_TRICK_ROOM: u32 = 0x7 << 16;
+    pub const SIDE_TAILWIND: u32 = 0x3 << 8;
+    /// `MON_CONDITION_ANY`.
+    pub const STATUS_ANY: u32 = 0xFF;
 }
 use bits::*;
 
@@ -90,16 +94,19 @@ impl Context {
 }
 
 /// The damage one use of a move can do.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prediction {
     pub min: i32,
     pub max: i32,
     pub hits: (u8, u8),
     pub ohko: bool,
+    /// Every damage one hit can do, equally likely (each hit rolls anew; a random power counts
+    /// each of its values alike). Empty when not known value by value (a damage range like Psywave's).
+    pub rolls: Vec<i32>,
 }
 
 impl Prediction {
-    pub const NONE: Prediction = Prediction { min: 0, max: 0, hits: (1, 1), ohko: false };
+    pub const NONE: Prediction = Prediction { min: 0, max: 0, hits: (1, 1), ohko: false, rolls: Vec::new() };
 }
 
 /// How a move does its damage.
@@ -111,6 +118,25 @@ enum Plan {
     Fixed(i32, i32),
     /// The formula with any of these contexts, then the roll (or none: Spit Up).
     Formula { contexts: Vec<Context>, hits: (u8, u8), roll: bool },
+}
+
+/// `BattleSystem_CompareBattlerSpeed` for two moves of the same priority: `Greater` when the
+/// player's battler goes first, `Less` the enemy's, `Equal` a tie the game settles at random.
+/// Quick Claw's random chance counts as not happening.
+pub fn speed_order(rom: &RomData, st: &Snapshot) -> std::cmp::Ordering {
+    let a = Attack::new(rom, st, 0);
+    let (s1, custap1, lag1) = a.turn_speed(0);
+    let (s2, custap2, lag2) = a.turn_speed(1);
+    let (stall1, stall2) = (a.has(0, "STALL"), a.has(1, "STALL"));
+    // A side that goes first (or last) whatever its speed; when both do, the slower (faster) one.
+    let flag = |f1: bool, f2: bool| (f1 || f2).then(|| f1.cmp(&f2));
+    if let Some(o) = flag(custap1, custap2) {
+        return if custap1 && custap2 { s1.cmp(&s2) } else { o };
+    }
+    if let Some(o) = flag(lag1, lag2).or_else(|| flag(stall1, stall2)) {
+        return if o.is_eq() { s2.cmp(&s1) } else { o.reverse() };
+    }
+    if st.field & FIELD_TRICK_ROOM != 0 { s2.cmp(&s1) } else { s1.cmp(&s2) }
 }
 
 /// `BattleSystem_Divide`: truncate toward zero, but never turn a nonzero value into 0.
@@ -583,6 +609,61 @@ impl<'a> Attack<'a> {
         m.stats[2] as u32 * r.0 as u32 / r.1 as u32
     }
 
+    /// `BattleSystem_CompareBattlerSpeed`'s view of battler `b`, Quick Claw aside: its speed,
+    /// whether a Custap Berry sends it first, whether a Lagging Tail or Full Incense sends it last.
+    fn turn_speed(&self, b: usize) -> (u32, bool, bool) {
+        let m = &self.st.mons[b];
+        let mut stage = m.stat_stages[3] as i32;
+        if self.has(b, "SIMPLE") {
+            stage = (6 + (stage - 6) * 2).clamp(0, 12);
+        }
+        let ratios = &self.rom.stat_stage_ratios;
+        let (n, d) = if ratios.len() == 13 { ratios[stage.clamp(0, 12) as usize] } else { STAT_STAGE_RATIOS[stage.clamp(0, 12) as usize] };
+        let mut speed = m.stats[2] as u32 * n as u32 / d as u32;
+        let field = self.st.field;
+        if self.no_cloud_nine()
+            && ((self.has(b, "SWIFT SWIM") && field & FIELD_RAIN != 0) || (self.has(b, "CHLOROPHYLL") && field & FIELD_SUNNY != 0))
+        {
+            speed *= 2;
+        }
+        // Not ignored under Klutz or Embargo.
+        let raw = if m.item == 0 { 0 } else { self.rom.hold_effect(m.item).0 };
+        let k = &self.rom.known;
+        let halving = ["MACHO BRACE", "IRON BALL", "POWER WEIGHT", "POWER BRACER", "POWER BELT", "POWER LENS", "POWER BAND", "POWER ANKLET"];
+        if raw != 0 && halving.iter().any(|i| k.hold(i) == raw) {
+            speed /= 2;
+        }
+        if self.holds(b, "CHOICE SCARF") {
+            speed = speed * 15 / 10;
+        }
+        if self.holds(b, "QUICK POWDER") && self.is_species(b, "DITTO") {
+            speed *= 2;
+        }
+        if self.has(b, "QUICK FEET") && m.status & STATUS_ANY != 0 {
+            speed = speed * 15 / 10;
+        } else if m.status & STATUS_PARALYSIS != 0 {
+            speed /= 4;
+        }
+        if self.has(b, "SLOW START") && self.st.total_turns.wrapping_sub(m.effects_word(4)) < 5 {
+            speed /= 2;
+        }
+        if self.has(b, "UNBURDEN") && m.effects_word(1) & (1 << 22) != 0 && m.item == 0 {
+            speed *= 2;
+        }
+        if self.st.sides[b] & SIDE_TAILWIND != 0 {
+            speed *= 2;
+        }
+        let (he, mut param) = self.hold(b);
+        let custap = he != 0 && he == k.hold("CUSTAP BERRY") && {
+            if self.has(b, "GLUTTONY") {
+                param /= 2;
+            }
+            param != 0 && m.hp.max(0) as u32 <= m.max_hp / param as u32
+        };
+        let lagging = he != 0 && he == k.hold("LAGGING TAIL");
+        (speed, custap, lagging)
+    }
+
     fn plan(&self, move_id: u16) -> Result<Plan, &'static str> {
         let rom = self.rom;
         let e = &rom.effects;
@@ -770,17 +851,18 @@ impl<'a> Attack<'a> {
         };
         Ok(match self.plan(move_id)? {
             Plan::Nothing => Prediction::NONE,
-            Plan::Ohko => Prediction { min: def_hp, max: def_hp, hits: (1, 1), ohko: true },
+            Plan::Ohko => Prediction { min: def_hp, max: def_hp, hits: (1, 1), ohko: true, rolls: Vec::new() },
             Plan::Fixed(lo, hi) => {
                 // Fixed damage still respects immunities.
                 if self.chart(move_id, Context::PLAIN, 1).is_none() {
                     Prediction::NONE
                 } else {
-                    Prediction { min: lo, max: hi, hits: (1, 1), ohko: false }
+                    Prediction { min: lo, max: hi, hits: (1, 1), ohko: false, rolls: if lo == hi { vec![lo] } else { Vec::new() } }
                 }
             }
             Plan::Formula { contexts, hits, roll } => {
                 let (mut min, mut max) = (i32::MAX, 0);
+                let mut rolls = Vec::new();
                 for ctx in contexts {
                     let pre = self.pre_roll(move_id, ctx, crit_mul);
                     let values: Vec<i32> = if roll { Self::rolls(pre).to_vec() } else { vec![pre] };
@@ -788,13 +870,15 @@ impl<'a> Attack<'a> {
                         if let Some(f) = self.chart(move_id, ctx, v) {
                             min = min.min(f);
                             max = max.max(f);
+                            rolls.push(f);
                         }
                     }
                 }
                 if max == 0 {
                     Prediction::NONE
                 } else {
-                    Prediction { min: cap_false_swipe(min), max: cap_false_swipe(max), hits, ohko: false }
+                    let rolls = rolls.into_iter().map(cap_false_swipe).collect();
+                    Prediction { min: cap_false_swipe(min), max: cap_false_swipe(max), hits, ohko: false, rolls }
                 }
             }
         })

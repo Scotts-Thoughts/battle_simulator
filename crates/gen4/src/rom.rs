@@ -43,6 +43,8 @@ struct Layout {
     moves: &'static str,
     personal: &'static str,
     growth: &'static str,
+    /// Level-up moves, by personal-data index.
+    learnsets: &'static str,
     items: &'static str,
     trdata: &'static str,
     trpoke: &'static str,
@@ -60,6 +62,7 @@ const PLATINUM: Layout = Layout {
     moves: "poketool/waza/pl_waza_tbl.narc",
     personal: "poketool/personal/pl_personal.narc",
     growth: "poketool/personal/pl_growtbl.narc",
+    learnsets: "poketool/personal/wotbl.narc",
     items: "itemtool/itemdata/pl_item_data.narc",
     trdata: "poketool/trainer/trdata.narc",
     trpoke: "poketool/trainer/trpoke.narc",
@@ -77,6 +80,7 @@ const HGSS: Layout = Layout {
     moves: "a/0/1/1",
     personal: "a/0/0/2",
     growth: "a/0/0/3",
+    learnsets: "a/0/3/3",
     items: "a/0/1/7",
     trdata: "a/0/5/5",
     trpoke: "a/0/5/6",
@@ -289,6 +293,8 @@ pub struct RomData {
     pub punching_moves: Vec<u16>,
     /// Experience by growth rate and level.
     pub exp_tables: Vec<Vec<u32>>,
+    /// Level-up moves (level, move) by personal-data index. Empty if the file cannot be read.
+    pub learnsets: Vec<Vec<(u8, u16)>>,
     /// Gender of each trainer class (0 male, 1 female, 2 both).
     pub trainer_class_genders: Vec<u8>,
     pub effects: Effects,
@@ -409,6 +415,11 @@ impl RomData {
             .iter()
             .map(|t| t.chunks_exact(4).map(|v| le32(v, 0)).collect())
             .collect();
+        // `(level << 9) | move` per entry, ending in 0xFFFF.
+        let learnsets = file(l.learnsets)
+            .ok()
+            .and_then(|f| narc(f).ok().map(|files| files.iter().map(|t| t.chunks_exact(2).map(|v| le16(v, 0)).take_while(|&e| e != 0xFFFF).map(|e| ((e >> 9) as u8, e & 0x1FF)).collect()).collect()))
+            .unwrap_or_default();
 
         // Item id -> data record, through the ARM9's table ({data, icon, palette, GBA id} per item).
         let item_table = if version.hgss() { syms.require("sItemNarcIds")? } else { syms.require("sItemArchiveIDs")? };
@@ -472,6 +483,7 @@ impl RomData {
             type_boosts,
             punching_moves,
             exp_tables,
+            learnsets,
             trainer_class_genders,
             effects: Effects::default(),
             known: Known::default(),
@@ -619,7 +631,8 @@ impl RomData {
             "SIMPLE", "UNAWARE", "RIVALRY", "IRON FIST", "SOLAR POWER", "FLOWER GIFT", "MOLD BREAKER",
             "CLOUD NINE", "AIR LOCK", "ADAPTABILITY", "LEVITATE", "WONDER GUARD", "FILTER", "SOLID ROCK",
             "TINTED LENS", "SCRAPPY", "SNIPER", "SUPER LUCK", "BATTLE ARMOR", "SHELL ARMOR", "STURDY",
-            "NO GUARD", "KLUTZ", "RECKLESS", "FLASH FIRE", "SKILL LINK",
+            "NO GUARD", "KLUTZ", "RECKLESS", "FLASH FIRE", "SKILL LINK", "SWIFT SWIM", "CHLOROPHYLL", "QUICK FEET",
+            "UNBURDEN", "STALL", "GLUTTONY",
         ] {
             if let Some(id) = self.find_ability(a) {
                 k.ab.insert(a, id);
@@ -629,7 +642,8 @@ impl RomData {
             "CHOICE BAND", "CHOICE SPECS", "CHOICE SCARF", "SOUL DEW", "DEEPSEATOOTH", "DEEPSEASCALE", "LIGHT BALL",
             "METAL POWDER", "THICK CLUB", "ADAMANT ORB", "LUSTROUS ORB", "GRISEOUS ORB", "MUSCLE BAND",
             "WISE GLASSES", "LIFE ORB", "METRONOME", "EXPERT BELT", "IRON BALL", "SCOPE LENS", "LUCKY PUNCH",
-            "STICK",
+            "STICK", "MACHO BRACE", "POWER WEIGHT", "POWER BRACER", "POWER BELT", "POWER LENS", "POWER BAND",
+            "POWER ANKLET", "QUICK POWDER", "LAGGING TAIL", "CUSTAP BERRY",
         ] {
             if let Some(it) = self.find_item(i) {
                 k.he.insert(i, it.hold_effect);
@@ -704,8 +718,18 @@ impl RomData {
     /// The personal-data entry of a species in a form (`Pokemon_GetFormNarcIndex`): alternate forms
     /// of Deoxys, Wormadam, Giratina, Shaymin and Rotom have entries after the species.
     pub fn species_info(&self, species: u16, form: u8) -> Option<&SpeciesInfo> {
+        self.species.get(self.personal_index(species, form)).or_else(|| self.species.get(species as usize))
+    }
+
+    /// The level-up moves of a species (in a form): (level, move).
+    pub fn learnset(&self, species: u16, form: u8) -> &[(u8, u16)] {
+        self.learnsets.get(self.personal_index(species, form)).or_else(|| self.learnsets.get(species as usize)).map_or(&[], |l| l.as_slice())
+    }
+
+    /// The personal-data index of a species in a form (alternate forms come after the species).
+    fn personal_index(&self, species: u16, form: u8) -> usize {
         let base = |name: &str| self.find_species(name).unwrap_or(u16::MAX);
-        let index = match form {
+        match form {
             0 => species as usize,
             f if species == base("DEOXYS") && f <= 3 => 495 + f as usize,
             f if species == base("WORMADAM") && f <= 2 => 498 + f as usize,
@@ -713,8 +737,7 @@ impl RomData {
             1 if species == base("SHAYMIN") => 502,
             f if species == base("ROTOM") && f <= 5 => 502 + f as usize,
             _ => species as usize,
-        };
-        self.species.get(index).or_else(|| self.species.get(species as usize))
+        }
     }
 
     pub fn hold_effect(&self, item: u16) -> (u8, u8) {

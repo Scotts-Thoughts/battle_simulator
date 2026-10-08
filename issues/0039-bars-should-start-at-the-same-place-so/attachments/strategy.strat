@@ -1,0 +1,11 @@
+# Magneton vs Red
+Pikachu: Protect, Return until KO
+Espeon: Thunderbolt until KO
+Venusaur:
+  Screech until foe.def <= -2
+  Return until KO
+Snorlax:
+  Screech until foe.def <= -2
+  Return until KO
+Charizard: Thunderbolt until KO
+Blastoise: Thunderbolt until KO

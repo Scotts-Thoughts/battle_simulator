@@ -23,11 +23,15 @@
 
 use crate::bundle;
 use crate::compare::CompareJob;
-use crate::form::{FormCtx, Icon, add_step, display_name, icon_button, loss_rules_ui, section_ui, summary as section_summary};
+use crate::form::{
+    FormCtx, Icon, IntList, add_step, apply_int_drop, card_int_drop, display_name, icon_button, interrupts_ui, learn_rules_ui, loss_rules_ui, section_ui,
+    summary as section_summary, take_int_drop,
+};
 use crate::issues_screen::{self, IssuesScreen};
 use crate::library::{self, QueueItem, QueueStatus, ResultMeta, SavedTest, TestSpec};
 use crate::mon_edit;
 use crate::prefs::{self, Prefs};
+use crate::presets::{self, Preset};
 use crate::replays::{self, ReplayView};
 use crate::report::{self, Reporter};
 use crate::sprites;
@@ -284,6 +288,8 @@ pub struct App {
     confirm_new: bool,
     /// The strategy put aside when a battle against another trainer loaded, to bring back.
     put_aside: Option<PutAside>,
+    /// Plans saved from a card, to put on another (`presets.json`).
+    presets: Vec<Preset>,
     tests: Vec<SavedTest>,
     past: Vec<ResultMeta>,
     last_scan: Option<Instant>,
@@ -380,6 +386,7 @@ impl App {
             test_name: String::new(),
             confirm_new: false,
             put_aside: None,
+            presets: presets::load(),
             tests: Vec::new(),
             past: Vec::new(),
             last_scan: None,
@@ -680,7 +687,7 @@ impl App {
         self.validated = None;
         if self.text.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
             // Nothing written yet: let the form start from scratch.
-            self.parsed = Some(Strategy { sections: vec![], lose: vec![] });
+            self.parsed = Some(Strategy { sections: vec![], lose: vec![], interrupts: vec![], learn: vec![] });
             self.problems.push("the strategy is empty; add a section".into());
             return;
         }
@@ -707,19 +714,40 @@ impl App {
     fn form_ctx(&self) -> Option<FormCtx> {
         let (game, p) = (self.game.as_ref()?, self.prepared.as_ref()?);
         let name = |id: u16| display_name(game.data.move_name(id));
+        let kind = |m: u16| {
+            let damaging = game.data.moves.get(m as usize).is_some_and(|i| i.power > 0 || i.variable_power);
+            crate::form::classify(game.data.move_name(m), damaging, game.backend.raised_stat(m))
+        };
+        let start: Vec<u16> = p.info.me.moves.iter().copied().filter(|&m| m != 0).collect();
+        // Moves the strategy's `learn` rules add at a level-up can be used once learned.
+        let mut mine = start.clone();
+        for r in self.parsed.iter().flat_map(|s| &s.learn) {
+            if !matches!(r.slot, strategy::ast::LearnSlot::Skip)
+                && let Some(m) = game.data.find_move(&r.mv.name)
+                && !mine.contains(&m.id)
+            {
+                mine.push(m.id);
+            }
+        }
+        // With Mimic, the enemies' moves can become mine.
+        let knows_mimic = mine.iter().any(|&m| strategy::ast::is_mimic(game.data.move_name(m)));
+        let mut copyable: Vec<u16> = if knows_mimic {
+            p.info.foe_party.iter().flat_map(|f| f.moves.iter().copied()).filter(|&m| m != 0 && !mine.contains(&m)).collect()
+        } else {
+            vec![]
+        };
+        copyable.sort_by_key(|&m| name(m));
+        copyable.dedup();
         Some(FormCtx {
-            my_moves: p.info.me.moves.iter().filter(|&&m| m != 0).map(|&m| name(m)).collect(),
-            my_kinds: p
-                .info
-                .me
-                .moves
-                .iter()
-                .filter(|&&m| m != 0)
-                .map(|&m| {
-                    let damaging = game.data.moves.get(m as usize).is_some_and(|i| i.power > 0 || i.variable_power);
-                    crate::form::classify(game.data.move_name(m), damaging, game.backend.raised_stat(m))
-                })
-                .collect(),
+            my_moves: mine.iter().map(|&m| name(m)).collect(),
+            my_kinds: mine.iter().map(|&m| kind(m)).collect(),
+            mimic_moves: copyable.iter().map(|&m| name(m)).collect(),
+            mimic_kinds: copyable.iter().map(|&m| kind(m)).collect(),
+            mimic_picks: knows_mimic && game.backend.generation() == 1,
+            start_moves: start.iter().map(|&m| name(m)).collect(),
+            learnable: game.backend.learnset(p.info.me.species, 0).into_iter().filter(|&(l, _)| l > p.info.me.level).map(|(l, m)| (l, name(m))).collect(),
+            level: p.info.me.level,
+            can_forget: game.backend.can_forget_moves(),
             foes: p
                 .info
                 .foe_party
@@ -1067,7 +1095,7 @@ impl App {
                 self.last_scan = None;
                 // The variant keeps its latest numbers.
                 if let Some((state, id)) = &job.variant {
-                    let r = VariantResult::from_summary(&summary, records.len() as u64, job.spec.settings_text(), meta.dir.clone(), &job.spec.strategy, job.spec.mon.as_ref());
+                    let r = VariantResult::from_summary(&summary, &records, job.spec.settings_text(), meta.dir.clone(), &job.spec.strategy, job.spec.mon.as_ref());
                     self.record_variant_result(state, *id, r);
                 }
             }
@@ -2454,6 +2482,12 @@ impl App {
         let foe_species: Vec<String> = self.prepared.as_ref().map(|p| p.info.foe_party.iter().map(|m| display_name(&m.species_name)).collect()).unwrap_or_default();
         let mut form_changed = false;
         let force_open = self.force_open.take();
+        // A preset to save or delete (after the cards are drawn), or one put on a card.
+        let preset_list = self.presets.clone();
+        let mut preset_save: Option<Preset> = None;
+        let mut preset_delete: Option<usize> = None;
+        let mut preset_applied: Option<(String, String)> = None;
+        let mut preset_error: Option<String> = None;
 
         // File, validity and problems across the top; the text itself only when asked for (the
         // cards below edit the same strategy).
@@ -2705,15 +2739,39 @@ impl App {
                     }
                 }
                 targets.push(CardTarget { target: Target::Default, title: "default".into(), species: None, info: "any enemy without its own section".into(), losses: None });
+                // Moves a level-up can teach, and which slot each goes in.
+                if !ctx.learnable.is_empty() || !parsed.learn.is_empty() {
+                    theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Level-up moves").strong().size(15.0));
+                            ui.label(egui::RichText::new(format!("your Pokémon is level {}; Results shows where in the battle it levels up", ctx.level)).size(12.0).color(theme::MUTED));
+                        });
+                        form_changed |= learn_rules_ui(ui, egui::Id::new("learn-moves"), &mut parsed.learn, &ctx);
+                    });
+                    ui.add_space(2.0);
+                }
                 // Rules for the whole battle, first.
-                theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                let every_card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Every enemy").strong().size(15.0));
                         ui.label(egui::RichText::new("rules for the whole battle, whichever enemy is out").size(12.0).color(theme::MUTED));
                     });
-                    form_changed |= loss_rules_ui(ui, egui::Id::new("lose-every-enemy"), &mut parsed.lose, &ctx, &ctx.foe_moves(&Target::Default));
+                    let every_foe_moves = ctx.foe_moves(&Target::Default);
+                    form_changed |= interrupts_ui(
+                        ui,
+                        egui::Id::new("every-enemy"),
+                        IntList::Every,
+                        &mut parsed.interrupts,
+                        &ctx,
+                        &every_foe_moves,
+                        "When … use · checked every turn against every enemy, after its own card's and before its steps",
+                    );
+                    ui.add_space(6.0);
+                    form_changed |= loss_rules_ui(ui, egui::Id::new("lose-every-enemy"), &mut parsed.lose, &ctx, &every_foe_moves);
                 });
+                card_int_drop(ui, &every_card.response, IntList::Every);
                 ui.add_space(2.0);
                 for t in &orphans {
                     targets.push(CardTarget { target: t.clone(), title: t.to_string(), species: None, info: "not in this battle".into(), losses: None });
@@ -2721,6 +2779,11 @@ impl App {
                 for CardTarget { target: t, title, species, info, losses } in targets {
                     let orphan = orphans.contains(&t);
                     let pos = parsed.sections.iter().position(|s| same_target(&s.target, &t));
+                    let preset_species = match &t {
+                        Target::Species(n) => display_name(n),
+                        _ => species.as_deref().map(display_name).unwrap_or_default(),
+                    };
+                    let preset_id = egui::Id::new(("card-preset", t.to_string()));
                     // Picture, name and a button per move of mine: each adds a step with that move
                     // (and the section, if there is none yet). Always there, open or closed.
                     let sprite = |ui: &mut egui::Ui| {
@@ -2739,10 +2802,11 @@ impl App {
                     };
                     match pos {
                         Some(i) => {
-                            let (default_open, n_int, n_lose, summary) = {
+                            let (default_open, n_int, n_off, n_lose, summary) = {
                                 let section = &parsed.sections[i];
                                 let open = !section.interrupts.is_empty() || section.steps.len() > 1 || section.fallback.is_some() || !section.lose.is_empty();
-                                (open, section.interrupts.len(), section.lose.len(), section_summary(section))
+                                let n_off = section.interrupts.iter().filter(|i| i.off).count();
+                                (open, section.interrupts.len(), n_off, section.lose.len(), section_summary(section))
                             };
                             let id = ui.make_persistent_id(("card", t.to_string()));
                             let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
@@ -2751,7 +2815,8 @@ impl App {
                             }
                             let mut remove = false;
                             let mut add: Option<String> = None;
-                            theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            let mut preset: Option<presets::Act> = None;
+                            let card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 // The whole header row opens and closes the card. Registered
                                 // before the row's own widgets so Clear and the arrow keep theirs.
@@ -2778,7 +2843,8 @@ impl App {
                                             .on_hover_text(format!("{:.0}% of the losses in the last run ended against this Pokémon", n as f64 * 100.0 / total_losses.max(1) as f64));
                                         }
                                         if n_int > 0 {
-                                            theme::pill(ui, &format!("when … use ×{n_int}"), theme::WARN, theme::WARN_BG);
+                                            let off = if n_off > 0 { format!(" ({n_off} off)") } else { String::new() };
+                                            theme::pill(ui, &format!("when … use ×{n_int}{off}"), theme::WARN, theme::WARN_BG);
                                         }
                                         if n_lose > 0 {
                                             theme::pill(ui, &format!("lost when ×{n_lose}"), theme::BAD, theme::BAD_BG);
@@ -2787,6 +2853,8 @@ impl App {
                                             if ui.add(theme::ghost(if orphan { "Remove" } else { "Clear" }).small()).on_hover_text("remove this section").clicked() {
                                                 remove = true;
                                             }
+                                            ui.add_space(4.0);
+                                            preset = presets::menu(ui, preset_id, &preset_list, true, &preset_species, &ctx);
                                             if !orphan {
                                                 ui.add_space(6.0);
                                                 add = move_buttons(ui);
@@ -2804,6 +2872,7 @@ impl App {
                                         }
                                     });
                             });
+                            card_int_drop(ui, &card.response, IntList::Section(t.clone()));
                             if let Some(mv) = add
                                 && let Some(sec) = parsed.sections.get_mut(i)
                             {
@@ -2816,6 +2885,19 @@ impl App {
                             if remove {
                                 parsed.sections.remove(i);
                                 form_changed = true;
+                            }
+                            match preset.filter(|_| !remove) {
+                                Some(presets::Act::Save(name)) => preset_save = Some(Preset::new(&name, &preset_species, &parsed.sections[i])),
+                                Some(presets::Act::Delete(k)) => preset_delete = Some(k),
+                                Some(presets::Act::Apply(k)) => match preset_list[k].section(&t) {
+                                    Ok(sec) => {
+                                        parsed.sections[i] = sec;
+                                        form_changed = true;
+                                        preset_applied = Some((preset_list[k].name.clone(), title.clone()));
+                                    }
+                                    Err(e) => preset_error = Some(format!("The preset \"{}\" can't be used: {e}", preset_list[k].name)),
+                                },
+                                None => {}
                             }
                         }
                         None => {
@@ -2836,6 +2918,19 @@ impl App {
                                     ui.label(egui::RichText::new(&title).strong().size(15.0).color(theme::MUTED));
                                     ui.label(egui::RichText::new(hint).size(13.0).color(theme::FAINT));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        match presets::menu(ui, preset_id, &preset_list, false, &preset_species, &ctx) {
+                                            Some(presets::Act::Apply(k)) => match preset_list[k].section(&t) {
+                                                Ok(sec) => {
+                                                    parsed.sections.push(sec);
+                                                    form_changed = true;
+                                                    preset_applied = Some((preset_list[k].name.clone(), title.clone()));
+                                                }
+                                                Err(e) => preset_error = Some(format!("The preset \"{}\" can't be used: {e}", preset_list[k].name)),
+                                            },
+                                            Some(presets::Act::Delete(k)) => preset_delete = Some(k),
+                                            Some(presets::Act::Save(_)) | None => {}
+                                        }
+                                        ui.add_space(6.0);
                                         if let Some(mv) = move_buttons(ui) {
                                             parsed.sections.push(Section { target: t.clone(), interrupts: vec![], steps: vec![ctx.new_step(&mv)], fallback: None, lose: vec![], line: 0 });
                                             form_changed = true;
@@ -2848,6 +2943,11 @@ impl App {
                     ui.add_space(2.0);
                 }
             });
+            // An interrupt dragged from one list to another (or within one), now that both have
+            // been drawn.
+            if let Some(drop) = take_int_drop(ui.ctx()) {
+                form_changed |= apply_int_drop(parsed, &drop);
+            }
         });
 
         if form_changed
@@ -2861,6 +2961,29 @@ impl App {
         if toggle_text {
             self.show_text = !self.show_text;
             self.save_prefs();
+        }
+        if let Some(p) = preset_save {
+            let name = p.name.clone();
+            presets::put(&mut self.presets, p);
+            match presets::save(&self.presets) {
+                Ok(()) => self.say(format!("Saved the preset \"{name}\"; the Presets button on any card puts it there")),
+                Err(e) => self.say(format!("Couldn't save the preset: {e:#}")),
+            }
+        }
+        if let Some(k) = preset_delete
+            && k < self.presets.len()
+        {
+            let name = self.presets.remove(k).name;
+            match presets::save(&self.presets) {
+                Ok(()) => self.say(format!("Deleted the preset \"{name}\"")),
+                Err(e) => self.say(format!("Couldn't save the presets: {e:#}")),
+            }
+        }
+        if let Some((name, card)) = preset_applied {
+            self.say(format!("Put the preset \"{name}\" on {card}"));
+        }
+        if let Some(e) = preset_error {
+            self.say(e);
         }
         if reload && let Some(p) = self.strategy_path.clone() {
             self.read_strategy_file(p);
@@ -3131,6 +3254,10 @@ impl App {
                             ExampleKind::Win => (theme::GOOD, theme::GOOD_BG, theme::BORDER2),
                             ExampleKind::StatusLoss { .. } => (theme::BAD, theme::BAD_BG, theme::BORDER2),
                             ExampleKind::StatusWin { .. } => (theme::GOOD, theme::GOOD_BG, theme::BORDER2),
+                            ExampleKind::OutOfAttacksLoss => (theme::BAD, theme::BAD_BG, theme::BAD_BORDER),
+                            ExampleKind::StruggleLoss => (theme::BAD, theme::BAD_BG, theme::BORDER2),
+                            ExampleKind::StruggleWin => (theme::GOOD, theme::GOOD_BG, theme::BORDER2),
+                            ExampleKind::LevelUp { .. } => (theme::ACCENT, theme::WARN_BG, theme::BORDER2),
                         };
                         let short = match &e.kind {
                             &ExampleKind::LossTo { foe_slot } => {
@@ -3141,6 +3268,10 @@ impl App {
                             ExampleKind::Win => "Typical win".to_string(),
                             ExampleKind::StatusLoss { status } => format!("Loss while {}", sim::stats::status_word(status)),
                             ExampleKind::StatusWin { status } => format!("Win while {}", sim::stats::status_word(status)),
+                            ExampleKind::OutOfAttacksLoss => "Loss out of attacks".to_string(),
+                            ExampleKind::StruggleLoss => "Loss using Struggle".to_string(),
+                            ExampleKind::StruggleWin => "Win using Struggle".to_string(),
+                            ExampleKind::LevelUp { level } => format!("Level-up to {level}"),
                         };
                         let b = ui.add(theme::chip(&format!("▶ {short} · run {}", e.run), fg, bg, border));
                         let b = b.on_hover_text(format!("{}\nOpens the viewer at turn {}. Right-click for the turn log.", e.label, e.key_turn));
@@ -3151,7 +3282,36 @@ impl App {
                             self.selected = Some(e.run);
                         }
                     }
-                    ui.label(egui::RichText::new("one loss to each enemy, a loss to a crit, a typical win, a loss and a win with a status").size(12.0).color(theme::FAINT));
+                    ui.label(egui::RichText::new("one loss to each enemy, a loss to a crit, a typical win, a loss and a win with a status, a loss out of attacks, a loss and a win using Struggle, each level-up").size(12.0).color(theme::FAINT));
+                });
+            }
+
+            // ------------------------------------------------------------------ Level-ups
+            if !s.level_ups.is_empty() {
+                ui.add_space(4.0);
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Level-ups").strong().size(13.0));
+                        ui.label(egui::RichText::new("where in the battle your Pokémon levels up, and the moves it learns (set on 3 Strategy, Level-up moves)").size(12.0).color(theme::MUTED));
+                    });
+                    egui::Grid::new("level-ups").striped(true).num_columns(5).spacing([14.0, 3.0]).show(ui, |ui| {
+                        for h in ["Level-up", "Battles", "Turn of the knockout", "Won / lost", ""] {
+                            ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+                        }
+                        ui.end_row();
+                        for c in &s.level_ups {
+                            ui.label(egui::RichText::new(display_name(&c.label)).color(theme::ACCENT));
+                            ui.label(format!("{} of {} ({:.0}%)", c.count, s.runs, c.count as f64 * 100.0 / s.runs.max(1) as f64));
+                            ui.label(if c.turns.0 == c.turns.1 { format!("{}", c.turns.0) } else { format!("{} – {}", c.turns.0, c.turns.1) });
+                            ui.label(format!("{} / {}", c.wins, c.losses));
+                            let key = r.records.iter().find(|x| x.run == c.run).and_then(|x| x.level_ups.iter().find(|l| l.level == c.level)).map_or(c.turns.0, |l| l.turn);
+                            if ui.add(theme::ghost(&format!("▶ run {}", c.run)).small()).on_hover_text(format!("Watch run {} from turn {key}, the knockout that levels it up", c.run)).clicked() {
+                                watch = Some((c.run, Some(key)));
+                            }
+                            ui.end_row();
+                        }
+                    });
                 });
             }
 
@@ -3187,6 +3347,13 @@ impl App {
                     }
                     if s.runs_with_fallbacks > 0 {
                         ui.label(egui::RichText::new(format!("{} run{} used a fallback move (no PP or disabled)", s.runs_with_fallbacks, if s.runs_with_fallbacks == 1 { "" } else { "s" })).size(12.0).color(theme::WARN));
+                    }
+                    if s.out_of_attacks_losses > 0 {
+                        let n = s.out_of_attacks_losses;
+                        ui.label(egui::RichText::new(format!("{n} loss{} out of attacks, before using Struggle", if n == 1 { "" } else { "es" })).size(12.0).color(theme::BAD));
+                    }
+                    if s.struggle_wins + s.struggle_losses > 0 {
+                        ui.label(egui::RichText::new(format!("Came to Struggle: {} won, {} lost", s.struggle_wins, s.struggle_losses)).size(12.0).color(theme::WARN));
                     }
                 });
             });
@@ -3282,7 +3449,11 @@ impl App {
                                     Outcome::Stalled => ("Stalled", theme::WARN),
                                     _ => ("Draw", theme::MUTED),
                                 };
-                                ui.label(egui::RichText::new(label).color(color));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(egui::RichText::new(label).color(color));
+                                    run_flags(ui, &game, x);
+                                });
                                 ui.label(egui::RichText::new(x.turns.to_string()).monospace());
                                 ui.label(format!("#{} {}", x.foe_slot + 1, display_name(game.data.species_name(x.foe_species))));
                                 match (&x.ko, &x.gave_up) {
@@ -3353,6 +3524,7 @@ impl App {
                                 (o, _) => format!("{o:?} after {} turns{}", rec.turns, rec.stall_reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default()),
                             };
                             ui.label(egui::RichText::new(how).color(theme::MUTED).size(13.0));
+                            run_flags(ui, &game, rec);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(theme::ghost("▶ Watch this run")).clicked() {
                                     watch = Some((sel, None));
@@ -3989,7 +4161,7 @@ impl App {
 const FRAMES_PER_SECOND: f64 = 59.7275;
 
 /// The mean and median length in frames of the runs that ended in `outcome`.
-fn frame_stats(records: &[RunRecord], outcome: Outcome) -> Option<(f64, f64)> {
+pub(crate) fn frame_stats(records: &[RunRecord], outcome: Outcome) -> Option<(f64, f64)> {
     mean_median(records.iter().filter(|x| x.outcome == outcome).map(|x| x.frames).collect())
 }
 
@@ -4005,7 +4177,7 @@ fn mean_median(mut v: Vec<u64>) -> Option<(f64, f64)> {
 }
 
 /// `frames` played at four times the console's speed: "17.6 s", "1:05".
-fn at_4x(frames: f64) -> String {
+pub(crate) fn at_4x(frames: f64) -> String {
     let secs = frames / FRAMES_PER_SECOND / 4.0;
     if secs < 60.0 { format!("{secs:.1} s") } else { format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60) }
 }
@@ -4059,6 +4231,26 @@ fn is_battle_header(line: &str) -> bool {
     let Some((a, b)) = line.strip_prefix("# ").and_then(|r| r.split_once(" vs ")) else { return false };
     let name = |s: &str| !s.trim().is_empty() && s.split_whitespace().count() <= 3 && s.chars().all(|c| c.is_alphanumeric() || " .-'♀♂".contains(c));
     name(a) && name(b)
+}
+
+/// Pills for how a decided run ended up fighting: out of attacks (lost before ever using Struggle),
+/// or using Struggle.
+fn run_flags(ui: &mut egui::Ui, game: &Game, x: &RunRecord) {
+    if let Some(last) = x.level_ups.last() {
+        let lines: Vec<String> = x.level_ups.iter().map(|l| format!("{} (turn {})", display_name(&sim::stats::level_up_text(game, l)), l.turn)).collect();
+        let learned = x.level_ups.iter().any(|l| !l.learned.is_empty());
+        theme::pill(ui, &format!("Lv {}{}", last.level, if learned { " +move" } else { "" }), theme::ACCENT, theme::WARN_BG).on_hover_text(lines.join("\n"));
+    }
+    if x.lost_out_of_attacks() {
+        let turn = x.out_of_attacks.unwrap_or(x.turns);
+        theme::pill(ui, "out of attacks", theme::BAD, theme::BAD_BG)
+            .on_hover_text(format!("No damaging move had PP left from turn {turn}; lost before getting to use Struggle"));
+    }
+    if x.decided_by_struggle() {
+        let turn = x.struggled.unwrap_or(x.turns);
+        let (fg, bg) = if x.outcome == Outcome::Win { (theme::GOOD, theme::GOOD_BG) } else { (theme::WARN, theme::WARN_BG) };
+        theme::pill(ui, "Struggle", fg, bg).on_hover_text(format!("Every move out of PP: used Struggle from turn {turn}"));
+    }
 }
 
 /// What my Pokémon was suffering from when the KO landed: "paralyzed", "confused", ...

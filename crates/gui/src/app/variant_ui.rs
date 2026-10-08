@@ -17,6 +17,7 @@ enum Act {
     Switch(u64),
     New,
     Duplicate,
+    DuplicateN(u32),
     StartRename(u64),
     Rename(u64, String),
     CancelRename,
@@ -297,6 +298,20 @@ impl App {
         self.add_variant_from_editor(name.as_deref());
     }
 
+    /// "Duplicate ×N": `n` copies of the variant being edited, added after the others; the editor
+    /// stays on the one copied. The copies are not tied to its strategy file.
+    fn duplicate_variant_n(&mut self, n: u32) {
+        self.flush_variants();
+        let Some(v) = self.active_variant().cloned() else { return };
+        let Some(set) = &mut self.variants else { return };
+        let base = format!("{} copy", v.name);
+        for _ in 0..n.max(1) {
+            set.add(&base, v.strategy.clone(), None, v.mon.clone());
+        }
+        self.save_variants();
+        self.say(format!("Made {n} cop{} of \"{}\" (still editing it)", if n == 1 { "y" } else { "ies" }, v.name));
+    }
+
     fn delete_variant(&mut self, id: u64) {
         self.confirm_delete = None;
         let Some(set) = &mut self.variants else { return };
@@ -516,6 +531,7 @@ impl App {
                 Act::Switch(id) => self.activate_variant(id),
                 Act::New => self.new_variant(),
                 Act::Duplicate => self.duplicate_variant(),
+                Act::DuplicateN(n) => self.duplicate_variant_n(n),
                 Act::StartRename(id) => {
                     let name = self.variants.as_ref().and_then(|s| s.get(id)).map(|v| v.name.clone()).unwrap_or_default();
                     self.renaming = Some((id, name));
@@ -638,6 +654,26 @@ impl App {
             }
             if active.is_some() && ui.add(theme::ghost("Duplicate")).on_hover_text("A copy of this variant to change").clicked() {
                 acts.push(Act::Duplicate);
+            }
+            if active.is_some() {
+                // How many copies, remembered while the app is open.
+                let count_id = egui::Id::new("duplicate-n-count");
+                let mut count: u32 = ui.data(|d| d.get_temp(count_id)).unwrap_or(2);
+                ui.menu_button(egui::RichText::new("Duplicate ×…"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Copies");
+                        let r = ui.add(egui::DragValue::new(&mut count).range(1..=50).speed(0.2));
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let label = format!("Make {count} cop{}", if count == 1 { "y" } else { "ies" });
+                        if ui.add(theme::ghost(&label)).clicked() || enter {
+                            acts.push(Act::DuplicateN(count));
+                            ui.close();
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Several copies of this variant at once (you stay on this one)");
+                ui.data_mut(|d| d.insert_temp(count_id, count));
             }
             if let Some(id) = active {
                 ui.menu_button(egui::RichText::new("⋯").size(14.0), |ui| {
@@ -960,11 +996,17 @@ impl App {
                 }
                 ui.add_space(4.0);
                 let stat_names = if split { "HP / Atk / Def / Spe / SpA / SpD" } else { "HP / Atk / Def / Spe / Spc" };
-                egui::Grid::new("levels-last").striped(true).num_columns(8).spacing([14.0, 5.0]).show(ui, |ui| {
-                    for h in ["Level", "Stats", "Battles", "Win rate", "", "95% CI", "Loses most to", ""] {
+                egui::Grid::new("levels-last").striped(true).num_columns(10).spacing([14.0, 5.0]).show(ui, |ui| {
+                    for h in ["Level", "Stats", "Battles", "Win rate", "", "95% CI", "Win time", "Loss time", "Loses most to", ""] {
                         let r = ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
-                        if h == "Stats" {
-                            r.on_hover_text(stat_names);
+                        match h {
+                            "Stats" => {
+                                r.on_hover_text(stat_names);
+                            }
+                            "Win time" | "Loss time" => {
+                                r.on_hover_text("The average battle's length played at four times the console's speed, from the first turn to the last faint. Shorter than on the console if turbo was on.");
+                            }
+                            _ => {}
                         }
                     }
                     ui.end_row();
@@ -979,6 +1021,20 @@ impl App {
                                 ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).strong());
                                 rate_bar(ui, res);
                                 ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
+                                for (x, color) in [(res.win_frames, theme::GOOD), (res.loss_frames, theme::BAD)] {
+                                    match x {
+                                        Some((mean, median)) => {
+                                            ui.label(egui::RichText::new(super::at_4x(mean)).monospace().size(12.5).color(color)).on_hover_text(format!(
+                                                "{} frames on average, {} median",
+                                                library::group(mean.round() as u64),
+                                                library::group(median.round() as u64)
+                                            ));
+                                        }
+                                        None => {
+                                            ui.label(egui::RichText::new("-").color(theme::FAINT));
+                                        }
+                                    }
+                                }
                                 ui.label(egui::RichText::new(&res.top_foe).size(12.5).color(theme::TEXT2));
                                 if !res.dir.as_os_str().is_empty() && ui.add(theme::ghost("Results").small()).on_hover_text("Open its battles under 5 Results").clicked() {
                                     acts.push(Act::OpenResult(res.dir.clone()));
@@ -986,13 +1042,13 @@ impl App {
                             }
                             (None, Some(e)) => {
                                 ui.label(egui::RichText::new("could not run").color(theme::BAD)).on_hover_text(e);
-                                for _ in 0..6 {
+                                for _ in 0..8 {
                                     ui.label("");
                                 }
                             }
                             (None, None) => {
                                 ui.label(egui::RichText::new("no battles").color(theme::FAINT));
-                                for _ in 0..6 {
+                                for _ in 0..8 {
                                     ui.label("");
                                 }
                             }
@@ -1143,6 +1199,23 @@ mod tests {
         assert_eq!(again.text, "default: Thunder\n");
         assert_eq!(again.variants.as_ref().unwrap().variants.len(), 2);
 
+        // Several copies at once: the editor stays on the one copied, the copies have its text.
+        again.duplicate_variant_n(3);
+        let set = again.variants.as_ref().unwrap();
+        assert_eq!(set.variants.len(), 5);
+        assert_eq!(again.active_variant().map(|v| v.id), Some(first));
+        let copies: Vec<_> = set.variants.iter().filter(|v| v.name.contains("copy") && v.id != second).collect();
+        assert_eq!(copies.len(), 3, "{set:?}");
+        assert!(copies.iter().all(|v| v.strategy == "default: Thunder\n" && v.strategy_path.is_none()));
+        let first_name = &set.get(first).unwrap().name;
+        // The first duplicate above is already "<name> copy".
+        for (i, v) in copies.iter().enumerate() {
+            assert_eq!(v.name, format!("{first_name} copy {}", i + 2));
+        }
+        for id in copies.iter().map(|v| v.id).collect::<Vec<_>>() {
+            again.delete_variant(id);
+        }
+
         // A saved test with the second variant's strategy is that variant; another one is apart
         // from them, and its edits change no variant.
         let mut spec = app.current_spec();
@@ -1270,6 +1343,8 @@ mod tests {
             assert!(library::read_meta(&r.dir).is_some_and(|m| m.source == "levels" && m.spec.name.ends_with(&format!("Level {}", row.id))));
             let runs: Vec<u64> = library::load_records(&r.dir).unwrap().iter().map(|x| x.run).collect();
             assert_eq!(runs, (0..4).collect::<Vec<_>>());
+            // How long its wins and losses took (each level has one or the other).
+            assert!(r.win_frames.or(r.loss_frames).is_some_and(|(mean, median)| mean > 0.0 && median > 0.0), "{r:?}");
             // Its own level runs as the save state has it; the others with their stats worked out.
             let mon = r.mon.clone().unwrap_or_else(|| lead.clone());
             assert_eq!(mon.level as u64, row.id);

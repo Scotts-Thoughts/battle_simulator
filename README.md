@@ -82,9 +82,9 @@ super effective on Poison: Espeon decides most of these battles.)
 
 | Command | What it does |
 |---|---|
-| `battlesim inspect --state S` | What the tool sees: your Pokémon (moves, PP, battle stats), the trainer and their party. Run this first on a new state. |
+| `battlesim inspect --state S` | What the tool sees: your Pokémon (moves, PP, battle stats, experience and how much is left to the next level, the moves it learns next), the trainer and their party. Run this first on a new state. |
 | `battlesim check --state S --strategy F` | Validate a strategy against that battle without running it. |
-| `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. |
+| `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
 | `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer, `--turn T` starts playback at turn *T*. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
@@ -132,7 +132,10 @@ state can be opened; the game is recognized from it.
      replay opens again at once.
    - **Your Pokémon**, with its picture and its stats as the battle has them, is editable: click
      any stat, IV, EV (DVs and stat experience in Generations 1 and 2), move, PP, the held item or the ability to change it. The level
-     has − and + buttons (or type it); its experience is set to the least for that level. Changing
+     has − and + buttons (or type it); its experience is set to the least for that level. **Exp**
+     beside it sets the exact experience points, within what the level allows, with how many are
+     left to the next level; **1 short** puts it one point short, so the first knockout's
+     experience levels it up (see *Levelling up mid-battle* below). Changing
      the level, an IV or an EV works the stats out again from the base stats, level and nature; a
      stat can also be typed as it is. Changed values show in the accent colour, and **Reset to the save state** undoes
      them. The change is written into the save state before the battle is prepared, so every test
@@ -155,6 +158,11 @@ state can be opened; the game is recognized from it.
    the top holds the rules for the whole battle. A "status is" condition starts from the move it
    uses: the enemy having no status for a move that gives one, any status of yours
    (`my.status == any`) for one that heals.
+   **Presets** on each card saves that card's plan (steps, *When … use*, fallback, *Count as
+   lost when …*) under a name, and puts a saved one on any card later, in this battle or another
+   (replacing that card's plan). Those saved from the same species are listed first; one that
+   uses a move your Pokémon doesn't have is shown in amber and says which. Kept in
+   `%APPDATA%\battlesim\presets.json`.
    After a run, each card shows how many losses ended against that Pokémon. Click a problem
    with a line number to put the cursor on that line; sections for Pokémon the trainer does not
    have are listed with a one-click **Remove**. Both sides edit the same text; comments at the
@@ -163,7 +171,10 @@ state can be opened; the game is recognized from it.
    them, **Compare variants** and **Across levels** (see *Variants* below).
 5. **Results**: the win rate and interval, counts, how long wins and losses last (frames, average
    and median, and the average at 4x speed), losses by enemy and by cause, HP left after wins and
-   interrupt counts; **Run again** (same seed, the strategy as it is now), **New seed**, **Export
+   interrupt counts; **Level-ups**: each way your Pokémon levelled up (the level, the enemy whose
+   knockout did it, the turn, the move learned and the one it replaced, or a move not learned), in
+   how many battles and how many of those were won, with a watch button; the run list marks a run
+   that levelled up (`Lv 26 +move` when it learned one) and its turn log shows the level-up; **Run again** (same seed, the strategy as it is now), **New seed**, **Export
    JSON…** and **Copy summary**; the **example replays** as one-click watch chips; the change
    against the previous run (and whether it is more than chance, by a two-proportion test at
    95%); and a filterable, sortable run list using the rest of the window. Click a run for its
@@ -246,7 +257,10 @@ Every run (CLI and GUI) picks a few battles worth watching: one loss to each ene
 most common way to lose to it), one loss to a critical hit, a typical win (HP left closest
 to the median), and one loss and one win where your Pokémon picked up a status during the battle
 (the most common status; it opens at the turn the status shows up, and says how many losses or
-wins had one). The crit-on-an-earlier-turn and status picks need the turn logs: the GUI always
+wins had one). When they happen it also picks one loss **out of attacks** (no damaging move had PP
+left, and your Pokémon was knocked out before it ever got to use Struggle; it opens at the first
+turn without an attack) and one loss and one win **using Struggle** (every move out of PP, so the
+game chose Struggle; it opens at the first Struggle). The crit-on-an-earlier-turn and status picks need the turn logs: the GUI always
 keeps them, the CLI only with `--logs`. The CLI prints them with a ready-to-paste `battlesim replay ... --watch --turn T`
 command and puts them in `summary.examples` of the `--json` output; the GUI lists them above the
 run list, and **watch** opens each one at the turn that matters.
@@ -309,6 +323,7 @@ One section per enemy Pokémon; steps run in order.
 ```
 # Nidorina vs Red
 lose when my.hp% < 25
+when in_ko_range(any, crit) and my.pp(Rest) > 0: Rest
 Pikachu:
   Attract, Curse to +2, Return
   when in_ko_range(Thunder): Rest
@@ -340,13 +355,29 @@ resumes where it left off.
 | `Move until KO` | Explicit form of the last-step rule. |
 | `Move to +N` / `Move to atk +N` | Until my stage of that stat is at least N. The stat is inferred for stat-raising moves (Curse, Belly Drum and Defense Curl included). |
 | `Move / Move ...` | Moves used in turn, with any of the forms above: `Curse / Protect until foe.pp(Sunny Day) == 0 and weather == none` is Curse, Protect, Curse, Protect, ... A round is one use of each, so a plain step is one round and `xN` is N rounds. A move that cannot be used (no PP, disabled) is skipped and the turn goes on with the next one. Interrupts do not move it on. In the form: "+ in turn with". Not with `retrap`. |
+| `Mimic(Move)` | Generation 1: Mimic, picking that enemy move in the game's *WHICH TECHNIQUE?* menu (`Mimic(Leer)`, `Mimic(Body Slam)`). Takes the forms above and works in `when` and `fallback:` lines. Only usable while the enemy out knows the move. A plain `Mimic` copies the enemy's first move. In the form: "copying". |
 | `<step> retrap` | For Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb and Magma Storm (`Wrap retrap`, `Fire Spin x2 retrap`): once the step is done, use the move again whenever the enemy mon it held gets free (`not foe.bound`). Like an interrupt, the step list waits. Only after the move was used on that enemy mon, so a new one is not trapped on sight. In the form: "reuse when the trap wears off". |
 
 After the last step is used up, its move keeps being used.
 
 **Interrupts.** `when <condition>: Move` lines go after the steps (before them works too). Every turn they are checked
 top to bottom; the first true one is used and the step list stays where it was. (In the app:
-the *When … use* rows, "when *condition* → use *move*".)
+the *When … use* rows, "when *condition* → use *move*".) Write `off when <condition>: Move` to turn
+one off without deleting it: it is kept but never used, and not checked for mistakes. (In the app:
+untick the box at the left of the row; it dims, and ticking it turns it back on.)
+
+In the app, the order is the row order: the ▲ / ▼ buttons on a row move it up (checked sooner) or
+down, and the duplicate button puts a copy just below it. Drag a row by the dots at its left to
+put it elsewhere in the list (a line shows where it goes) or onto another Pokémon's card or the
+*Every enemy* card (dropped on a closed card, or outside its list, it goes last). Hold **Alt** as
+you let go to copy it instead of moving it. A card with no section yet takes nothing; add a step
+to it first. A condition naming an enemy move (`in_ko_range(Body Slam)`) may not suit the other
+Pokémon, and validation then says so.
+
+`when` lines before the first section apply to every enemy, whichever is out, including ones with
+their own section (a `default:` section's interrupts, by contrast, only cover enemies without
+one). Each turn the enemy's own section's interrupts are checked first, then these, then the
+steps. (In the app: the *When … use* rows on the *Every enemy* card.)
 
 **Counting a battle as lost.** `lose when <condition>` in a section ends the battle as a loss the
 moment the condition holds while that enemy is out; before the first section, whichever enemy is
@@ -358,10 +389,49 @@ last move. Such losses are grouped under *counted as lost: <rule>* in the report
 `gave_up` field of the JSON, and in the `lost_when` column of the CSV. (In the app: *Count as lost
 when …* on each card, and on the *Every enemy* card for the whole battle.)
 
+**Mimic.** If your Pokémon knows Mimic, every move an enemy in the battle knows counts as one of
+yours: it can be a step, an interrupt or a fallback, and `my.pp(Leer)`, `can_ko(Leer)` and the like
+work with it. It becomes usable once Mimic has copied it into Mimic's slot (it keeps Mimic's PP and
+stays until you switch out). Until then it is skipped like a move with no PP. Mimic is counted as used
+when chosen, even if it misses. To retry until it works, write
+`Mimic(Leer) until my.pp(Leer) > 0, Leer x2, Pound`. In Generation 2 on, Mimic copies the enemy's
+last move and there is nothing to pick, so `Mimic(Move)` is an error there. Use
+`when foe.last_move == Leer: Mimic`.
+
 **Unusable moves.** If the planned move has no PP or is disabled (or, in Generation 3, the game
 would refuse it: Taunt, Torment, Encore, Imprison, a Choice Band lock), the next usable step's
 move is used for that turn, then `fallback: Move` if the section has one, then any usable move.
-The run records it, and the report counts such runs.
+The run records it, and the report counts such runs. With no move usable at all the game uses
+Struggle; the turn log shows Struggle for those turns. A run also records the turn your Pokémon
+first had no damaging move with PP left and the turn it first used Struggle: the run list marks a
+loss **out of attacks** (lost before getting to Struggle) and a win or loss using **Struggle**, the
+report counts both, and each has an example replay.
+
+**Levelling up mid-battle.** Knocking out an enemy can level your Pokémon up (set its experience
+on 2 Configure, or with `--exp`; **1 short** makes the first knockout do it). Every run records each
+level-up: the level, the enemy whose knockout did it and the turn, and the moves learned. A move
+that goes into an empty slot is learned as the game does it. A move offered with every slot full
+is learned only if a line before the first section says so:
+
+```
+learn Thunderbolt over Tail Whip      # forget the slot holding Tail Whip
+learn Thunderbolt in slot 2           # forget slot 2, whatever it holds
+don't learn Light Screen              # the same as no line: decline it
+```
+
+The simulator answers the game's "Delete an older move to make room?" and picks the move in its
+"Which move should be forgotten?" list. Once learned, the move is one of yours for the rest of the
+battle: steps, interrupts, fallbacks and conditions can name it (`Zubat: Thunderbolt`,
+`when my.pp(Thunderbolt) > 0: Thunderbolt`), and until it is learned it is skipped like a move
+with no PP. Naming a move your Pokémon learns later without a `learn` line is an error that says
+the level it comes at. An HM cannot be forgotten: the game refuses, and the move is not learned
+(the report says "did not learn"). `my.level` reads the level as it is. (In the app: the
+**Level-up moves** card at the top of 3 Strategy lists the moves your Pokémon learns from its level
+now, each with "don't learn", "learn it over *move*" or "learn it in slot *N*"; a learned move gets
+a button on every card.) Choosing the move to forget works in Red, Blue, Yellow and Crystal; in
+Emerald, FireRed, Platinum and HeartGold/SoulSilver the game shows the summary screen for it, which
+the simulator does not drive yet, so there a move offered with every slot full is not learned
+(`don't learn` is the only `learn` line accepted) and a move going into an empty slot is.
 
 **Conditions** (combine with `and`, `or`, `not`, parentheses; compare with `< <= == != >= >`):
 
@@ -383,6 +453,8 @@ The run records it, and the report counts such runs.
 | `in_ko_range(Body Slam, crit)` | The same, counting a critical hit |
 | `in_ko_range(any)` | Any of the enemy mon's moves (all four, revealed or not) |
 | `can_ko(Return)` / `always_kos(Return)` | My move can KO (highest roll) / always KOs (lowest roll); add `, crit` to count a crit |
+| `outspeeds` / `foe.outspeeds` | I (the enemy) move first if both sides use moves of the same priority, by the game's own turn-order rule as things stand: Generations 1–2 compare the battle Speed in RAM (stage and paralysis already applied); Generation 3 adds Swift Swim/Chlorophyll, the third badge's boost (yours only) and Macho Brace; Generation 4 adds Simple, Choice Scarf, Iron Ball, Macho Brace and the Power items, Quick Powder, Quick Feet, Slow Start, Unburden, Tailwind, Custap Berry, Lagging Tail/Full Incense, Stall and Trick Room. A speed tie, which the game settles at random, counts for neither side (`not foe.outspeeds` means faster or tied). Quick Claw's random chance is not counted, and neither is the move's priority (Quick Attack, Counter, ...) |
+| `can_ko(Return, 50%)` | My move KOs with at least a 50% chance: the share of its damage rolls that KO (for a multi-hit move, also over the number of hits: 2–5 hits come 3/8, 3/8, 1/8, 1/8). It assumes the move hits; `, crit` works as above |
 
 Validation runs before anything simulates: every move must exist and be yours (or, in
 `in_ko_range` / `foe.used`, one that enemy actually knows), every section must name a mon the
@@ -603,6 +675,17 @@ Details: `docs/verification.md`.
   the `libcore.a`/`libteakra.a` in `A:\Programs\supershuckie\build\melonDS` (or
   `SUPERSHUCKIE_BUILD_DIR`) and the C++ runtime. Super Shuckie's replay reader
   (`supershuckie-replay-recorder`) is used by path the same way.
+
+### Running on another PC
+
+`battlesim-gui.exe` and `battlesim.exe` are standalone: they need only DLLs that ship with
+Windows, and both carry the symbol files in `syms/` and the two Game Boy boot ROMs (SameBoy's
+fast CGB one, MIT; Super Shuckie's DMG stub, GPL-3.0). Copy either one anywhere and run it. Away
+from this checkout the symbol files are unpacked to `%LOCALAPPDATA%\battlesim\syms` (a `syms`
+folder next to the exe, or `BATTLESIM_SYMS`, still wins), and a default boot ROM path that isn't
+there falls back to the built-in copy. Point the ROM field (or `--rom`) at your own ROM.
+`battlesim view` starts `battlesim-gui.exe` from the same folder, so keep the two together to
+use it.
 
 ## Layout
 

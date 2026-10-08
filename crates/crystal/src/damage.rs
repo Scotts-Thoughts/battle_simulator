@@ -88,7 +88,7 @@ pub struct Attack<'a> {
 }
 
 /// The damage one use of a move can do.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DamageRange {
     /// Lowest and highest damage of a single hit (after the random roll).
     pub min: u16,
@@ -97,10 +97,12 @@ pub struct DamageRange {
     pub hits: (u8, u8),
     /// Guaranteed knockout regardless of damage (one-hit KO moves that can connect).
     pub ohko: bool,
+    /// Every damage one hit can do, equally likely (each hit of a multi-hit move rolls anew).
+    pub rolls: Vec<u16>,
 }
 
 impl DamageRange {
-    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false };
+    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false, rolls: Vec::new() };
 
     pub fn total_max(&self) -> u32 {
         if self.ohko { u32::MAX } else { self.max as u32 * self.hits.1 as u32 }
@@ -320,7 +322,7 @@ impl Attack<'_> {
         let (_, kind, eff) = self.power_and_type(move_id);
         let immune = move_id != self.ids.struggle && self.matchups(kind).contains(&0);
 
-        let fixed = |v: u16| DamageRange { min: v, max: v, hits: (1, 1), ohko: false };
+        let fixed = |v: u16| DamageRange { min: v, max: v, hits: (1, 1), ohko: false, rolls: vec![v] };
         match eff {
             effect::STATIC_DAMAGE | effect::LEVEL_DAMAGE | effect::SUPER_FANG | effect::OHKO if immune => {
                 return Ok(DamageRange::NONE);
@@ -341,13 +343,15 @@ impl Attack<'_> {
             effect::DOUBLE_HIT | effect::POISON_MULTI_HIT => (2, 2),
             _ => (1, 1),
         };
+        let mut rolls = Self::rolls(pre);
         let (min, max) = if eff == effect::FALSE_SWIPE {
             let cap = self.defender.mon.hp.saturating_sub(1);
+            rolls.iter_mut().for_each(|r| *r = (*r).min(cap));
             (min.min(cap), max.min(cap))
         } else {
             (min, max)
         };
-        Ok(DamageRange { min, max, hits, ohko: false })
+        Ok(DamageRange { min, max, hits, ohko: false, rolls })
     }
 
     /// Every damage value the roll can produce from a pre-variation value, one per roll 217..=255.

@@ -73,6 +73,18 @@ impl strategy::GameInfo for Info<'_> {
     fn foe_party(&self) -> Vec<(u16, Vec<u16>)> {
         self.battle.foe_party.iter().map(|m| (m.species, m.moves.iter().copied().filter(|&x| x != 0).collect())).collect()
     }
+
+    fn my_level(&self) -> u8 {
+        self.battle.me.level
+    }
+
+    fn learnset(&self) -> Vec<(u8, u16)> {
+        self.game.backend.learnset(self.battle.me.species, 0)
+    }
+
+    fn can_forget_moves(&self) -> bool {
+        self.game.backend.can_forget_moves()
+    }
 }
 
 /// Parse and validate a strategy for this battle. Errors are returned as one message.

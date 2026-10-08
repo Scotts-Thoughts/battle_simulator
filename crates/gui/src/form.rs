@@ -5,6 +5,7 @@ use crate::theme;
 use strategy::ast::*;
 
 /// What the dropdowns offer.
+#[derive(Default)]
 pub struct FormCtx {
     /// My four moves (names, empty slots left out).
     pub my_moves: Vec<String>,
@@ -12,6 +13,19 @@ pub struct FormCtx {
     pub my_kinds: Vec<MoveKind>,
     /// The enemy party: (species name, its move names).
     pub foes: Vec<(String, Vec<String>)>,
+    /// With Mimic: the enemies' moves it can copy (not already mine), and what each does.
+    pub mimic_moves: Vec<String>,
+    pub mimic_kinds: Vec<MoveKind>,
+    /// Generation 1, where the player picks the move Mimic copies (`Mimic(Leer)`).
+    pub mimic_picks: bool,
+    /// My moves as the battle starts (`my_moves` also has the moves `learn` rules add).
+    pub start_moves: Vec<String>,
+    /// The moves my Pokémon learns by levelling up from its level now: (level, name).
+    pub learnable: Vec<(u8, String)>,
+    /// My Pokémon's level as the battle starts.
+    pub level: u8,
+    /// The simulator can pick the move to forget for a new one in this game.
+    pub can_forget: bool,
 }
 
 impl FormCtx {
@@ -32,10 +46,16 @@ impl FormCtx {
         out
     }
 
+    /// The moves a step can use: mine, then those Mimic can copy.
+    pub fn move_options(&self) -> Vec<String> {
+        self.my_moves.iter().chain(&self.mimic_moves).cloned().collect()
+    }
+
     fn kind(&self, mv: &MoveRef) -> MoveKind {
         self.my_moves
             .iter()
             .zip(&self.my_kinds)
+            .chain(self.mimic_moves.iter().zip(&self.mimic_kinds))
             .find(|(m, _)| m.eq_ignore_ascii_case(&mv.name))
             .map(|(_, k)| k.clone())
             .unwrap_or(MoveKind::Other)
@@ -172,6 +192,22 @@ fn move_combo(ui: &mut egui::Ui, id: impl std::hash::Hash, m: &mut MoveRef, opti
     changed
 }
 
+/// The move a step, interrupt or fallback uses, and in Generation 1 the move Mimic copies.
+fn action_combo(ui: &mut egui::Ui, id: egui::Id, m: &mut MoveRef, ctx: &FormCtx, foe_moves: &[String]) -> bool {
+    let changed = move_combo(ui, id, m, &ctx.move_options());
+    changed | copy_combo(ui, id.with("copies"), m, ctx, foe_moves)
+}
+
+/// For Mimic in Generation 1: "copying <enemy move>" (the enemy's first move to start with).
+fn copy_combo(ui: &mut egui::Ui, id: egui::Id, m: &mut MoveRef, ctx: &FormCtx, foe_moves: &[String]) -> bool {
+    let Some(first) = foe_moves.first().filter(|_| ctx.mimic_picks && is_mimic(&m.name)) else { return false };
+    let mut changed = m.copies.is_none();
+    let copies = m.copies.get_or_insert_with(|| Box::new(MoveRef::new(first)));
+    ui.label(egui::RichText::new("copying").color(theme::MUTED));
+    changed |= move_combo(ui, id, copies, foe_moves);
+    changed
+}
+
 fn title_case(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut start = true;
@@ -200,6 +236,8 @@ pub enum Icon {
     Up,
     Down,
     Cross,
+    /// Two overlapping squares: make a copy.
+    Duplicate,
 }
 
 /// A small painted icon button (the default fonts lack arrow glyphs).
@@ -220,8 +258,29 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
             p.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], egui::Stroke::new(1.5, color));
             p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], egui::Stroke::new(1.5, color));
         }
+        Icon::Duplicate => {
+            let stroke = egui::Stroke::new(1.3, color);
+            let back = egui::Rect::from_min_size(c + egui::vec2(-5.0, -5.0), egui::vec2(7.0, 7.0));
+            let front = back.translate(egui::vec2(3.0, 3.0));
+            p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Middle);
+            p.rect_filled(front, 1.0, theme::PANEL2);
+            p.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Middle);
+        }
     }
     resp.clicked()
+}
+
+/// A grip of dots to drag a row by, with the id `id`. Returns its response (for the drag).
+fn drag_handle(ui: &mut egui::Ui, id: egui::Id, tip: &str) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), egui::Sense::hover());
+    let resp = ui.interact(rect, id, egui::Sense::drag()).on_hover_text(tip);
+    let color = if resp.hovered() || resp.dragged() { theme::TEXT } else { theme::FAINT };
+    for dx in [-2.5, 2.5] {
+        for dy in [-5.0, 0.0, 5.0] {
+            ui.painter().circle_filled(rect.center() + egui::vec2(dx, dy), 1.3, color);
+        }
+    }
+    resp
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -272,7 +331,7 @@ fn rebuild(conn: Conn, leaves: &[(bool, Expr)]) -> Expr {
     })
 }
 
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 16] = [
     "enemy move can KO me",
     "my move can KO enemy",
     "my move always KOs enemy",
@@ -287,13 +346,15 @@ const KINDS: [&str; 14] = [
     "PP left of",
     "enemy PP left of",
     "weather turns left",
+    "I outspeed enemy",
+    "enemy outspeeds me",
 ];
 
 fn kind_of(e: &Expr) -> usize {
     match e {
         Expr::InKoRange { .. } => 0,
-        Expr::CanKo { always: false, .. } => 1,
-        Expr::CanKo { always: true, .. } => 2,
+        Expr::CanKo { chance: 100.., .. } => 2,
+        Expr::CanKo { .. } => 1,
         Expr::Cmp(Quantity::HpPercent(_), ..) => 3,
         Expr::Cmp(Quantity::Stage(..), ..) => 4,
         Expr::StatusIs(..) => 5,
@@ -305,6 +366,8 @@ fn kind_of(e: &Expr) -> usize {
         Expr::Cmp(Quantity::Pp(_), ..) => 11,
         Expr::Cmp(Quantity::FoePp(_), ..) => 12,
         Expr::Cmp(Quantity::WeatherTurns, ..) => 13,
+        Expr::Outspeeds(Who::Me) => 14,
+        Expr::Outspeeds(Who::Foe) => 15,
         _ => usize::MAX,
     }
 }
@@ -315,8 +378,8 @@ fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String], action: Option
     let foe = foe_moves.first().cloned().unwrap_or_default();
     match kind {
         0 => Expr::InKoRange { mv: (!foe.is_empty()).then(|| MoveRef::new(&foe)), crit: false },
-        1 => Expr::CanKo { mv: MoveRef::new(&mine), crit: false, always: false },
-        2 => Expr::CanKo { mv: MoveRef::new(&mine), crit: false, always: true },
+        1 => Expr::CanKo { mv: MoveRef::new(&mine), crit: false, chance: 0 },
+        2 => Expr::CanKo { mv: MoveRef::new(&mine), crit: false, chance: 100 },
         3 => Expr::Cmp(Quantity::HpPercent(Who::Me), CmpOp::Lt, Quantity::Literal(50)),
         4 => Expr::Cmp(Quantity::Stage(Who::Me, Stat::Atk), CmpOp::Lt, Quantity::Literal(2)),
         5 => ctx.status_default(action),
@@ -327,6 +390,8 @@ fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String], action: Option
         10 => Expr::Cmp(Quantity::TurnsHere, CmpOp::Ge, Quantity::Literal(3)),
         11 => Expr::Cmp(Quantity::Pp(MoveRef::new(&mine)), CmpOp::Gt, Quantity::Literal(0)),
         12 => Expr::Cmp(Quantity::FoePp(MoveRef::new(&foe)), CmpOp::Eq, Quantity::Literal(0)),
+        14 => Expr::Outspeeds(Who::Me),
+        15 => Expr::Outspeeds(Who::Foe),
         _ => Expr::Cmp(Quantity::WeatherTurns, CmpOp::Eq, Quantity::Literal(1)),
     }
 }
@@ -390,9 +455,19 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
             }
             changed |= ui.checkbox(crit, "counting a crit").changed();
         }
-        Expr::CanKo { mv, crit, .. } => {
+        Expr::CanKo { mv, crit, chance } => {
             changed |= move_combo(ui, id.with("canko"), mv, &ctx.my_moves);
             changed |= ui.checkbox(crit, "with a crit").changed();
+            if *chance < 100 {
+                ui.label("chance at least").on_hover_text(
+                    "How likely the move's damage roll (and, for a multi-hit move, its number of hits) is to KO.                      0% means any chance at all: the highest roll KOs.",
+                );
+                let mut v = *chance as i64;
+                if theme::stepper(ui, &mut v, 0..=99, "", "%") {
+                    *chance = v as u8;
+                    changed = true;
+                }
+            }
         }
         Expr::Cmp(Quantity::HpPercent(w), op, rhs) => {
             changed |= who_combo(ui, id.with("who"), w);
@@ -453,6 +528,14 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
         Expr::Cmp(Quantity::WeatherTurns, op, rhs) => {
             changed |= op_combo(ui, id.with("op"), op);
             changed |= literal(ui, rhs, 0..=8, "");
+        }
+        Expr::Outspeeds(_) => {
+            let tip = concat!(
+                "Moves first when both sides use moves of the same priority, by the game's own turn order: ",
+                "speed with its stage, paralysis, items and abilities (and Trick Room in Generation 4). ",
+                "A speed tie, which the game settles at random, counts for neither side; Quick Claw's chance does not count.",
+            );
+            ui.label(egui::RichText::new("same-priority moves").color(theme::MUTED)).on_hover_text(tip);
         }
         other => {
             ui.monospace(other.to_string());
@@ -578,6 +661,117 @@ pub fn loss_rules_ui(ui: &mut egui::Ui, id: egui::Id, rules: &mut Vec<LossRule>,
     changed
 }
 
+/// What a `learn` rule's dropdown shows for it.
+fn learn_choice_text(slot: Option<&LearnSlot>) -> String {
+    match slot {
+        None | Some(LearnSlot::Skip) => "don't learn".into(),
+        Some(LearnSlot::Over(m)) => format!("learn it over {}", m.name),
+        Some(LearnSlot::Slot(n)) => format!("learn it in slot {n}"),
+    }
+}
+
+/// Level-up moves: for each move my Pokémon learns from its level now (and any other move a
+/// `learn` line names), whether to learn it when every slot is full, and over which move.
+pub fn learn_rules_ui(ui: &mut egui::Ui, id: egui::Id, rules: &mut Vec<LearnRule>, ctx: &FormCtx) -> bool {
+    let mut changed = false;
+    theme::caption(
+        ui,
+        "Level-up moves · a move a level-up offers with every slot full is learned only as set here; once learned it can be used like the rest (it shows on every card)",
+    );
+    if !ctx.can_forget {
+        ui.label(
+            egui::RichText::new("In this game the simulator cannot pick the move to forget yet, so such a move is not learned (one going into an empty slot is).")
+                .size(12.0)
+                .color(theme::WARN),
+        );
+    }
+    if ctx.start_moves.len() < 4 {
+        ui.label(
+            egui::RichText::new(format!("{} of 4 slots are empty: the next new move goes into one without asking.", 4 - ctx.start_moves.len()))
+                .size(12.0)
+                .color(theme::MUTED),
+        );
+    }
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    // The upcoming moves within ten levels, any with a rule, and the rules for other moves.
+    let mut rows: Vec<(Option<u8>, String)> = ctx
+        .learnable
+        .iter()
+        .filter(|(l, m)| *l <= ctx.level.saturating_add(10) || rules.iter().any(|r| same(&r.mv.name, m)))
+        .map(|(l, m)| (Some(*l), m.clone()))
+        .collect();
+    for r in rules.iter() {
+        if !rows.iter().any(|(_, m)| same(m, &r.mv.name)) {
+            rows.push((None, r.mv.name.clone()));
+        }
+    }
+    let later = ctx.learnable.len() - rows.iter().filter(|(l, _)| l.is_some()).count();
+    let mut remove: Option<usize> = None;
+    for (level, name) in &rows {
+        let at = rules.iter().position(|r| same(&r.mv.name, name));
+        ui.horizontal(|ui| {
+            let lv = level.map(|l| format!("L{l}")).unwrap_or_else(|| "L?".into());
+            ui.label(egui::RichText::new(lv).monospace().size(12.5).color(theme::MUTED));
+            ui.add_sized([130.0, 20.0], egui::Label::new(egui::RichText::new(name).strong()).truncate());
+            let current = at.map(|i| &rules[i].slot);
+            let learns = matches!(current, Some(LearnSlot::Over(_) | LearnSlot::Slot(_)));
+            let mut pick: Option<Option<LearnSlot>> = None;
+            ui.scope(|ui| {
+                if learns {
+                    ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+                }
+                egui::ComboBox::from_id_salt(id.with(("learn", name.as_str()))).selected_text(learn_choice_text(current)).width(190.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(!learns, "don't learn").clicked() {
+                        pick = Some(None);
+                    }
+                    // Over one of the moves known then: those at the start and those other rules teach.
+                    let mut over: Vec<String> = ctx.start_moves.clone();
+                    over.extend(rules.iter().filter(|r| !matches!(r.slot, LearnSlot::Skip) && !same(&r.mv.name, name)).map(|r| r.mv.name.clone()));
+                    for m in over {
+                        let on = matches!(current, Some(LearnSlot::Over(o)) if same(&o.name, &m));
+                        if ui.selectable_label(on, format!("learn it over {m}")).clicked() {
+                            pick = Some(Some(LearnSlot::Over(MoveRef::new(&m))));
+                        }
+                    }
+                    for n in 1..=4u8 {
+                        let on = matches!(current, Some(LearnSlot::Slot(k)) if *k == n);
+                        if ui.selectable_label(on, format!("learn it in slot {n}")).clicked() {
+                            pick = Some(Some(LearnSlot::Slot(n)));
+                        }
+                    }
+                });
+            });
+            match (pick, at) {
+                (Some(Some(slot)), Some(i)) => {
+                    rules[i].slot = slot;
+                    changed = true;
+                }
+                (Some(Some(slot)), None) => {
+                    rules.push(LearnRule { mv: MoveRef::new(name), slot, line: 0 });
+                    changed = true;
+                }
+                // Not learning it is what happens without a rule.
+                (Some(None), Some(i)) => remove = Some(i),
+                _ => {}
+            }
+            if level.is_none() && at.is_some() {
+                ui.label(egui::RichText::new("not one it learns by levelling up from here").size(11.5).color(theme::WARN));
+            }
+        });
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+        changed = true;
+    }
+    if rows.is_empty() {
+        ui.label(egui::RichText::new("It learns no more moves by levelling up.").size(12.0).color(theme::FAINT));
+    } else if later > 0 {
+        let next: Vec<String> = ctx.learnable.iter().filter(|(_, m)| !rows.iter().any(|(_, r)| same(r, m))).take(3).map(|(l, m)| format!("L{l} {m}")).collect();
+        ui.label(egui::RichText::new(format!("{later} more later ({}{})", next.join(", "), if later > 3 { ", …" } else { "" })).size(11.5).color(theme::FAINT));
+    }
+    changed
+}
+
 // ---------------------------------------------------------------------------------------------
 // Steps and sections
 
@@ -597,7 +791,7 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
     let mut changed = false;
     // Wraps when the card is narrow (the text open beside it).
     ui.horizontal_wrapped(|ui| {
-        if move_combo(ui, id.with("mv"), &mut step.action, &ctx.my_moves) {
+        if action_combo(ui, id.with("mv"), &mut step.action, ctx, foe_moves) {
             step.retrap &= is_trapping_move(&step.action.name);
             changed = true;
         }
@@ -605,7 +799,7 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
         let mut remove_alt = None;
         for (k, m) in step.alternate.iter_mut().enumerate() {
             ui.label(egui::RichText::new("then").color(theme::MUTED));
-            changed |= move_combo(ui, id.with(("alt", k)), m, &ctx.my_moves);
+            changed |= action_combo(ui, id.with(("alt", k)), m, ctx, foe_moves);
             if icon_button(ui, Icon::Cross, "stop using this move in turn") {
                 remove_alt = Some(k);
             }
@@ -675,6 +869,247 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
     changed
 }
 
+/// Which list of interrupts: the whole battle's, or the section for one enemy.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IntList {
+    Every,
+    Section(Target),
+}
+
+impl IntList {
+    fn same(&self, other: &IntList) -> bool {
+        match (self, other) {
+            (IntList::Section(Target::Species(a)), IntList::Section(Target::Species(b))) => a.eq_ignore_ascii_case(b),
+            (a, b) => a == b,
+        }
+    }
+
+    fn of<'a>(&self, s: &'a mut Strategy) -> Option<&'a mut Vec<Interrupt>> {
+        match self {
+            IntList::Every => Some(&mut s.interrupts),
+            IntList::Section(_) => s.sections.iter_mut().find(|sec| self.same(&IntList::Section(sec.target.clone()))).map(|sec| &mut sec.interrupts),
+        }
+    }
+}
+
+/// What is carried while an interrupt is dragged by its handle.
+#[derive(Clone)]
+pub struct IntDrag {
+    pub from: IntList,
+    pub index: usize,
+}
+
+/// An interrupt let go of this frame: moved (with Alt held, copied) from `from`'s `index` to
+/// before `at` in `to` (`at` past the end: last). Carried out by [`apply_int_drop`] once the whole
+/// form is drawn, since the two lists can be in different cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IntDrop {
+    pub from: IntList,
+    pub index: usize,
+    pub to: IntList,
+    pub at: usize,
+    pub copy: bool,
+}
+
+fn drop_id() -> egui::Id {
+    egui::Id::new("interrupt-drop")
+}
+
+/// If an interrupt being dragged is let go of now, note that it goes to `at` in `to`, for
+/// [`take_int_drop`]. The caller checks the pointer is over the place that takes it.
+pub fn release_int_drag(ui: &egui::Ui, to: IntList, at: usize) {
+    if !ui.input(|i| i.pointer.any_released()) {
+        return;
+    }
+    let Some(drag) = egui::DragAndDrop::take_payload::<IntDrag>(ui.ctx()) else { return };
+    let copy = ui.input(|i| i.modifiers.alt);
+    let drop = IntDrop { from: drag.from.clone(), index: drag.index, to, at, copy };
+    ui.ctx().data_mut(|d| d.insert_temp(drop_id(), Some(drop)));
+}
+
+/// A whole card taking a dragged interrupt (it goes last there): for a closed card, or the
+/// pointer outside its list. Call once the card is drawn, with the card's response.
+pub fn card_int_drop(ui: &egui::Ui, card: &egui::Response, to: IntList) {
+    if !egui::DragAndDrop::has_payload_of_type::<IntDrag>(ui.ctx()) || !card.contains_pointer() {
+        return;
+    }
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, card.id.with("drop")));
+    painter.rect_stroke(card.rect, 10.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+    release_int_drag(ui, to, usize::MAX);
+}
+
+/// The interrupt let go of this frame, if any (see [`apply_int_drop`]).
+pub fn take_int_drop(ctx: &egui::Context) -> Option<IntDrop> {
+    ctx.data_mut(|d| d.remove_temp::<Option<IntDrop>>(drop_id())).flatten()
+}
+
+/// Carry out a drop. Returns true if the strategy changed.
+pub fn apply_int_drop(s: &mut Strategy, d: &IntDrop) -> bool {
+    let same = d.from.same(&d.to);
+    // Let go of just above or below itself: nothing moves.
+    if same && !d.copy && (d.at == d.index || d.at == d.index + 1) {
+        return false;
+    }
+    if d.to.of(s).is_none() {
+        return false;
+    }
+    let Some(int) = d.from.of(s).and_then(|l| l.get(d.index)).cloned() else { return false };
+    let mut at = d.at;
+    if !d.copy {
+        d.from.of(s).unwrap().remove(d.index);
+        if same && at > d.index {
+            at -= 1;
+        }
+    }
+    let to = d.to.of(s).unwrap();
+    to.insert(at.min(to.len()), Interrupt { line: 0, ..int });
+    true
+}
+
+/// While an interrupt is dragged: what letting go would do, beside the pointer.
+fn drag_label(ui: &egui::Ui, id: egui::Id, label: &str) {
+    let Some(p) = ui.ctx().pointer_interact_pos() else { return };
+    let copy = ui.input(|i| i.modifiers.alt);
+    ui.ctx().set_cursor_icon(if copy { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
+    egui::Area::new(id.with("drag-label")).order(egui::Order::Tooltip).fixed_pos(p + egui::vec2(16.0, 10.0)).interactable(false).show(ui.ctx(), |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (verb, color) = if copy { ("Copy", theme::ACCENT) } else { ("Move", theme::WARN) };
+                ui.label(egui::RichText::new(verb).strong().color(color));
+                ui.label(egui::RichText::new(label).monospace().size(12.5));
+            });
+            let hint = if copy { "let go of Alt to move it instead" } else { "hold Alt to copy it instead" };
+            ui.label(egui::RichText::new(hint).size(11.5).color(theme::FAINT));
+        });
+    });
+}
+
+/// A button pressed on one row of a list.
+#[derive(Copy, Clone)]
+enum RowOp {
+    Up,
+    Down,
+    Duplicate,
+    Remove,
+}
+
+/// A list of `when … use` interrupts (a section's, or the whole battle's: `list` says which, for
+/// dragging them between lists). Returns true if anything changed here; a drag let go of here
+/// lands later, see [`apply_int_drop`].
+pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut Vec<Interrupt>, ctx: &FormCtx, foe_moves: &[String], caption: &str) -> bool {
+    let mut changed = false;
+    theme::caption(ui, caption);
+    let top = ui.cursor().min.y;
+    let n = ints.len();
+    let mut rows: Vec<egui::Rect> = Vec::with_capacity(n);
+    let mut op: Option<(usize, RowOp)> = None;
+    for (i, int) in ints.iter_mut().enumerate() {
+        let handle = id.with(("int-drag", i));
+        let dragged = ui.ctx().is_being_dragged(handle);
+        let row = theme::well().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if dragged {
+                ui.multiply_opacity(0.4);
+            }
+            ui.horizontal_top(|ui| {
+                let grip = drag_handle(ui, handle, "drag to put this elsewhere in the list or on another Pokémon's card; hold Alt as you let go to copy it");
+                grip.dnd_set_drag_payload(IntDrag { from: list.clone(), index: i });
+                // On/off: an interrupt turned off stays in the strategy but is never used.
+                let mut on = !int.off;
+                let tip = if on { "on: used when its condition holds (untick to turn it off without deleting it)" } else { "off: never used (tick to turn it back on)" };
+                if ui.checkbox(&mut on, "").on_hover_text(tip).changed() {
+                    int.off = !on;
+                    changed = true;
+                }
+                // "when <condition> → use <move>", the condition's other parts below; room on the
+                // right for the four buttons.
+                let w = (ui.available_width() - 4.0 * 28.0).max(200.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    // Still editable when off, just dimmed.
+                    if int.off {
+                        ui.multiply_opacity(0.45);
+                    }
+                    let before = int.action.clone();
+                    let Interrupt { cond, action, .. } = int;
+                    let mut use_move = |ui: &mut egui::Ui, row: usize| {
+                        row == 0 && {
+                            ui.label(egui::RichText::new("→ use").color(theme::WARN).strong());
+                            action_combo(ui, id.with(("int-mv", i)), action, ctx, foe_moves)
+                        }
+                    };
+                    changed |= condition_ui(ui, id.with(("int", i)), cond, ctx, foe_moves, Some(&before), "when", &mut use_move);
+                    // A "status is" condition still as it started follows the move.
+                    if !action.name.eq_ignore_ascii_case(&before.name) && *cond == ctx.status_default(Some(&before)) {
+                        *cond = ctx.status_default(Some(action));
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if icon_button(ui, Icon::Cross, "remove this") {
+                        op = Some((i, RowOp::Remove));
+                    }
+                    if icon_button(ui, Icon::Duplicate, "duplicate this (the copy goes just below)") {
+                        op = Some((i, RowOp::Duplicate));
+                    }
+                    ui.add_enabled_ui(i + 1 < n, |ui| {
+                        if icon_button(ui, Icon::Down, "move down (checked later)") {
+                            op = Some((i, RowOp::Down));
+                        }
+                    });
+                    ui.add_enabled_ui(i > 0, |ui| {
+                        if icon_button(ui, Icon::Up, "move up (checked sooner)") {
+                            op = Some((i, RowOp::Up));
+                        }
+                    });
+                });
+            });
+        });
+        rows.push(row.response.rect);
+        if dragged {
+            drag_label(ui, id, &int.to_string());
+        }
+    }
+    match op {
+        Some((i, RowOp::Remove)) => {
+            ints.remove(i);
+        }
+        Some((i, RowOp::Duplicate)) => {
+            let copy = Interrupt { line: 0, ..ints[i].clone() };
+            ints.insert(i + 1, copy);
+        }
+        Some((i, RowOp::Up)) => ints.swap(i, i - 1),
+        Some((i, RowOp::Down)) => ints.swap(i, i + 1),
+        None => {}
+    }
+    changed |= op.is_some();
+    if ui.add(theme::dashed("+ when … use")).on_hover_text("use a move whenever a condition holds (stat stages, HP, status, weather, ...)").clicked() {
+        let mv = ctx.my_moves.first().cloned().unwrap_or_default();
+        let action = MoveRef::new(&mv);
+        ints.push(Interrupt { cond: default_leaf(0, ctx, foe_moves, Some(&action)), action, off: false, line: 0 });
+        changed = true;
+    }
+    // A dragged interrupt over this list: it goes between the rows nearest the pointer.
+    let zone = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().min.y);
+    if egui::DragAndDrop::has_payload_of_type::<IntDrag>(ui.ctx())
+        && let Some(p) = ui.ctx().pointer_interact_pos()
+        && zone.contains(p)
+        && ui.clip_rect().contains(p)
+    {
+        let at = rows.iter().filter(|r| r.center().y < p.y).count();
+        let y = match (at.checked_sub(1).and_then(|k| rows.get(k)), rows.get(at)) {
+            (Some(a), Some(b)) => (a.bottom() + b.top()) / 2.0,
+            (Some(a), None) => a.bottom() + 2.0,
+            (None, Some(b)) => b.top() - 2.0,
+            (None, None) => top,
+        };
+        let x = zone.x_range();
+        let painter = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, id.with("drop-line")));
+        painter.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max, y)], egui::Stroke::new(2.5, theme::ACCENT));
+        painter.circle_filled(egui::pos2(x.min + 4.0, y), 4.0, theme::ACCENT);
+        release_int_drag(ui, list, at);
+    }
+    changed
+}
+
 /// One enemy mon's card. Returns true if anything changed.
 pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bool {
     let id = egui::Id::new(("section", section.target.to_string()));
@@ -732,47 +1167,7 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
     }
 
     ui.add_space(6.0);
-    theme::caption(ui, "When … use · checked every turn before the steps; the first that holds is used, and the steps wait");
-    let mut remove_int = None;
-    for (i, int) in section.interrupts.iter_mut().enumerate() {
-        theme::well().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                // "when <condition> → use <move>", the condition's other parts below.
-                let w = (ui.available_width() - 30.0).max(200.0);
-                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    let before = int.action.clone();
-                    let Interrupt { cond, action, .. } = int;
-                    let mut use_move = |ui: &mut egui::Ui, row: usize| {
-                        row == 0 && {
-                            ui.label(egui::RichText::new("→ use").color(theme::WARN).strong());
-                            move_combo(ui, id.with(("int-mv", i)), action, &ctx.my_moves)
-                        }
-                    };
-                    changed |= condition_ui(ui, id.with(("int", i)), cond, ctx, &foe_moves, Some(&before), "when", &mut use_move);
-                    // A "status is" condition still as it started follows the move.
-                    if !action.name.eq_ignore_ascii_case(&before.name) && *cond == ctx.status_default(Some(&before)) {
-                        *cond = ctx.status_default(Some(action));
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if icon_button(ui, Icon::Cross, "remove this") {
-                        remove_int = Some(i);
-                    }
-                });
-            });
-        });
-    }
-    if let Some(i) = remove_int {
-        section.interrupts.remove(i);
-        changed = true;
-    }
-    if ui.add(theme::dashed("+ when … use")).on_hover_text("use a move whenever a condition holds (stat stages, HP, status, weather, ...)").clicked() {
-        let mv = ctx.my_moves.first().cloned().unwrap_or_default();
-        let action = MoveRef::new(&mv);
-        section.interrupts.push(Interrupt { cond: default_leaf(0, ctx, &foe_moves, Some(&action)), action, line: 0 });
-        changed = true;
-    }
+    changed |= interrupts_ui(ui, id, IntList::Section(section.target.clone()), &mut section.interrupts, ctx, &foe_moves, "When … use · checked every turn before the steps; the first that holds is used, and the steps wait; untick one to turn it off");
 
     ui.add_space(6.0);
     changed |= loss_rules_ui(ui, id.with("lose"), &mut section.lose, ctx, &foe_moves);
@@ -786,17 +1181,20 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
             if ui.selectable_label(section.fallback.is_none(), none).clicked() {
                 picked = Some(None);
             }
-            for m in &ctx.my_moves {
+            for m in &ctx.move_options() {
                 if ui.selectable_label(section.fallback.as_ref().is_some_and(|f| f.name.eq_ignore_ascii_case(m)), m).clicked() {
                     picked = Some(Some(m.clone()));
                 }
             }
         });
-        ui.label(egui::RichText::new("used when the planned move has no PP or is disabled").size(12.0).color(theme::FAINT));
         if let Some(p) = picked {
             section.fallback = p.map(|m| MoveRef::new(&m));
             changed = true;
         }
+        if let Some(fb) = section.fallback.as_mut() {
+            changed |= copy_combo(ui, id.with("fallback-copies"), fb, ctx, &foe_moves);
+        }
+        ui.label(egui::RichText::new("used when the planned move has no PP or is disabled").size(12.0).color(theme::FAINT));
     });
     changed
 }
@@ -822,6 +1220,7 @@ mod tests {
             my_moves: ["Thunder Wave", "Rest", "Slash"].iter().map(|s| s.to_string()).collect(),
             my_kinds: vec![classify("THUNDER WAVE", false, None), classify("REST", false, None), classify("SLASH", true, None)],
             foes: vec![],
+            ..Default::default()
         };
         let leaf = |mv: &str| default_leaf(5, &ctx, &[], Some(&MoveRef::new(mv)));
         assert_eq!(leaf("Thunder Wave"), Expr::StatusIs(Who::Foe, StatusKind::None));
@@ -839,6 +1238,7 @@ mod tests {
             my_moves: ["Swords Dance", "Slash"].iter().map(|s| s.to_string()).collect(),
             my_kinds: vec![classify("SWORDS DANCE", false, Some(Stat::Atk)), classify("SLASH", true, None)],
             foes: vec![],
+            ..Default::default()
         };
         let mut section = Section { target: Target::Slot(2), interrupts: vec![], steps: vec![], fallback: None, lose: vec![], line: 0 };
         add_step(&mut section, &ctx, "Swords Dance");
@@ -858,6 +1258,7 @@ mod tests {
                 classify("GROWL", false, None),
             ],
             foes: vec![],
+            ..Default::default()
         };
         // Adding moves one after another: each step that stops being last gets its move's repeat.
         let mut steps = Vec::new();
@@ -879,7 +1280,7 @@ mod tests {
         );
         // The app reparses the printed text after every form edit, so the repeats must survive it.
         let section = Section { target: Target::Default, interrupts: vec![], steps: steps.clone(), fallback: None, lose: vec![], line: 0 };
-        let printed = Strategy { sections: vec![section], lose: vec![] }.to_string();
+        let printed = Strategy { sections: vec![section], lose: vec![], interrupts: vec![], learn: vec![] }.to_string();
         let reparsed: Vec<_> = strategy::parse::parse(&printed).unwrap().sections[0].steps.iter().map(|s| s.repeat.clone()).collect();
         assert_eq!(reparsed, repeats, "{printed}");
         // Moving the attack up a place: it is no longer last, so it becomes once.
@@ -887,5 +1288,125 @@ mod tests {
         settle_last(&mut steps, &ctx, Some(3));
         assert_eq!(steps[3].repeat, Repeat::Once);
         assert!(matches!(steps[4].repeat, Repeat::Until(_)));
+    }
+
+    #[test]
+    fn interrupts_drag_between_lists() {
+        let text = "when my.hp% < 25: Rest\nKoffing:\n  when my.hp% < 50: Rest\n  when foe.reflect: Return\n  Return\nArbok: Return\n";
+        let names = |l: &[Interrupt]| l.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        let koffing = IntList::Section(Target::Species("KOFFING".into()));
+        let arbok = IntList::Section(Target::Species("Arbok".into()));
+        let drop = |from: &IntList, index, to: &IntList, at, copy| IntDrop { from: from.clone(), index, to: to.clone(), at, copy };
+
+        // Down one within Koffing's list (let go below the second).
+        let mut s = strategy::parse::parse(text).unwrap();
+        assert!(apply_int_drop(&mut s, &drop(&koffing, 0, &koffing, 2, false)));
+        assert_eq!(names(&s.sections[0].interrupts), ["when foe.reflect: Return", "when my.hp% < 50: Rest"]);
+        // Let go of just where it was: nothing.
+        assert!(!apply_int_drop(&mut s, &drop(&koffing, 0, &koffing, 1, false)));
+
+        // Moved to Arbok's card (last there), gone from Koffing's.
+        let mut s = strategy::parse::parse(text).unwrap();
+        assert!(apply_int_drop(&mut s, &drop(&koffing, 1, &arbok, usize::MAX, false)));
+        assert_eq!(names(&s.sections[0].interrupts), ["when my.hp% < 50: Rest"]);
+        assert_eq!(names(&s.sections[1].interrupts), ["when foe.reflect: Return"]);
+
+        // Copied (Alt) to the top of the whole battle's: still in Koffing's.
+        let mut s = strategy::parse::parse(text).unwrap();
+        assert!(apply_int_drop(&mut s, &drop(&koffing, 0, &IntList::Every, 0, true)));
+        assert_eq!(names(&s.interrupts), ["when my.hp% < 50: Rest", "when my.hp% < 25: Rest"]);
+        assert_eq!(s.sections[0].interrupts.len(), 2);
+
+        // A card with no section takes nothing.
+        let mut s = strategy::parse::parse(text).unwrap();
+        let ekans = IntList::Section(Target::Species("Ekans".into()));
+        assert!(!apply_int_drop(&mut s, &drop(&koffing, 0, &ekans, 0, false)));
+        assert_eq!(s.sections[0].interrupts.len(), 2);
+    }
+
+    /// The level-up moves lay out headless, a row per upcoming move and per other rule, and
+    /// drawing them changes nothing.
+    #[test]
+    fn level_up_moves_lay_out() {
+        let fctx = FormCtx {
+            my_moves: vec!["Thunder Shock".into(), "Growl".into(), "Thunder Wave".into(), "Quick Attack".into(), "Swift".into()],
+            start_moves: vec!["Thunder Shock".into(), "Growl".into(), "Thunder Wave".into(), "Quick Attack".into()],
+            learnable: vec![(26, "Swift".into()), (33, "Agility".into()), (43, "Thunder".into())],
+            level: 25,
+            can_forget: true,
+            ..Default::default()
+        };
+        let mut s = strategy::parse::parse("learn Swift over Growl
+learn Surf in slot 2
+Pikachu: Swift
+").unwrap();
+        let before = s.learn.clone();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 400.0))), ..Default::default() };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!learn_rules_ui(ui, egui::Id::new("learn"), &mut s.learn, &fctx));
+            });
+        });
+        assert_eq!(s.learn, before);
+        assert_eq!(learn_choice_text(Some(&s.learn[0].slot)), "learn it over Growl");
+        assert_eq!(learn_choice_text(None), "don't learn");
+    }
+
+    /// Drag a handle with the mouse, headless: from Koffing's list onto Arbok's, with and
+    /// without Alt held as it is let go of.
+    #[test]
+    fn dragging_a_handle_moves_or_copies() {
+        let text = "Koffing:\n  when my.hp% < 50: Rest\n  when foe.reflect: Return\n  Return\nArbok:\n  when my.hp% < 10: Rest\n  Return\n";
+        let fctx = FormCtx { my_moves: vec!["Rest".into(), "Return".into()], ..Default::default() };
+        let koffing = IntList::Section(Target::Species("Koffing".into()));
+        let arbok = IntList::Section(Target::Species("Arbok".into()));
+        let (ka, kb) = (egui::Id::new("koffing"), egui::Id::new("arbok"));
+
+        let run = |alt: bool| {
+            let mut s = strategy::parse::parse(text).unwrap();
+            let ctx = egui::Context::default();
+            let frame = |s: &mut Strategy, events: Vec<egui::Event>| {
+                let modifiers = egui::Modifiers { alt, ..Default::default() };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (a, b) = s.sections.split_at_mut(1);
+                        interrupts_ui(ui, ka, koffing.clone(), &mut a[0].interrupts, &fctx, &[], "Koffing");
+                        ui.add_space(20.0);
+                        interrupts_ui(ui, kb, arbok.clone(), &mut b[0].interrupts, &fctx, &[], "Arbok");
+                    });
+                });
+                if let Some(d) = take_int_drop(&ctx) {
+                    apply_int_drop(s, &d);
+                }
+            };
+            frame(&mut s, vec![]);
+            // From the second Koffing interrupt's handle to just under Arbok's one interrupt.
+            let from = ctx.read_response(ka.with(("int-drag", 1))).unwrap().rect.center();
+            let to = ctx.read_response(kb.with(("int-drag", 0))).unwrap().rect.center() + egui::vec2(40.0, 14.0);
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers { alt, ..Default::default() } };
+            frame(&mut s, vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for k in 1..=10 {
+                let p = from + (to - from) * (k as f32 / 10.0);
+                frame(&mut s, vec![egui::Event::PointerMoved(p)]);
+            }
+            frame(&mut s, vec![button(to, false)]);
+            frame(&mut s, vec![]);
+            let names = |l: &[Interrupt]| l.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+            (names(&s.sections[0].interrupts), names(&s.sections[1].interrupts))
+        };
+
+        let (k, a) = run(false);
+        assert_eq!(k, ["when my.hp% < 50: Rest"]);
+        assert_eq!(a, ["when my.hp% < 10: Rest", "when foe.reflect: Return"]);
+        let (k, a) = run(true);
+        assert_eq!(k, ["when my.hp% < 50: Rest", "when foe.reflect: Return"]);
+        assert_eq!(a, ["when my.hp% < 10: Rest", "when foe.reflect: Return"]);
     }
 }

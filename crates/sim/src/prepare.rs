@@ -63,7 +63,17 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
         b.apply_speed_flags(emu);
     }
     let lead = b.lead_config(emu);
-    let mon = match (&opts.mon, &lead) {
+    // A change saved before the experience was kept has the experience the game would write.
+    let wanted = opts.mon.clone().map(|mut cfg| {
+        if cfg.exp.is_none()
+            && let Some(l) = lead.as_ref().filter(|l| l.species == cfg.species)
+        {
+            let range = b.exp_range(cfg.species, cfg.form, cfg.level);
+            cfg.exp = l.exp.map(|old| crate::edit::exp_to_write(&cfg, l.level, old, range));
+        }
+        cfg
+    });
+    let mon = match (&wanted, &lead) {
         (Some(cfg), _) if lead.as_ref() == Some(cfg) => None,
         (Some(cfg), Some(l)) if cfg.species == l.species => {
             b.write_lead_config(emu, cfg)?;

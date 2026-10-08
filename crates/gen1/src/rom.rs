@@ -83,6 +83,40 @@ pub struct RomData {
     pub trainers: Vec<TrainerData>,
     /// `GrowthRateTable` rows: (numerator, denominator, quadratic, linear, constant).
     pub growth_rates: Vec<(i64, i64, i64, i64, i64)>,
+    /// Level-up moves by internal species id (index 0 empty): (level, move), from
+    /// `EvosMovesPointerTable`. Empty where the symbols do not have it.
+    pub learnsets: Vec<Vec<(u8, u8)>>,
+}
+
+/// The level-up moves of every species: `EvosMovesPointerTable` points (within its bank) at each
+/// species' evolutions, then its (level, move) pairs, each list ending in 0.
+fn read_learnsets(rom: &[u8], syms: &Symbols, species: usize) -> Vec<Vec<(u8, u8)>> {
+    let Ok(table) = syms.require("EvosMovesPointerTable") else { return Vec::new() };
+    let mut out = vec![Vec::new()];
+    for i in 0..species {
+        let at = table.rom_offset() + i * 2;
+        let Some(p) = rom.get(at..at + 2) else { break };
+        let mut off = Sym { bank: table.bank, addr: u16::from_le_bytes([p[0], p[1]]) }.rom_offset();
+        // Evolutions: EV_LEVEL and EV_TRADE take 3 bytes, EV_ITEM 4.
+        while let Some(&kind) = rom.get(off) {
+            off += match kind {
+                0 => break,
+                2 => 4,
+                _ => 3,
+            };
+        }
+        off += 1;
+        let mut moves = Vec::new();
+        while let (Some(&level), Some(&mv)) = (rom.get(off), rom.get(off + 1)) {
+            if level == 0 {
+                break;
+            }
+            moves.push((level, mv));
+            off += 2;
+        }
+        out.push(moves);
+    }
+    out
 }
 
 fn region(syms: &Symbols, name: &str) -> Result<(Sym, Sym)> {
@@ -226,9 +260,17 @@ impl RomData {
 
         let type_ptrs = table_to_next_global(rom, syms, "TypeNames")?;
         let type_sym = syms.require("TypeNames")?;
-        // The pointer table ends where the first string starts.
-        let first_string = type_ptrs.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).min().unwrap_or(type_sym.addr);
-        let num_types = ((first_string - type_sym.addr) / 2) as usize;
+        // The pointer table ends where the first string starts (what follows the strings is not
+        // pointers, so stop there).
+        let mut first_string = u16::MAX;
+        let mut num_types = 0;
+        for p in type_ptrs.chunks_exact(2) {
+            if type_sym.addr as usize + num_types * 2 >= first_string as usize {
+                break;
+            }
+            first_string = first_string.min(u16::from_le_bytes([p[0], p[1]]));
+            num_types += 1;
+        }
         let type_names = type_ptrs
             .chunks_exact(2)
             .take(num_types)
@@ -261,6 +303,7 @@ impl RomData {
             .collect();
 
         let trainers = read_trainers(rom, syms, trainer_classes.len() - 1)?;
+        let learnsets = read_learnsets(rom, syms, species_names.len() - 1);
 
         let data = RomData {
             moves,
@@ -274,6 +317,7 @@ impl RomData {
             high_crit_moves,
             trainers,
             growth_rates,
+            learnsets,
         };
         data.sanity_check()?;
         Ok(data)

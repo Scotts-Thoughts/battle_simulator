@@ -1,0 +1,29 @@
+{
+  "id": 38,
+  "title": "broken button icon",
+  "description": "",
+  "status": "open",
+  "created": "2026-10-07T17:37:21Z",
+  "updated": "2026-10-07T17:37:21Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Dratini L13 vs Brock Brock",
+    "game": "Pokémon Yellow (A:/Dropbox/stp-projects/programs/roms\\1-Yellow v1.0.1.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 100, Authentic RNG, seed 1, 24 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\Dratini-5-4-d7d029a4\\017 Brock (34-1).save_state",
+    "screen": "3 Strategy",
+    "status_message": "Deleted the variant \"Variant 1 copy copy\"",
+    "window": "2009×1251 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-07T17:37:21Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    }
+  ]
+}

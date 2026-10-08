@@ -40,8 +40,13 @@ pub trait BattleView {
     /// Can this enemy move KO me right now (highest roll; with `crit`, counting a critical hit)?
     /// `None` means any of the enemy's moves.
     fn foe_can_ko_me(&self, mv: Option<u16>, crit: bool) -> bool;
-    /// Can my move KO the enemy (highest roll), or always KO it (`always`: lowest roll)?
-    fn i_can_ko_foe(&self, mv: u16, crit: bool, always: bool) -> bool;
+    /// Can my move KO the enemy with at least `chance` percent, over the damage roll (and the
+    /// number of hits)? 0 means any chance at all (highest roll), 100 always (lowest roll).
+    fn i_can_ko_foe(&self, mv: u16, crit: bool, chance: u8) -> bool;
+    /// Who moves first when both use moves of the same priority, by the game's turn-order rule
+    /// (Quick Claw's random chance aside): `Greater` me, `Less` the enemy, `Equal` a speed tie
+    /// the game settles at random.
+    fn speed_order(&self) -> std::cmp::Ordering;
 }
 
 /// Why a move was chosen.
@@ -51,6 +56,8 @@ pub enum Reason {
     Step(usize),
     /// Interrupt `index` of the section fired.
     Interrupt(usize),
+    /// Interrupt `index` of the whole battle's (before the first section) fired.
+    GlobalInterrupt(usize),
     /// Step `index` (done, marked `retrap`) again: the enemy mon its move held got free.
     Retrap(usize),
     /// The planned move could not be used (no PP or disabled); this one was used instead.
@@ -67,6 +74,8 @@ pub struct Decision {
     pub reason: Reason,
     /// Index of the section used.
     pub section: usize,
+    /// For `Mimic(Move)`: the enemy's move to pick in Generation 1's Mimic menu.
+    pub copy: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,16 +174,23 @@ impl<'s> Executor<'s> {
         let section = &self.strategy.sections[section_index];
         let usable = usable_slots(view);
         let slot_of = |id: u16| view.my_moves().iter().position(|&m| m == id && m != 0);
-        let can_use = |id: u16| slot_of(id).is_some_and(|s| usable[s]);
+        // `Mimic(Move)` also needs the enemy out to know the move.
+        let can_use = |m: &MoveRef| slot_of(m.id).is_some_and(|s| usable[s]) && m.copy_id().is_none_or(|c| view.foe_moves().contains(&c));
+        let decision = |m: &MoveRef, reason: Reason| Decision {
+            move_id: m.id,
+            slot: slot_of(m.id).unwrap(),
+            reason,
+            section: section_index,
+            copy: m.copy_id(),
+        };
 
-        // Interrupts first; they do not move the step list.
-        for (i, int) in section.interrupts.iter().enumerate() {
-            if self.eval(&int.cond, view) {
-                let id = int.action.id;
-                if can_use(id) {
-                    return Decision { move_id: id, slot: slot_of(id).unwrap(), reason: Reason::Interrupt(i), section: section_index };
-                }
-            }
+        // Interrupts first, the section's then the whole battle's; they do not move the step list.
+        let fired = |ints: &[Interrupt]| ints.iter().position(|int| !int.off && self.eval(&int.cond, view) && can_use(&int.action));
+        if let Some(i) = fired(&section.interrupts) {
+            return decision(&section.interrupts[i].action, Reason::Interrupt(i));
+        }
+        if let Some(i) = fired(&self.strategy.interrupts) {
+            return decision(&self.strategy.interrupts[i].action, Reason::GlobalInterrupt(i));
         }
 
         // Advance past finished steps.
@@ -204,38 +220,39 @@ impl<'s> Executor<'s> {
         // A done `retrap` step whose move held this enemy mon, now free: trap it again. Like an
         // interrupt, this does not move the step list.
         if !view.flag(Who::Foe, Flag::Bound)
-            && let Some((i, id)) = steps[..p.step.min(steps.len())]
+            && let Some((i, m)) = steps[..p.step.min(steps.len())]
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (i, s.action.id))
-                .find(|&(i, id)| steps[i].retrap && self.mine_here.contains(&id) && can_use(id))
+                .map(|(i, s)| (i, &s.action))
+                .find(|&(i, m)| steps[i].retrap && self.mine_here.contains(&m.id) && can_use(m))
         {
             self.progress.insert(section_index, p);
-            return Decision { move_id: id, slot: slot_of(id).unwrap(), reason: Reason::Retrap(i), section: section_index };
+            return decision(m, Reason::Retrap(i));
         }
         // Past the end: keep using the last step's move.
         let index = p.step.min(steps.len() - 1);
-        let moves: Vec<u16> = steps[index].moves().map(|m| m.id).collect();
+        let moves: Vec<&MoveRef> = steps[index].moves().collect();
         let at = p.uses as usize % moves.len();
         let planned = moves[at];
+        let fallback = Reason::Fallback { planned: planned.id };
         // Moves in turn: one that cannot be used is skipped, and the turn goes on from the next.
         let in_turn = (1..moves.len()).map(|k| (k, moves[(at + k) % moves.len()])).find(|&(_, m)| can_use(m));
-        let decision = if can_use(planned) {
+        let chosen = if can_use(planned) {
             p.uses += 1;
-            Decision { move_id: planned, slot: slot_of(planned).unwrap(), reason: Reason::Step(index), section: section_index }
+            decision(planned, Reason::Step(index))
         } else if let Some((k, next)) = in_turn {
             p.uses += k as u32 + 1;
-            Decision { move_id: next, slot: slot_of(next).unwrap(), reason: Reason::Fallback { planned }, section: section_index }
-        } else if let Some(next) = steps[index..].iter().flat_map(|s| s.moves()).map(|m| m.id).find(|&m| can_use(m)) {
-            Decision { move_id: next, slot: slot_of(next).unwrap(), reason: Reason::Fallback { planned }, section: section_index }
-        } else if let Some(fb) = section.fallback.as_ref().filter(|f| can_use(f.id)) {
-            Decision { move_id: fb.id, slot: slot_of(fb.id).unwrap(), reason: Reason::Fallback { planned }, section: section_index }
+            decision(next, fallback)
+        } else if let Some(next) = steps[index..].iter().flat_map(|s| s.moves()).find(|&m| can_use(m)) {
+            decision(next, fallback)
+        } else if let Some(fb) = section.fallback.as_ref().filter(|f| can_use(f)) {
+            decision(fb, fallback)
         } else {
             let slot = usable.iter().position(|&u| u).unwrap_or(0);
-            Decision { move_id: view.my_moves()[slot], slot, reason: Reason::AnyUsable { planned }, section: section_index }
+            Decision { move_id: view.my_moves()[slot], slot, reason: Reason::AnyUsable { planned: planned.id }, section: section_index, copy: None }
         };
         self.progress.insert(section_index, p);
-        decision
+        chosen
     }
 
     fn quantity(&self, q: &Quantity, view: &dyn BattleView) -> i64 {
@@ -288,7 +305,9 @@ impl<'s> Executor<'s> {
             }
             Expr::Used(Who::Me, m) => view.last_move(Who::Me) == m.id,
             Expr::InKoRange { mv, crit } => view.foe_can_ko_me(mv.as_ref().map(|m| m.id), *crit),
-            Expr::CanKo { mv, crit, always } => view.i_can_ko_foe(mv.id, *crit, *always),
+            Expr::CanKo { mv, crit, chance } => view.i_can_ko_foe(mv.id, *crit, *chance),
+            Expr::Outspeeds(Who::Me) => view.speed_order().is_gt(),
+            Expr::Outspeeds(Who::Foe) => view.speed_order().is_lt(),
             Expr::Const(b) => *b,
         }
     }
@@ -328,6 +347,7 @@ mod tests {
         weather_turns: u8,
         foe_moves: [u16; 4],
         foe_pp: [u8; 4],
+        order: std::cmp::Ordering,
     }
 
     fn idx(w: Who) -> usize {
@@ -389,8 +409,11 @@ mod tests {
         fn foe_can_ko_me(&self, _: Option<u16>, _: bool) -> bool {
             self.ko_me
         }
-        fn i_can_ko_foe(&self, _: u16, _: bool, _: bool) -> bool {
+        fn i_can_ko_foe(&self, _: u16, _: bool, _: u8) -> bool {
             false
+        }
+        fn speed_order(&self) -> std::cmp::Ordering {
+            self.order
         }
     }
 
@@ -401,6 +424,7 @@ mod tests {
     const ATTRACT: u16 = 213;
     const CHARM: u16 = 204;
     const SUNNY_DAY: u16 = 241;
+    const MIMIC: u16 = 102;
 
     fn resolve(s: &mut Strategy) {
         let ids = |n: &str| match n {
@@ -410,11 +434,15 @@ mod tests {
             "Attract" => ATTRACT,
             "Charm" => CHARM,
             "Sunny Day" => SUNNY_DAY,
+            "Mimic" => MIMIC,
             _ => 0,
         };
         for sec in &mut s.sections {
             for st in &mut sec.steps {
                 st.action.id = ids(&st.action.name);
+                if let Some(c) = &mut st.action.copies {
+                    c.id = ids(&c.name);
+                }
                 for m in &mut st.alternate {
                     m.id = ids(&m.name);
                 }
@@ -436,6 +464,10 @@ mod tests {
         for r in &mut s.lose {
             r.cond.moves_mut(&mut |m, _| m.id = ids(&m.name));
         }
+        for int in &mut s.interrupts {
+            int.action.id = ids(&int.action.name);
+            int.cond.moves_mut(&mut |m, _| m.id = ids(&m.name));
+        }
     }
 
     fn mock() -> Mock {
@@ -454,7 +486,25 @@ mod tests {
             weather_turns: 0,
             foe_moves: [SUNNY_DAY, CHARM, 0, 0],
             foe_pp: [5, 20, 0, 0],
+            order: std::cmp::Ordering::Equal,
         }
+    }
+
+    #[test]
+    fn outspeeds_follows_the_turn_order() {
+        use std::cmp::Ordering::*;
+        let s = parse("Snorlax: Return
+").unwrap();
+        let ex = Executor::new(&s);
+        let mut v = mock();
+        let (mine, theirs) = (Expr::Outspeeds(Who::Me), Expr::Outspeeds(Who::Foe));
+        v.order = Greater;
+        assert!(ex.eval(&mine, &v) && !ex.eval(&theirs, &v));
+        v.order = Less;
+        assert!(!ex.eval(&mine, &v) && ex.eval(&theirs, &v));
+        // A speed tie is settled at random: neither side surely moves first.
+        v.order = Equal;
+        assert!(!ex.eval(&mine, &v) && !ex.eval(&theirs, &v));
     }
 
     #[test]
@@ -475,6 +525,42 @@ mod tests {
         assert_eq!(pick(&mut ex, &v).move_id, CURSE);
         assert_eq!(pick(&mut ex, &v).move_id, RETURN);
         assert_eq!(pick(&mut ex, &v).move_id, RETURN);
+    }
+
+    #[test]
+    fn global_interrupt_after_the_sections() {
+        let mut s = parse("when in_ko_range(any): Rest\nwhen foe.used(Charm): Curse\nSnorlax:\n  when foe.used(Charm): Attract\n  Return\ndefault: Return\n").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        let mut pick = |v: &Mock, section| {
+            ex.observe(v);
+            ex.decide(v, section)
+        };
+        assert_eq!(pick(&v, 0).reason, Reason::Step(0));
+        // Fires for a species with its own section, not only for `default`.
+        v.ko_me = true;
+        assert_eq!(pick(&v, 0).reason, Reason::GlobalInterrupt(0));
+        assert_eq!(pick(&v, 1).reason, Reason::GlobalInterrupt(0));
+        // The section's own interrupt comes first.
+        v.ko_me = false;
+        v.last[1] = CHARM;
+        let d = pick(&v, 0);
+        assert_eq!((d.move_id, d.reason), (ATTRACT, Reason::Interrupt(0)));
+        let d = pick(&v, 1);
+        assert_eq!((d.move_id, d.reason), (CURSE, Reason::GlobalInterrupt(1)));
+    }
+
+    #[test]
+    fn interrupt_turned_off() {
+        let mut s = parse("Snorlax:\n  off when in_ko_range(Body Slam): Rest\n  when in_ko_range(Body Slam): Attract\n  Curse x2, Return\n").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        v.ko_me = true;
+        ex.observe(&v);
+        let d = ex.decide(&v, 0);
+        assert_eq!((d.move_id, d.reason), (ATTRACT, Reason::Interrupt(1)));
     }
 
     #[test]
@@ -639,6 +725,31 @@ mod tests {
         v.hp[0] = 99;
         assert_eq!(ex.lost(&v, Some(1)).as_deref(), Some("every enemy: my.hp% < 50"));
         assert!(!Executor::new(&parse("Pikachu: Return").unwrap()).has_loss_rules());
+    }
+
+    #[test]
+    fn mimic_copies_a_move_the_enemy_knows() {
+        let mut s = parse("Venusaur: Mimic(Charm), Charm x2, Return").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        v.moves = [RETURN, MIMIC, 0, 0];
+        let pick = |ex: &mut Executor, v: &Mock| {
+            ex.observe(v);
+            ex.decide(v, 0)
+        };
+        let d = pick(&mut ex, &v);
+        assert_eq!((d.move_id, d.slot, d.copy, d.reason), (MIMIC, 1, Some(CHARM), Reason::Step(0)));
+        // Copied: Charm now sits in Mimic's slot.
+        v.moves = [RETURN, CHARM, 0, 0];
+        let d = pick(&mut ex, &v);
+        assert_eq!((d.move_id, d.slot, d.copy), (CHARM, 1, None));
+        // An enemy that does not know the move: Mimic(Charm) is not usable.
+        let mut ex = Executor::new(&s);
+        v.moves = [RETURN, MIMIC, 0, 0];
+        v.foe_moves = [SUNNY_DAY, 0, 0, 0];
+        let d = pick(&mut ex, &v);
+        assert_eq!((d.move_id, d.reason), (RETURN, Reason::Fallback { planned: MIMIC }));
     }
 
     #[test]

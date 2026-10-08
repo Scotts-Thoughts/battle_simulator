@@ -1,0 +1,15 @@
+Magneton vs PKMN TRAINER RED
+Win rate: 34.0%  (95% CI 22.4% – 47.8%)  over 50 decided battles
+  wins 17  losses 33  draws 0  stalled 0
+  RNG mode: Authentic   seed 1   3.83 battles/s   (13 s)
+  Wins: 10435 frames on average, median 10635; 43.7 s at 4x speed
+  Losses: 7172 frames on average, median 7372; 30.0 s at 4x speed
+
+Losses by enemy Pokémon:
+  #3 SNORLAX                   19  (57.6% of losses)
+  #4 VENUSAUR                  14  (42.4% of losses)
+Losses by cause (the move that landed the KO):
+  SNORLAX's BODY SLAM                              17
+  VENUSAUR's SOLARBEAM                             12
+  SNORLAX's BODY SLAM (critical hit)                2
+  VENUSAUR's SOLARBEAM (critical hit)               2

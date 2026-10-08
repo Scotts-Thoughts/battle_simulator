@@ -251,6 +251,28 @@ fn red_inspect_reads_the_battle() {
 }
 
 #[test]
+fn red_mimic_copies_the_move_the_strategy_names() {
+    // Youngster 1:2's Spearow knows Peck, Growl and Leer; Mimic(Leer) picks the third in the
+    // game's "WHICH TECHNIQUE?" menu, which then takes Mimic's slot.
+    let Some(game) = game(GameKind::Red) else { return };
+    let state = fixture(game, &["Clefairy:40:Mimic,Pound"], "1:2");
+    let p = sim::prepare(game, &state, &Default::default()).unwrap();
+    assert!(sim::load_strategy("default: Mimic(Thunder), Pound", game, &p.info).is_err(), "Spearow has no Thunder");
+    assert!(sim::load_strategy("default: Pound(Leer)", game, &p.info).is_err(), "only Mimic copies");
+    assert!(sim::load_strategy("default: Leer, Pound", game, &p.info).is_ok(), "with Mimic, the enemy's moves count as mine");
+    let (s, _) = sim::load_strategy("default: Mimic(Leer) until my.pp(Leer) > 0, Leer x2, Pound", game, &p.info).unwrap();
+    let leer = game.data.find_move("Leer").unwrap().id;
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 5 };
+    let mut emu = driver.emulator();
+    for i in 0..12 {
+        let r = driver.run(emu.as_mut(), i, None);
+        assert_eq!(r.outcome, Outcome::Win, "run {i}: {:?}", r.stall_reason);
+        let mine: Vec<u16> = r.log.iter().map(|l| l.my_move).collect();
+        assert_eq!(mine.iter().filter(|&&m| m == leer).count(), 2, "run {i}: {mine:?}");
+    }
+}
+
+#[test]
 fn red_runs_on_every_game_boy_model() {
     // Super Shuckie can run Red as a Game Boy, a Super Game Boy 2 or (this PC's setting) a Game
     // Boy Color; a state from any of them must work.
@@ -756,4 +778,113 @@ fn emerald_replay_battles_are_found_and_started() {
 #[test]
 fn firered_replay_battles_are_found_and_started() {
     replay_battle(GameKind::FireRed, "Raichu:100:Thunder", "104");
+}
+
+/// One battle of `mon` against `trainer`, with my PP set to `pp` first.
+fn run_with_pp(game: &Game, mon: &str, trainer: &str, pp: [u8; 4], strategy: &str) -> sim::RunRecord {
+    let state = fixture(game, &[mon], trainer);
+    let p0 = sim::prepare(game, &state, &Default::default()).unwrap();
+    let mut cfg = p0.lead.clone().unwrap();
+    cfg.pp = pp;
+    let p = sim::prepare(game, &state, &sim::SetupOptions { mon: Some(cfg), ..Default::default() }).unwrap();
+    assert_eq!(p.info.me.pp, pp, "{:?}: the PP were set", game.kind);
+    let (s, _) = sim::load_strategy(strategy, game, &p.info).unwrap();
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 11 };
+    driver.run(driver.emulator().as_mut(), 0, None)
+}
+
+/// A battle fought with no PP at all comes to Struggle from turn 1, and one that runs out of its
+/// only attack and is knocked out while it still has Splash to use is lost out of attacks, before
+/// Struggle.
+fn out_of_moves(game: &Game, trainer: &str) {
+    let kind = game.kind;
+    let struggle = game.data.find_move("Struggle").unwrap().id;
+    // A level-100 Raichu knocks out a starting trainer's Pokémon with Struggle alone.
+    let r = run_with_pp(game, "Raichu:100:Thunderbolt", trainer, [0; 4], "default: Thunderbolt");
+    assert_eq!((r.outcome, r.out_of_attacks, r.struggled), (Outcome::Win, Some(1), Some(1)), "{kind:?}");
+    assert!(r.decided_by_struggle() && !r.lost_out_of_attacks(), "{kind:?}");
+    assert_eq!(r.log[0].my_move, struggle, "{kind:?}: the log shows the move the game used");
+    // One Tackle, then only Splash (40 PP): out of attacks from turn 2, and a level-5 Magikarp is
+    // knocked out long before Splash runs out too.
+    let r = run_with_pp(game, "Magikarp:5:Tackle,Splash", trainer, [1, 40, 0, 0], "default: Tackle");
+    assert_eq!((r.outcome, r.out_of_attacks, r.struggled), (Outcome::Loss, Some(2), None), "{kind:?}");
+    assert!(r.lost_out_of_attacks() && !r.decided_by_struggle(), "{kind:?}");
+}
+
+#[test]
+fn red_out_of_moves_is_reported() {
+    let Some(game) = game(GameKind::Red) else { return };
+    out_of_moves(game, "1:2");
+}
+
+#[test]
+fn crystal_out_of_moves_is_reported() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    out_of_moves(game, &joey(game));
+}
+
+#[test]
+fn emerald_out_of_moves_is_reported() {
+    let Some(game) = game(GameKind::Emerald) else { return };
+    out_of_moves(game, "318");
+}
+
+#[test]
+fn firered_out_of_moves_is_reported() {
+    let Some(game) = game(GameKind::FireRed) else { return };
+    out_of_moves(game, "104");
+}
+
+/// One battle of `mon` (its experience one point short of the next level) against `trainer`.
+fn run_one_short(game: &Game, mon: &str, trainer: &str, strategy: &str) -> sim::RunRecord {
+    let state = fixture(game, &[mon], trainer);
+    let p0 = sim::prepare(game, &state, &Default::default()).unwrap();
+    let mut cfg = p0.lead.clone().unwrap();
+    let (_, hi) = game.backend.exp_range(cfg.species, cfg.form, cfg.level).unwrap();
+    cfg.exp = Some(hi);
+    let p = sim::prepare(game, &state, &sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() }).unwrap();
+    assert_eq!(p.mon.as_ref().and_then(|m| m.exp), Some(hi), "{:?}: the experience was set", game.kind);
+    let (s, _) = sim::load_strategy(strategy, game, &p.info).unwrap();
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 5 };
+    driver.run(driver.emulator().as_mut(), 0, None)
+}
+
+/// A level-25 Pikachu one experience point short of level 26, where it learns `new`, against a
+/// trainer with two Pokémon: knocking out the first levels it up, the `learn` rule picks the slot,
+/// and the new move is used on the second. `don't learn` and no rule leave the moves as they were.
+fn learns_mid_battle(game: &Game, trainer: &str, moves: &str, new: &str, first: &str, second: &str) {
+    let kind = game.kind;
+    let id = |m: &str| game.data.find_move(m).unwrap().id;
+    let mon = format!("Pikachu:25:{moves}");
+    let (shock, quick) = (moves.split(',').next().unwrap(), "Quick Attack");
+    let r = run_one_short(game, &mon, trainer, &format!("learn {new} over {quick}\n{first}: {shock}\n{second}: {new}\n"));
+    assert_eq!(r.outcome, Outcome::Win, "{kind:?}");
+    assert_eq!(r.level_ups.len(), 1, "{kind:?}: {:?}", r.level_ups);
+    let l = &r.level_ups[0];
+    assert_eq!((l.turn, l.from, l.level, l.foe_slot), (1, 25, 26, 0), "{kind:?}");
+    assert_eq!(l.learned, vec![(3, id(quick), id(new))], "{kind:?}");
+    assert_eq!(r.log[1].my_move, id(new), "{kind:?}: the new move is used once learned");
+
+    let r = run_one_short(game, &mon, trainer, &format!("learn {new} in slot 1\n{first}: {shock}\n{second}: {new}\n"));
+    assert_eq!(r.level_ups[0].learned, vec![(0, id(shock), id(new))], "{kind:?}");
+
+    for rule in [format!("don't learn {new}\n"), String::new()] {
+        let r = run_one_short(game, &mon, trainer, &format!("{rule}{first}: {shock}\ndefault: {shock}\n"));
+        assert_eq!(r.outcome, Outcome::Win, "{kind:?}");
+        let l = &r.level_ups[0];
+        assert!(l.learned.is_empty(), "{kind:?}");
+        assert_eq!(l.declined, vec![id(new)], "{kind:?}");
+    }
+}
+
+#[test]
+fn red_learns_a_move_mid_battle() {
+    let Some(game) = game(GameKind::Red) else { return };
+    learns_mid_battle(game, "1:1", "Thunder Shock,Growl,Thunder Wave,Quick Attack", "Swift", "Rattata", "Ekans");
+}
+
+#[test]
+fn crystal_learns_a_move_mid_battle() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    learns_mid_battle(game, "22:3", "Thundershock,Growl,Tail Whip,Quick Attack", "Thunderbolt", "Rattata", "Zubat");
 }

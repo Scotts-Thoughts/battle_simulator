@@ -55,14 +55,18 @@ pub struct VariantResult {
     /// The strategy and Pokémon it ran with, to tell whether the variant changed since.
     pub strategy: String,
     pub mon: Option<MonConfig>,
+    /// How long the wins and the losses took, in the game's frames: (mean, median); None when
+    /// there were none (or the result predates these).
+    pub win_frames: Option<(f64, f64)>,
+    pub loss_frames: Option<(f64, f64)>,
 }
 
 impl VariantResult {
-    pub fn from_summary(s: &sim::stats::Summary, battles: u64, settings: String, dir: PathBuf, strategy: &str, mon: Option<&MonConfig>) -> VariantResult {
+    pub fn from_summary(s: &sim::stats::Summary, records: &[RunRecord], settings: String, dir: PathBuf, strategy: &str, mon: Option<&MonConfig>) -> VariantResult {
         let share = |c: &sim::stats::Count| format!("{} ({:.0}% of losses)", crate::form::display_name(&c.label), c.count as f64 * 100.0 / s.losses.max(1) as f64);
         VariantResult {
             finished: now(),
-            battles,
+            battles: records.len() as u64,
             decided: s.wins + s.losses + s.draws,
             wins: s.wins,
             win_rate: s.win_rate,
@@ -74,6 +78,8 @@ impl VariantResult {
             dir,
             strategy: strategy.to_owned(),
             mon: mon.cloned(),
+            win_frames: crate::app::frame_stats(records, Outcome::Win),
+            loss_frames: crate::app::frame_stats(records, Outcome::Loss),
         }
     }
 }

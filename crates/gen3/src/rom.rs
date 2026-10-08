@@ -156,6 +156,8 @@ pub struct Known {
     pub battle_armor: u8,
     pub shell_armor: u8,
     pub flash_fire: u8,
+    pub swift_swim: u8,
+    pub chlorophyll: u8,
     pub latias: u16,
     pub latios: u16,
     pub clamperl: u16,
@@ -176,6 +178,7 @@ pub struct Known {
     pub he_scope_lens: u8,
     pub he_lucky_punch: u8,
     pub he_stick: u8,
+    pub he_macho_brace: u8,
     pub struggle: u16,
     pub solar_beam: u16,
     pub surf: u16,
@@ -205,6 +208,8 @@ pub struct RomData {
     pub crit_chances: Vec<u16>,
     /// `gExperienceTables[growth rate][level]`.
     pub exp_tables: Vec<Vec<u32>>,
+    /// `gLevelUpLearnsets`: (level, move) by species id. Empty where the symbols do not have it.
+    pub learnsets: Vec<Vec<(u8, u16)>>,
     /// `sHoldEffectToType`: (hold effect, type) of the type-boosting items.
     pub type_boosts: Vec<(u8, u8)>,
     /// `sFlailHpScaleToPowerTable`: (HP scale threshold, power) pairs.
@@ -215,6 +220,25 @@ pub struct RomData {
     pub weights: Vec<u16>,
     pub effects: Effects,
     pub known: Known,
+}
+
+/// `gLevelUpLearnsets`: a pointer per species to its `(level << 9) | move` list, ending in 0xFFFF.
+fn read_learnsets(rom: &[u8], syms: &Syms) -> Vec<Vec<(u8, u16)>> {
+    let Some(table) = syms.get("gLevelUpLearnsets").and_then(|t| bytes(rom, t).ok()) else { return Vec::new() };
+    table
+        .chunks_exact(4)
+        .map(|p| {
+            let off = (le32(p, 0) & 0x01FF_FFFF) as usize;
+            let mut out = Vec::new();
+            while let Some(e) = rom.get(off + out.len() * 2..off + out.len() * 2 + 2).map(|b| le16(b, 0)) {
+                if e == 0xFFFF || out.len() >= 64 {
+                    break;
+                }
+                out.push(((e >> 9) as u8, e & 0x1FF));
+            }
+            out
+        })
+        .collect()
 }
 
 fn bytes(rom: &[u8], sym: Sym) -> Result<&[u8]> {
@@ -336,6 +360,7 @@ impl RomData {
             .take_while(|&(w, _)| w != 0xffff)
             .collect();
         let weights = read_weights(rom, syms)?;
+        let learnsets = read_learnsets(rom, syms);
 
         let mut data = RomData {
             moves,
@@ -351,6 +376,7 @@ impl RomData {
             stat_stage_ratios,
             crit_chances,
             exp_tables,
+            learnsets,
             type_boosts,
             flail_table,
             weight_table,
@@ -497,6 +523,8 @@ impl RomData {
             battle_armor: ab("BATTLE ARMOR")?,
             shell_armor: ab("SHELL ARMOR")?,
             flash_fire: ab("FLASH FIRE")?,
+            swift_swim: ab("SWIFT SWIM")?,
+            chlorophyll: ab("CHLOROPHYLL")?,
             latias: sp("LATIAS")?,
             latios: sp("LATIOS")?,
             clamperl: sp("CLAMPERL")?,
@@ -517,6 +545,7 @@ impl RomData {
             he_scope_lens: he("SCOPE LENS")?,
             he_lucky_punch: he("LUCKY PUNCH")?,
             he_stick: he("STICK")?,
+            he_macho_brace: he("MACHO BRACE")?,
             struggle: self.move_id("STRUGGLE")?,
             solar_beam: self.move_id("SOLARBEAM")?,
             surf: self.move_id("SURF")?,

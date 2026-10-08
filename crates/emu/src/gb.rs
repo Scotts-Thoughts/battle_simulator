@@ -21,6 +21,11 @@ pub const DEFAULT_BOOT_ROM_PATH: &str = "A:/Programs/supershuckie/bootrom/cgb/cg
 /// The boot ROM Super Shuckie uses when it runs a game as a Game Boy or Super Game Boy 2.
 pub const DMG_BOOT_ROM_PATH: &str = "A:/Programs/supershuckie/bootrom/dmg/dmg.bin";
 
+/// Copies of both, built into the program for a PC without Super Shuckie's checkout: SameBoy's
+/// fast CGB boot ROM (MIT) and Super Shuckie's own DMG stub (GPL-3.0).
+pub const DEFAULT_BOOT_ROM: &[u8] = include_bytes!("A:/Programs/supershuckie/bootrom/cgb/cgb_boot/cgb_boot_fast.bin");
+pub const DMG_BOOT_ROM: &[u8] = include_bytes!("A:/Programs/supershuckie/bootrom/dmg/dmg.bin");
+
 /// The models Super Shuckie creates Game Boy cores with.
 pub const SUPPORTED_MODELS: [Model; 3] = [Model::Cgb0, Model::DmgB, Model::Sgb2];
 

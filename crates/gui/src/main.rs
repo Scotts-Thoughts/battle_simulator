@@ -13,6 +13,7 @@ mod issues_screen;
 mod library;
 mod mon_edit;
 mod prefs;
+mod presets;
 mod replays;
 mod report;
 mod sprites;

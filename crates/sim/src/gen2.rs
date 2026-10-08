@@ -35,6 +35,8 @@ pub struct Gen2 {
     pub addrs: Addrs,
     pub data: RomData,
     pub ids: KnownIds,
+    /// `wPutativeTMHMMove`: the move a level-up is trying to teach.
+    move_to_learn: Option<crystal::Sym>,
     dex: Dex,
 }
 
@@ -89,7 +91,8 @@ impl Gen2 {
             trainer_classes: data.trainer_classes.clone(),
             abilities: Vec::new(),
         };
-        Ok(Gen2 { rom: rom.to_vec(), boot_rom, paths: paths.clone(), syms, addrs, data, ids, dex })
+        let move_to_learn = syms.get("wPutativeTMHMMove");
+        Ok(Gen2 { rom: rom.to_vec(), boot_rom, paths: paths.clone(), syms, addrs, data, ids, move_to_learn, dex })
     }
 
     fn r(&self, m: &dyn Machine, s: crystal::Sym) -> u8 {
@@ -423,16 +426,28 @@ impl Backend for Gen2 {
         let agrees = match &screen {
             TileScreen::BattleMenu { cursor: Some(c) } => cy >= 1 && cx >= 1 && (cy - 1) * 2 + (cx - 1) == *c,
             TileScreen::MoveMenu { cursor: Some(c) } => cy == c + 1,
+            TileScreen::ForgetMenu { cursor: Some(c) } => cy == c + 1,
             _ => true,
         };
+        let learning = self.move_to_learn.map_or(0, |s| v.read(s.bank, s.addr) as u16);
         let screen = match screen {
             TileScreen::BattleMenu { cursor } => Screen::BattleMenu { cursor },
             TileScreen::MoveMenu { cursor } => Screen::MoveMenu { cursor },
+            // A level-up's new move with every slot full: "Delete an older move to make room for
+            // X?", and after a no, "Stop learning X?". The strategy's `learn` rules answer.
+            TileScreen::YesNo { text, yes_selected } if learning != 0 && text.to_ascii_lowercase().contains("stop learning") => {
+                Screen::LearnAsk { stop: true, yes_selected, learning }
+            }
+            TileScreen::YesNo { text, yes_selected } if learning != 0 && text.to_ascii_lowercase().contains("room") => {
+                Screen::LearnAsk { stop: false, yes_selected, learning }
+            }
+            // Decline everything else (and, without `wPutativeTMHMMove`, every new move: "Stop
+            // learning X?" yes).
             TileScreen::YesNo { text, yes_selected } => {
-                // Decline everything (learning a move, switching) except "Stop learning X?".
                 let want_yes = text.to_ascii_lowercase().contains("stop learning");
                 Screen::YesNo { want_yes, yes_selected, text }
             }
+            TileScreen::ForgetMenu { cursor } => Screen::ForgetMenu { cursor },
             TileScreen::Other => Screen::Other,
         };
         (screen, agrees)
@@ -522,9 +537,16 @@ impl Backend for Gen2 {
             field: crystal::damage::Field { weather: st.weather_byte(), johto_badges: st.johto_badges, kanto_badges: st.kanto_badges },
         };
         match attack.range(id, crit) {
-            Ok(r) => DamageRange { min: r.min, max: r.max, hits: r.hits, ohko: r.ohko },
+            Ok(r) => DamageRange { min: r.min, max: r.max, hits: r.hits, ohko: r.ohko, rolls: r.rolls, same_roll_each_hit: false },
             Err(_) => DamageRange::NONE,
         }
+    }
+
+    /// `DetermineMoveOrder` (after move priority and Quick Claw): the battle structs' Speed,
+    /// which already has the stat stage and paralysis applied.
+    fn speed_order(&self, state: &BattleState) -> std::cmp::Ordering {
+        let Some(st) = state.raw.downcast_ref::<crystal::BattleState>() else { return std::cmp::Ordering::Equal };
+        st.me.mon.stats[2].cmp(&st.foe.mon.stats[2])
     }
 
     fn calibrate(&self, driver: &Driver, runs: u64, threads: usize) -> Result<Calibration> {
@@ -658,12 +680,27 @@ impl Backend for Gen2 {
         [s(0, 0), s(1, 1), s(2, 2), s(3, 3), s(4, 4), s(5, 4)]
     }
 
+    fn exp_at_level(&self, species: u16, _form: u8, level: u8) -> Option<u32> {
+        let base = self.data.species.get(species as usize)?;
+        crystal::fixture::exp_at_level(&self.rom, &self.syms, base.growth_rate, level).ok()
+    }
+
+    fn learnset(&self, species: u16, _form: u8) -> Vec<(u8, u16)> {
+        self.data.learnsets.get(species as usize).map(|l| l.iter().map(|&(lv, m)| (lv, m as u16)).collect()).unwrap_or_default()
+    }
+
+    fn can_forget_moves(&self) -> bool {
+        self.move_to_learn.is_some()
+    }
+
     fn write_lead_config(&self, m: &mut dyn Machine, cfg: &MonConfig) -> Result<()> {
+        let range = self.exp_range(cfg.species, cfg.form, cfg.level);
         let emu = gb_mut(m);
         let Some(slot) = self.lead_slot(emu) else { bail!("the party has no Pokémon able to fight") };
         let at = self.addrs.wPartyMon1.offset(slot * PARTYMON_STRUCT_LENGTH);
         let mut b = emu.read_bytes(at.bank, at.addr, PARTYMON_STRUCT_LENGTH as usize);
-        let exp = self.data.species.get(cfg.species as usize).and_then(|base| crystal::fixture::exp_at_level(&self.rom, &self.syms, base.growth_rate, cfg.level).ok()).unwrap_or(0);
+        let old = gb_mon::read_party(&b, &gb_mon::GEN2);
+        let exp = crate::edit::exp_to_write(cfg, old.level, old.exp.unwrap_or(0), range);
         gb_mon::write_party(&mut b, &gb_mon::GEN2, cfg, exp);
         emu.write(at.bank, at.addr, &b);
         Ok(())

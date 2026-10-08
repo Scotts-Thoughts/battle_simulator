@@ -99,6 +99,40 @@ pub struct RomData {
     pub type_boost_items: Vec<(u8, u8)>,
     pub high_crit_moves: Vec<u8>,
     pub crit_chances: Vec<u8>,
+    /// Level-up moves by species id (index 0 empty): (level, move), from `EvosAttacksPointers`.
+    /// Empty where the symbols do not have it.
+    pub learnsets: Vec<Vec<(u8, u8)>>,
+}
+
+/// The level-up moves of every species: `EvosAttacksPointers` points (within its bank) at each
+/// species' evolutions, then its (level, move) pairs, each list ending in 0.
+fn read_learnsets(rom: &[u8], syms: &Symbols, species: usize) -> Vec<Vec<(u8, u8)>> {
+    let Ok(table) = syms.require("EvosAttacksPointers") else { return Vec::new() };
+    let mut out = vec![Vec::new()];
+    for i in 0..species {
+        let at = table.rom_offset() + i * 2;
+        let Some(p) = rom.get(at..at + 2) else { break };
+        let mut off = Sym { bank: table.bank, addr: u16::from_le_bytes([p[0], p[1]]) }.rom_offset();
+        // Evolutions: EVOLVE_STAT takes 4 bytes, the others 3.
+        while let Some(&kind) = rom.get(off) {
+            off += match kind {
+                0 => break,
+                5 => 4,
+                _ => 3,
+            };
+        }
+        off += 1;
+        let mut moves = Vec::new();
+        while let (Some(&level), Some(&mv)) = (rom.get(off), rom.get(off + 1)) {
+            if level == 0 {
+                break;
+            }
+            moves.push((level, mv));
+            off += 2;
+        }
+        out.push(moves);
+    }
+    out
 }
 
 fn table<'a>(rom: &'a [u8], syms: &Symbols, name: &str) -> Result<&'a [u8]> {
@@ -292,6 +326,7 @@ impl RomData {
         let crit_chances = at(rom, syms.require("CriticalHitChances")?)[..7].to_vec();
 
         let trainers = read_trainers(rom, syms, trainer_classes.len())?;
+        let learnsets = read_learnsets(rom, syms, species.len() - 1);
 
         let data = RomData {
             trainers,
@@ -308,6 +343,7 @@ impl RomData {
             type_boost_items,
             high_crit_moves,
             crit_chances,
+            learnsets,
         };
         data.sanity_check()?;
         Ok(data)

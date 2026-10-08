@@ -17,6 +17,9 @@ pub enum Screen {
     MoveMenu { cursor: Option<u8> },
     /// A YES/NO box, with the text above it. `yes_selected` is where the cursor is.
     YesNo { text: String, yes_selected: bool },
+    /// "Which move should be forgotten?" over a list of the learning Pokémon's moves (`ForgetMove`).
+    /// Cursor: slot 0-3.
+    ForgetMenu { cursor: Option<u8> },
     Other,
 }
 
@@ -72,6 +75,12 @@ impl Tilemap {
         if self.has(1, 9, "TYPE/") {
             let cursor = (0..4).find(|&i| self.at(5, 13 + i) == CURSOR);
             return Screen::MoveMenu { cursor: cursor.map(|c| c as u8) };
+        }
+        // The move to forget for a new one (`ForgetMove`): a box from (5,2), moves at (7, 4, 6,
+        // 8, 10), cursor in column 6, "Which move should be forgotten?" below.
+        if self.at(5, 2) == 0x79 && self.textbox().to_ascii_lowercase().contains("forgotten") {
+            let cursor = (0..4).find(|&i| self.at(6, 4 + 2 * i) == CURSOR);
+            return Screen::ForgetMenu { cursor: cursor.map(|c| c as u8) };
         }
         // Yes/no box: YES and NO one above the other with a cursor beside one of them.
         for y in 0..HEIGHT - 2 {

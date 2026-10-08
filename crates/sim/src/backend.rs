@@ -258,7 +258,7 @@ impl BattleState {
 }
 
 /// The damage one use of a move can do.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DamageRange {
     /// Lowest and highest damage of a single hit (after the random roll).
     pub min: u16,
@@ -267,13 +267,65 @@ pub struct DamageRange {
     pub hits: (u8, u8),
     /// Guaranteed knockout regardless of damage (one-hit KO moves that can connect).
     pub ohko: bool,
+    /// Every damage one hit can do, equally likely; empty when not known value by value (then
+    /// every damage from `min` to `max` counts alike).
+    pub rolls: Vec<u16>,
+    /// Every hit does the first hit's damage (Generation 1) rather than rolling anew.
+    pub same_roll_each_hit: bool,
 }
 
 impl DamageRange {
-    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false };
+    pub const NONE: DamageRange = DamageRange { min: 0, max: 0, hits: (1, 1), ohko: false, rolls: Vec::new(), same_roll_each_hit: false };
 
     pub fn fixed(v: u16) -> DamageRange {
-        DamageRange { min: v, max: v, hits: (1, 1), ohko: false }
+        DamageRange { min: v, max: v, hits: (1, 1), ohko: false, rolls: vec![v], same_roll_each_hit: false }
+    }
+
+    /// The chance (0 to 1) that one use takes at least `hp`: over the damage roll and, for a
+    /// multi-hit move, the number of hits (2 to 5 hits: 3/8, 3/8, 1/8, 1/8). It assumes the move
+    /// hits, and counts a critical hit only if the range was worked out for one.
+    pub fn ko_chance(&self, hp: u32) -> f64 {
+        if self.ohko || hp == 0 || self.total_min() >= hp {
+            return 1.0;
+        }
+        if self.total_max() < hp {
+            return 0.0;
+        }
+        let rolls: Vec<u32> =
+            if self.rolls.is_empty() { (self.min as u32..=self.max as u32).collect() } else { self.rolls.iter().map(|&r| r as u32).collect() };
+        let n = rolls.len() as f64;
+        let hit_odds: Vec<(u32, f64)> = match self.hits {
+            (2, 5) => vec![(2, 0.375), (3, 0.375), (4, 0.125), (5, 0.125)],
+            (lo, hi) => {
+                let lo = lo.max(1).min(hi.max(1));
+                let k = (hi.max(lo) - lo + 1) as f64;
+                (lo..=hi.max(lo)).map(|h| (h as u32, 1.0 / k)).collect()
+            }
+        };
+        let cap = hp as usize;
+        hit_odds
+            .into_iter()
+            .map(|(hits, p)| {
+                let ko = if self.same_roll_each_hit {
+                    rolls.iter().filter(|&&r| r * hits >= hp).count() as f64 / n
+                } else {
+                    // The odds of each total so far, everything at or past `hp` kept together.
+                    let mut dist = vec![0.0; cap + 1];
+                    dist[0] = 1.0;
+                    for _ in 0..hits {
+                        let mut next = vec![0.0; cap + 1];
+                        for (total, &q) in dist.iter().enumerate().filter(|(_, q)| **q > 0.0) {
+                            for &r in &rolls {
+                                next[(total + r as usize).min(cap)] += q / n;
+                            }
+                        }
+                        dist = next;
+                    }
+                    dist[cap]
+                };
+                p * ko
+            })
+            .sum()
     }
 
     pub fn total_max(&self) -> u32 {
@@ -327,8 +379,17 @@ pub enum Screen {
     BattleMenu { cursor: Option<u8> },
     /// The move list; the cursor is the move slot it is on.
     MoveMenu { cursor: Option<u8> },
+    /// Generation 1's Mimic: pick one of the enemy's moves to copy; the cursor is the enemy's
+    /// move slot it is on.
+    CopyMenu { cursor: Option<u8> },
     /// A yes/no question: whether the answer should be yes, and where the cursor is.
     YesNo { want_yes: bool, yes_selected: bool, text: String },
+    /// A level-up offers `learning` with every slot full: "Delete an older move to make room for
+    /// it?" (`stop` false), or, after declining, "Abandon / Stop learning it?" (`stop` true). The
+    /// driver answers from the strategy's `learn` rules.
+    LearnAsk { stop: bool, yes_selected: bool, learning: u16 },
+    /// "Which move should be forgotten?": the list of my moves; the cursor is the slot it is on.
+    ForgetMenu { cursor: Option<u8> },
     /// Text, animations, transitions: press B.
     Other,
 }
@@ -464,6 +525,10 @@ pub trait Backend: Send + Sync {
     fn damage_supported(&self, move_id: u16) -> Result<(), String>;
     /// The damage `move_id` can do from `attacker` to the other side, as things stand.
     fn damage(&self, state: &BattleState, attacker: Who, move_id: u16, crit: bool) -> DamageRange;
+    /// Who moves first when both sides use moves of the same priority, by the game's own
+    /// turn-order rule as things stand (Quick Claw's random chance aside): `Greater` me, `Less`
+    /// the enemy, `Equal` a speed tie the game settles at random.
+    fn speed_order(&self, state: &BattleState) -> std::cmp::Ordering;
 
     /// Check the damage calculator and the RNG against the game over `runs` battles.
     fn calibrate(&self, driver: &Driver, runs: u64, threads: usize) -> Result<Calibration>;
@@ -494,6 +559,26 @@ pub trait Backend: Send + Sync {
     fn calc_stats(&self, cfg: &MonConfig) -> [u16; 6] {
         cfg.stats
     }
+    /// The least experience a species (in a form) has at `level`; `None` where unknown.
+    fn exp_at_level(&self, _species: u16, _form: u8, _level: u8) -> Option<u32> {
+        None
+    }
+    /// The experience a Pokémon at `level` can have: from the least for that level to one short
+    /// of the next (just the least at level 100).
+    fn exp_range(&self, species: u16, form: u8, level: u8) -> Option<(u32, u32)> {
+        let lo = self.exp_at_level(species, form, level)?;
+        let hi = if level >= 100 { lo } else { self.exp_at_level(species, form, level + 1)?.saturating_sub(1).max(lo) };
+        Some((lo, hi))
+    }
+    /// The moves a species (in a form) learns by levelling up: (level, move), in the game's order.
+    fn learnset(&self, _species: u16, _form: u8) -> Vec<(u8, u16)> {
+        Vec::new()
+    }
+    /// Whether the driver can pick the move to forget for a move a level-up offers
+    /// ([`Screen::LearnAsk`] and [`Screen::ForgetMenu`]); without it every such move is declined.
+    fn can_forget_moves(&self) -> bool {
+        false
+    }
     /// The species' own abilities (ids; Generation 3 can only pick between these).
     fn species_abilities(&self, _species: u16) -> Vec<u16> {
         Vec::new()
@@ -518,4 +603,44 @@ pub const PATCHED_NOTE: &str =
 /// The status a strategy condition compares against.
 pub fn status_name(s: StatusKind) -> &'static str {
     s.name()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rolled(rolls: Vec<u16>, hits: (u8, u8), same: bool) -> DamageRange {
+        let (min, max) = (*rolls.iter().min().unwrap(), *rolls.iter().max().unwrap());
+        DamageRange { min, max, hits, ohko: false, rolls, same_roll_each_hit: same }
+    }
+
+    #[test]
+    fn ko_chance_counts_rolls() {
+        // 16 rolls 85..=100: 50 HP or less is certain, 101 impossible, 93 needs 8 of 16.
+        let r = rolled((85..=100).collect(), (1, 1), false);
+        assert_eq!(r.ko_chance(85), 1.0);
+        assert_eq!(r.ko_chance(101), 0.0);
+        assert_eq!(r.ko_chance(93), 0.5);
+        // A repeated value counts as often as it comes up.
+        assert_eq!(rolled(vec![10, 10, 10, 20], (1, 1), false).ko_chance(15), 0.25);
+    }
+
+    #[test]
+    fn ko_chance_multi_hit() {
+        // Two hits of 1 or 2: totals 2, 3, 3, 4.
+        let r = rolled(vec![1, 2], (2, 2), false);
+        assert_eq!(r.ko_chance(3), 0.75);
+        assert_eq!(r.ko_chance(4), 0.25);
+        // The same roll every hit (Generation 1): 2 or 4.
+        assert_eq!(rolled(vec![1, 2], (2, 2), true).ko_chance(3), 0.5);
+        // 2 to 5 hits of 10: 3+ hits needed for 30 HP, 3/8 + 1/8 + 1/8.
+        assert_eq!(rolled(vec![10], (2, 5), false).ko_chance(30), 0.625);
+    }
+
+    #[test]
+    fn ko_chance_without_rolls_spreads_evenly() {
+        let r = DamageRange { min: 1, max: 4, ..DamageRange::NONE };
+        assert_eq!(r.ko_chance(4), 0.25);
+        assert_eq!(DamageRange { ohko: true, ..DamageRange::NONE }.ko_chance(500), 1.0);
+    }
 }

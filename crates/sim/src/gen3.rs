@@ -215,11 +215,6 @@ impl Gen3 {
         })
     }
 
-    /// The least experience a species has at `level`.
-    fn exp_at_level(&self, species: u16, level: u8) -> u32 {
-        self.data.species.get(species as usize).map(|s| self.data.exp_at_level(s.growth_rate, level)).unwrap_or(0)
-    }
-
     /// The species' two abilities (the second 0 when it has one).
     fn abilities_of(&self, species: u16) -> [u8; 2] {
         self.data.species.get(species as usize).map(|s| s.abilities).unwrap_or_default()
@@ -518,9 +513,22 @@ impl Backend for Gen3 {
         let attack = Attack::new(&self.data, st, attacker == Who::Me, self.emerald);
         let clamp = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
         match attack.range(move_id, crit) {
-            Ok(r) => DamageRange { min: clamp(r.min), max: clamp(r.max), hits: r.hits, ohko: r.ohko },
+            Ok(r) => DamageRange {
+                min: clamp(r.min),
+                max: clamp(r.max),
+                hits: r.hits,
+                ohko: r.ohko,
+                rolls: r.rolls.into_iter().map(clamp).collect(),
+                same_roll_each_hit: false,
+            },
             Err(_) => DamageRange::NONE,
         }
+    }
+
+    fn speed_order(&self, state: &BattleState) -> std::cmp::Ordering {
+        let Some(st) = state.raw.downcast_ref::<gen3::BattleState>() else { return std::cmp::Ordering::Equal };
+        let attack = Attack::new(&self.data, st, true, self.emerald);
+        attack.speed(0).cmp(&attack.speed(1))
     }
 
     fn calibrate(&self, driver: &Driver, runs: u64, threads: usize) -> Result<Calibration> {
@@ -662,6 +670,7 @@ impl Backend for Gen3 {
             evs: mon.evs.map(|e| e as u16),
             item: mon.item,
             ability: ability as u16,
+            exp: Some(mon.experience),
             nature: Some((mon.personality % 25) as u8),
             form: 0,
         })
@@ -676,6 +685,14 @@ impl Backend for Gen3 {
             _ => 10,
         };
         std::array::from_fn(|i| gen3::mon::calc_stat(info.stats[i], cfg.ivs[i], cfg.evs[i].min(255) as u8, cfg.level, i == 0, if i == 0 { 10 } else { tenths(i - 1) }))
+    }
+
+    fn exp_at_level(&self, species: u16, _form: u8, level: u8) -> Option<u32> {
+        self.data.species.get(species as usize).map(|s| self.data.exp_at_level(s.growth_rate, level))
+    }
+
+    fn learnset(&self, species: u16, _form: u8) -> Vec<(u8, u16)> {
+        self.data.learnsets.get(species as usize).cloned().unwrap_or_default()
     }
 
     fn species_abilities(&self, species: u16) -> Vec<u16> {
@@ -699,7 +716,7 @@ impl Backend for Gen3 {
         // PP Ups stay with the moves that stay.
         let pp_bonuses = (0..4).filter(|&k| cfg.moves[k] == old.moves[k]).fold(0u8, |acc, k| acc | (old.pp_bonuses & (3 << (2 * k))));
         let evs = cfg.evs.map(|e| e.min(255) as u8);
-        let experience = if cfg.level == old.level { old.experience } else { self.exp_at_level(cfg.species, cfg.level) };
+        let experience = crate::edit::exp_to_write(cfg, old.level, old.experience, self.exp_range(cfg.species, cfg.form, cfg.level));
         gen3::mon::rewrite(&mut b, self.addrs.mon_codec, &SecureEdit { item: cfg.item, experience, moves: cfg.moves, pp: cfg.pp, evs, ivs: cfg.ivs, ability_num, pp_bonuses });
         b[84] = cfg.level;
         let hp = if old.hp == old.max_hp { cfg.stats[0] } else { old.hp.min(cfg.stats[0]) };
@@ -748,7 +765,9 @@ impl Backend for Gen3 {
         b[0x20] = lead.ability as u8;
         if lead.level != now.level {
             b[0x2A] = lead.level;
-            b[0x44..0x48].copy_from_slice(&self.exp_at_level(cfg.species, lead.level).to_le_bytes());
+            let range = self.exp_range(cfg.species, cfg.form, lead.level);
+            let exp = crate::edit::exp_to_write(cfg, now.level, u32::from_le_bytes([b[0x44], b[0x45], b[0x46], b[0x47]]), range);
+            b[0x44..0x48].copy_from_slice(&exp.to_le_bytes());
         }
         put(&mut b, 0x28, lead.hp);
         put(&mut b, 0x2C, lead.max_hp);

@@ -10,6 +10,51 @@ pub struct Strategy {
     /// holds, whichever enemy is out.
     #[serde(default)]
     pub lose: Vec<LossRule>,
+    /// `when <condition>: Move` before the first section: checked for whichever enemy is out,
+    /// after that enemy's section's own interrupts and before its steps.
+    #[serde(default)]
+    pub interrupts: Vec<Interrupt>,
+    /// `learn Move over Move`, `learn Move in slot N`, `don't learn Move` (before the first
+    /// section): what to answer when a level-up offers a move and every slot is full.
+    #[serde(default)]
+    pub learn: Vec<LearnRule>,
+}
+
+/// What to do when a level-up offers `mv` and my Pokémon already knows four moves. Without a rule
+/// the move is not learned. A move learned into an empty slot needs no rule (the game asks
+/// nothing). Once learned, the move can be used like any of mine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LearnRule {
+    pub mv: MoveRef,
+    pub slot: LearnSlot,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LearnSlot {
+    /// `learn Move over Move`: forget the slot holding that move.
+    Over(MoveRef),
+    /// `learn Move in slot N`: forget slot N (1-4).
+    Slot(u8),
+    /// `don't learn Move`.
+    Skip,
+}
+
+impl Strategy {
+    /// The rule for learning `move_id`, if there is one.
+    pub fn learn_rule(&self, move_id: u16) -> Option<&LearnRule> {
+        self.learn.iter().find(|r| r.mv.id == move_id && move_id != 0)
+    }
+
+    /// The slot (0-3) to forget to learn `move_id`, given the moves known now; `None` to not
+    /// learn it (no rule, `don't learn`, or the move to forget is not known).
+    pub fn learn_slot(&self, move_id: u16, moves: [u16; 4]) -> Option<usize> {
+        match &self.learn_rule(move_id)?.slot {
+            LearnSlot::Over(m) => moves.iter().position(|&x| x == m.id && x != 0),
+            LearnSlot::Slot(n) => Some((*n as usize).clamp(1, 4) - 1),
+            LearnSlot::Skip => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,6 +102,10 @@ pub struct LossRule {
 pub struct Interrupt {
     pub cond: Expr,
     pub action: MoveRef,
+    /// `off when <condition>: Move`: kept in the strategy but never used (turned off rather than
+    /// deleted). Not validated either, so a broken one does not stop a run.
+    #[serde(default)]
+    pub off: bool,
     pub line: usize,
 }
 
@@ -108,12 +157,38 @@ pub struct MoveRef {
     pub name: String,
     /// Filled in by validation.
     pub id: u16,
+    /// `Mimic(Leer)`: the enemy's move to copy, picked in Generation 1's Mimic menu (steps,
+    /// interrupts and the fallback only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies: Option<Box<MoveRef>>,
 }
 
 impl MoveRef {
     pub fn new(name: &str) -> MoveRef {
-        MoveRef { name: name.trim().to_string(), id: 0 }
+        MoveRef { name: name.trim().to_string(), id: 0, copies: None }
     }
+
+    /// A move to use: `Move`, or `Mimic(Move)` naming the move to copy.
+    pub fn action(text: &str) -> MoveRef {
+        let text = text.trim();
+        if let Some((name, rest)) = text.split_once('(')
+            && let Some(inner) = rest.strip_suffix(')')
+            && !name.trim().is_empty()
+        {
+            return MoveRef { copies: Some(Box::new(MoveRef::new(inner.trim().trim_matches('"')))), ..MoveRef::new(name) };
+        }
+        MoveRef::new(text)
+    }
+
+    /// The move to copy, if this is `Mimic(Move)`.
+    pub fn copy_id(&self) -> Option<u16> {
+        self.copies.as_ref().map(|c| c.id)
+    }
+}
+
+/// Whether a move is Mimic, by name.
+pub fn is_mimic(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("mimic")
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -390,8 +465,13 @@ pub enum Expr {
     Used(Who, MoveRef),
     /// `in_ko_range(Move[, crit])` / `in_ko_range(any[, crit])`: the enemy's move can KO me now.
     InKoRange { mv: Option<MoveRef>, crit: bool },
-    /// `can_ko(Move[, crit])` / `always_kos(Move[, crit])`: my move can / always will KO.
-    CanKo { mv: MoveRef, crit: bool, always: bool },
+    /// `can_ko(Move[, crit][, 50%])` / `always_kos(Move[, crit])`: my move can KO, with at least
+    /// `chance` percent (0: any chance at all; 100: always, = `always_kos`).
+    CanKo { mv: MoveRef, crit: bool, chance: u8 },
+    /// `outspeeds` / `foe.outspeeds`: that side moves first when both use moves of the same
+    /// priority, by the game's own turn-order rule (Quick Claw's random chance aside). A speed
+    /// tie, which the game settles at random, counts for neither.
+    Outspeeds(Who),
     Const(bool),
 }
 

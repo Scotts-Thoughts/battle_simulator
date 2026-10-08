@@ -250,7 +250,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
             let source = if kind == Kind::Levels { "levels" } else { "compare" };
             let meta = result_meta(&spec, source, &summary, records[i].len() as u64, started.elapsed().as_secs_f64());
             let dir = library::save_result(&meta, &records[i]).unwrap_or_default();
-            let res = VariantResult::from_summary(&summary, records[i].len() as u64, spec.settings_text(), dir, &e.spec.strategy, e.spec.mon.as_ref());
+            let res = VariantResult::from_summary(&summary, &records[i], spec.settings_text(), dir, &e.spec.strategy, e.spec.mon.as_ref());
             results.push((e.id, res.clone()));
             row.result = Some(res);
         }

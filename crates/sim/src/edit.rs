@@ -21,9 +21,14 @@ use serde::{Deserialize, Serialize};
 pub struct MonConfig {
     /// Which Pokémon this is for (a config only applies to the same species).
     pub species: u16,
-    /// 1-100. A changed level is written with the least experience it takes, so the game's own
-    /// level-from-experience checks agree with it.
+    /// 1-100. A changed level is written with the least experience it takes (unless `exp` is
+    /// within it), so the game's own level-from-experience checks agree with it.
     pub level: u8,
+    /// Experience points. Written as they are when they fall within `level` (from the least for
+    /// that level to one short of the next); otherwise as [`exp_to_write`] says. `None` in
+    /// changes saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exp: Option<u32>,
     /// Max HP, Attack, Defense, Speed, Sp.Atk, Sp.Def.
     pub stats: [u16; 6],
     pub moves: [u16; 4],
@@ -119,6 +124,11 @@ impl MonConfig {
         if self.level != other.level {
             out.push(format!("level {} (was {})", self.level, other.level));
         }
+        if let (Some(a), Some(b)) = (self.exp, other.exp)
+            && a != b
+        {
+            out.push(format!("exp {a} (was {b})"));
+        }
         for k in 0..4 {
             if self.moves[k] != other.moves[k] {
                 out.push(format!("move {}: {} (was {})", k + 1, move_name(self.moves[k]), move_name(other.moves[k])));
@@ -141,6 +151,19 @@ impl MonConfig {
             }
         }
         out
+    }
+}
+
+/// The experience to write for `cfg` over a Pokémon that had `old_level` and `old_exp`: `cfg`'s
+/// own when it lies within `range` (the experience its level allows, if known), else the old
+/// experience if the level is the same, else the least for the level.
+pub fn exp_to_write(cfg: &MonConfig, old_level: u8, old_exp: u32, range: Option<(u32, u32)>) -> u32 {
+    match (cfg.exp, range) {
+        (Some(e), Some((lo, hi))) if (lo..=hi).contains(&e) => e,
+        (Some(e), None) => e,
+        _ if cfg.level == old_level => old_exp,
+        (_, Some((lo, _))) => lo,
+        (_, None) => old_exp,
     }
 }
 
@@ -240,7 +263,24 @@ mod tests {
     use super::*;
 
     fn cfg() -> MonConfig {
-        MonConfig { species: 1, level: 50, stats: [100; 6], moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], evs: [300; 6], item: 4, ability: 9, nature: None, form: 0 }
+        MonConfig { species: 1, level: 50, exp: Some(125_000), stats: [100; 6], moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], evs: [300; 6], item: 4, ability: 9, nature: None, form: 0 }
+    }
+
+    #[test]
+    fn experience_stays_within_the_level() {
+        let range = Some((125_000, 132_650));
+        let mut c = cfg();
+        // Its own, within the level.
+        c.exp = Some(130_000);
+        assert_eq!(exp_to_write(&c, 50, 125_500, range), 130_000);
+        // Outside it: the old experience for the same level, the least for a new one.
+        c.exp = Some(140_000);
+        assert_eq!(exp_to_write(&c, 50, 125_500, range), 125_500);
+        assert_eq!(exp_to_write(&c, 49, 120_000, range), 125_000);
+        // Not given (saved before it was kept).
+        c.exp = None;
+        assert_eq!(exp_to_write(&c, 50, 125_500, range), 125_500);
+        assert_eq!(exp_to_write(&c, 52, 140_000, range), 125_000);
     }
 
     #[test]

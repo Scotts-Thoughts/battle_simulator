@@ -189,8 +189,9 @@ pub const ROMS_DIR: &str = "A:/Dropbox/stp-projects/programs/roms";
 pub const DEFAULT_ROM: &str = "A:/Dropbox/stp-projects/programs/roms/2-Crystal v2.2.1.gbc";
 pub const DEFAULT_SYM: &str = "A:/Cygwin/home/scott/stp-pokecrystal/pokecrystal.sym";
 
-/// The directory with the shipped symbol files: `BATTLESIM_SYMS`, `syms` next to the program, or
-/// the source tree's.
+/// The directory with the shipped symbol files: `BATTLESIM_SYMS`, `syms` next to the program, the
+/// source tree's, or (away from a checkout) the copies built into the program, unpacked under
+/// %LOCALAPPDATA%\battlesim.
 pub fn syms_dir() -> PathBuf {
     if let Ok(d) = std::env::var("BATTLESIM_SYMS") {
         return d.into();
@@ -203,7 +204,45 @@ pub fn syms_dir() -> PathBuf {
             return d;
         }
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../syms")
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../syms");
+    if tree.is_dir() {
+        return tree;
+    }
+    static UNPACKED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    UNPACKED
+        .get_or_init(|| {
+            let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+            let dir = base.join("battlesim").join("syms");
+            if unpack_syms(&dir).is_some() { dir } else { tree }
+        })
+        .clone()
+}
+
+/// Every symbol file in [`KNOWN_ROMS`], built into the program.
+const BUILT_IN_SYMS: &[(&str, &[u8])] = &[
+    ("red-v1.0.1.sym", include_bytes!("../../../syms/red-v1.0.1.sym")),
+    ("blue-v1.0.1.sym", include_bytes!("../../../syms/blue-v1.0.1.sym")),
+    ("yellow-v1.0.1.sym", include_bytes!("../../../syms/yellow-v1.0.1.sym")),
+    ("crystal-v2.2.1.sym", include_bytes!("../../../syms/crystal-v2.2.1.sym")),
+    ("emerald-v1.6.0.syms", include_bytes!("../../../syms/emerald-v1.6.0.syms")),
+    ("firered-v1.6.0.syms", include_bytes!("../../../syms/firered-v1.6.0.syms")),
+    ("platinum-v6.syms", include_bytes!("../../../syms/platinum-v6.syms")),
+    ("heartgold-v6.syms", include_bytes!("../../../syms/heartgold-v6.syms")),
+    ("soulsilver.syms", include_bytes!("../../../syms/soulsilver.syms")),
+    ("platinum.syms", include_bytes!("../../../syms/platinum.syms")),
+];
+
+/// Write the built-in symbol files into `dir` (each one only if it is missing or different, so a
+/// newer program replaces an older one's).
+fn unpack_syms(dir: &Path) -> Option<()> {
+    std::fs::create_dir_all(dir).ok()?;
+    for (name, bytes) in BUILT_IN_SYMS {
+        let path = dir.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
+            std::fs::write(&path, bytes).ok()?;
+        }
+    }
+    Some(())
 }
 
 pub fn known_rom(game: GameKind) -> Option<&'static KnownRom> {
@@ -352,12 +391,17 @@ impl Game {
 }
 
 /// Read a boot ROM for a Game Boy model (the CGB one from `paths`, the DMG one from Super Shuckie).
+/// A default path that isn't on this PC falls back to the copy built into the program.
 pub fn boot_rom_for(kind: MachineKind, paths: &GamePaths) -> Result<Vec<u8>> {
-    let path: PathBuf = match kind {
-        MachineKind::Cgb => paths.boot_rom.clone(),
-        MachineKind::Dmg | MachineKind::Sgb2 => emu::DMG_BOOT_ROM_PATH.into(),
+    let (path, built_in): (PathBuf, &[u8]) = match kind {
+        MachineKind::Cgb => (paths.boot_rom.clone(), emu::DEFAULT_BOOT_ROM),
+        MachineKind::Dmg | MachineKind::Sgb2 => (emu::DMG_BOOT_ROM_PATH.into(), emu::DMG_BOOT_ROM),
         MachineKind::Gba | MachineKind::Nds => return Ok(Vec::new()),
     };
+    let is_default = path == Path::new(emu::DEFAULT_BOOT_ROM_PATH) || path == Path::new(emu::DMG_BOOT_ROM_PATH);
+    if is_default && !path.is_file() {
+        return Ok(built_in.to_vec());
+    }
     emu::read_file(&path).with_context(|| format!("loading the boot ROM for {kind:?}"))
 }
 
@@ -368,6 +412,28 @@ pub fn read_state(path: &Path) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_known_sym_is_built_in() {
+        for k in KNOWN_ROMS {
+            assert!(BUILT_IN_SYMS.iter().any(|(name, _)| *name == k.sym), "{} is not in BUILT_IN_SYMS", k.sym);
+        }
+    }
+
+    #[test]
+    fn built_in_syms_unpack_and_load() {
+        let dir = std::env::temp_dir().join(format!("battlesim-syms-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        unpack_syms(&dir).unwrap();
+        // A stale copy is replaced.
+        std::fs::write(dir.join("crystal-v2.2.1.sym"), b"old").unwrap();
+        unpack_syms(&dir).unwrap();
+        for (name, bytes) in BUILT_IN_SYMS {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), *bytes, "{name}");
+        }
+        crystal::symbols::Symbols::load(&dir.join("crystal-v2.2.1.sym")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parse_names() {

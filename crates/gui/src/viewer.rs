@@ -729,6 +729,17 @@ pub fn turn_log_ui(ui: &mut egui::Ui, game: &Game, rec: &RunRecord, current: Opt
         }
         ui.end_row();
         for t in &rec.log {
+            // A level-up shows before the first turn after the knockout that brought it.
+            for l in rec.level_ups.iter().filter(|l| l.turn + 1 == t.turn) {
+                ui.label("");
+                ui.label(egui::RichText::new(format!("Lv {}", l.level)).color(crate::theme::ACCENT).strong());
+                for _ in 0..4 {
+                    ui.label("");
+                }
+                ui.label(egui::RichText::new(display_name(&sim::stats::level_up_text(game, l))).color(crate::theme::ACCENT));
+                ui.label("");
+                ui.end_row();
+            }
             if ui.selectable_label(current == Some(t.turn), t.turn.to_string()).clicked() {
                 clicked = Some(t.turn);
             }

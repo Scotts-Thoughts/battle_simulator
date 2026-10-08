@@ -23,6 +23,19 @@ pub trait GameInfo {
     fn my_moves(&self) -> Vec<u16>;
     /// The enemy party: (species, moves) per slot. Moves may be empty if unknown.
     fn foe_party(&self) -> Vec<(u16, Vec<u16>)>;
+    /// My mon's level now.
+    fn my_level(&self) -> u8 {
+        0
+    }
+    /// The moves my mon's species learns by levelling up: (level, move). Empty if unknown.
+    fn learnset(&self) -> Vec<(u8, u16)> {
+        Vec::new()
+    }
+    /// Whether the simulator can answer the game's "which move should be forgotten?" (so a
+    /// `learn` rule that forgets a move can be followed).
+    fn can_forget_moves(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +62,74 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
     let mut error = |line: usize, message: String| problems.push(Problem { line, message, warning: false });
 
     let mine_list = my_moves.iter().filter(|&&m| m != 0).map(|&m| info.move_name(m)).collect::<Vec<_>>().join(", ");
+    // With Mimic, any enemy's move can become one of mine (it takes Mimic's slot once copied).
+    let knows_mimic = my_moves.iter().any(|&m| m != 0 && is_mimic(&info.move_name(m)));
+    let original_moves = my_moves.clone();
+    let mut my_moves: Vec<u16> = if knows_mimic {
+        my_moves.iter().copied().chain(party.iter().flat_map(|(_, m)| m.iter().copied())).collect()
+    } else {
+        my_moves
+    };
+    let generation = info.generation();
+
+    // Moves a level-up can add: those the `learn` rules take and, while a slot is empty, any the
+    // species learns from here on (the game fills an empty slot without asking).
+    let level = info.my_level();
+    let upcoming: Vec<(u8, u16)> = info.learnset().into_iter().filter(|&(l, m)| l > level && m != 0).collect();
+    let learned: Vec<u16> = strategy
+        .learn
+        .iter()
+        .filter(|r| !matches!(r.slot, LearnSlot::Skip))
+        .filter_map(|r| info.move_id(&r.mv.name))
+        .collect();
+    for rule in &mut strategy.learn {
+        let Some(id) = info.move_id(&rule.mv.name) else {
+            error(rule.line, format!("`{}` is not a move", rule.mv.name));
+            continue;
+        };
+        rule.mv.id = id;
+        let name = info.move_name(id);
+        if original_moves.contains(&id) {
+            warnings.push(Problem { line: rule.line, message: format!("your Pokémon already knows {name}"), warning: true });
+        } else if !upcoming.is_empty() && !upcoming.iter().any(|&(_, m)| m == id) {
+            warnings.push(Problem {
+                line: rule.line,
+                message: format!("your Pokémon does not learn {name} by levelling up after level {level}, so this never happens"),
+                warning: true,
+            });
+        }
+        match &mut rule.slot {
+            LearnSlot::Over(old) => match info.move_id(&old.name) {
+                None => error(rule.line, format!("`{}` is not a move", old.name)),
+                Some(oid) => {
+                    old.id = oid;
+                    if oid == id {
+                        error(rule.line, format!("{name} cannot replace itself"));
+                    } else if !original_moves.contains(&oid) && !learned.contains(&oid) {
+                        error(rule.line, format!("your Pokémon does not know {} (it knows {mine_list}), so it cannot forget it", info.move_name(oid)));
+                    }
+                }
+            },
+            LearnSlot::Slot(_) | LearnSlot::Skip => {}
+        }
+        if !matches!(rule.slot, LearnSlot::Skip) && !info.can_forget_moves() {
+            error(
+                rule.line,
+                format!("in Generation {generation} the simulator cannot yet pick the move to forget, so a move offered with every slot full is not learned; use `don't learn {name}`"),
+            );
+        }
+    }
+    my_moves.extend(&learned);
+    if original_moves.iter().filter(|&&m| m != 0).count() < 4 {
+        my_moves.extend(upcoming.iter().map(|&(_, m)| m));
+    }
+    // "it learns it at level 31: add `learn Thunderbolt over ...`" for a move not known yet.
+    let learn_hint = |id: u16| -> String {
+        match upcoming.iter().find(|&&(_, m)| m == id) {
+            Some(&(l, _)) => format!("; it learns it at level {l}: add `learn {} over <move>` (or `in slot N`) to learn it then", info.move_name(id)),
+            None => String::new(),
+        }
+    };
 
     // Which enemy slots each section covers (for checking enemy-move conditions).
     let mut covered = vec![false; party.len()];
@@ -95,6 +176,47 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
         }
     }
 
+    // One of my moves to use; `foe_moves` are those of the enemies it is used against.
+    let check_mine = |m: &mut MoveRef, line: usize, foe_moves: &[u16], error: &mut dyn FnMut(usize, String), warnings: &mut Vec<Problem>| {
+        match info.move_id(&m.name) {
+            None => error(line, format!("`{}` is not a move", m.name)),
+            Some(id) => {
+                m.id = id;
+                if !my_moves.contains(&id) {
+                    let mimic = if knows_mimic { ", and Mimic can copy the enemies' moves" } else { "" };
+                    error(line, format!("your Pokémon does not know {} (it knows {mine_list}{mimic}){}", info.move_name(id), learn_hint(id)));
+                }
+            }
+        }
+        let name = info.move_name(m.id);
+        match &mut m.copies {
+            Some(_) if m.id != 0 && !is_mimic(&name) => {
+                error(line, format!("only Mimic takes a move in parentheses (`Mimic(Leer)`), not {name}"))
+            }
+            Some(_) if generation != 1 => error(
+                line,
+                format!(
+                    "in Generation {generation} Mimic copies the enemy's last move, so there is none to pick; write e.g. `when foe.last_move == Leer: Mimic`"
+                ),
+            ),
+            Some(c) => match info.move_id(&c.name) {
+                None => error(line, format!("`{}` is not a move", c.name)),
+                Some(cid) => {
+                    c.id = cid;
+                    if !foe_moves.is_empty() && !foe_moves.contains(&cid) {
+                        error(line, format!("Mimic cannot copy {}: the enemy Pokémon it is used against does not know it", info.move_name(cid)));
+                    }
+                }
+            },
+            None if generation == 1 && is_mimic(&name) => warnings.push(Problem {
+                line,
+                message: "Mimic without a move copies the enemy's first one; write e.g. `Mimic(Leer)` to choose".into(),
+                warning: true,
+            }),
+            None => {}
+        }
+    };
+
     for (si, section) in strategy.sections.iter_mut().enumerate() {
         let foe_moves: Vec<u16> = if section_slots[si].is_empty() {
             party.iter().flat_map(|(_, m)| m.iter().copied()).collect()
@@ -103,20 +225,10 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
         };
         let foe_known = !foe_moves.is_empty();
 
-        let check_mine = |m: &mut MoveRef, line: usize, error: &mut dyn FnMut(usize, String)| match info.move_id(&m.name) {
-            None => error(line, format!("`{}` is not a move", m.name)),
-            Some(id) => {
-                m.id = id;
-                if !my_moves.contains(&id) {
-                    error(line, format!("your Pokémon does not know {} (it knows {mine_list})", info.move_name(id)));
-                }
-            }
-        };
-
         for step in &mut section.steps {
-            check_mine(&mut step.action, step.line, &mut error);
+            check_mine(&mut step.action, step.line, &foe_moves, &mut error, &mut warnings);
             for m in &mut step.alternate {
-                check_mine(m, step.line, &mut error);
+                check_mine(m, step.line, &foe_moves, &mut error, &mut warnings);
             }
             if step.retrap && step.action.id != 0 && !is_trapping_move(&info.move_name(step.action.id)) {
                 warnings.push(Problem {
@@ -138,12 +250,12 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
                 check_expr(cond, step.line, info, &my_moves, &foe_moves, foe_known, &mut error);
             }
         }
-        for int in &mut section.interrupts {
-            check_mine(&mut int.action, int.line, &mut error);
+        for int in section.interrupts.iter_mut().filter(|i| !i.off) {
+            check_mine(&mut int.action, int.line, &foe_moves, &mut error, &mut warnings);
             check_expr(&mut int.cond, int.line, info, &my_moves, &foe_moves, foe_known, &mut error);
         }
         if let Some(fb) = &mut section.fallback {
-            check_mine(fb, section.line, &mut error);
+            check_mine(fb, section.line, &foe_moves, &mut error, &mut warnings);
         }
         for rule in &mut section.lose {
             check_expr(&mut rule.cond, rule.line, info, &my_moves, &foe_moves, foe_known, &mut error);
@@ -154,6 +266,10 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
     let all_known = !all_foe_moves.is_empty();
     for rule in &mut strategy.lose {
         check_expr(&mut rule.cond, rule.line, info, &my_moves, &all_foe_moves, all_known, &mut error);
+    }
+    for int in strategy.interrupts.iter_mut().filter(|i| !i.off) {
+        check_mine(&mut int.action, int.line, &all_foe_moves, &mut error, &mut warnings);
+        check_expr(&mut int.cond, int.line, info, &my_moves, &all_foe_moves, all_known, &mut error);
     }
     problems.extend(warnings);
     problems
@@ -200,4 +316,94 @@ fn check_expr(
                 error(line, why);
             }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse;
+
+    /// Pikachu at level 25 with Thunder Shock, Growl, Thunder Wave and Quick Attack, against a
+    /// trainer with a Rattata; it learns Swift at 26 and Agility at 33.
+    struct Info {
+        generation: u8,
+        moves: Vec<u16>,
+    }
+
+    const NAMES: [(u16, &str); 8] =
+        [(84, "THUNDERSHOCK"), (45, "GROWL"), (86, "THUNDER WAVE"), (98, "QUICK ATTACK"), (129, "SWIFT"), (97, "AGILITY"), (87, "THUNDER"), (33, "TACKLE")];
+
+    impl GameInfo for Info {
+        fn generation(&self) -> u8 {
+            self.generation
+        }
+        fn move_id(&self, name: &str) -> Option<u16> {
+            let n: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+            NAMES.iter().find(|(_, m)| m.replace(' ', "") == n).map(|(id, _)| *id)
+        }
+        fn move_name(&self, id: u16) -> String {
+            NAMES.iter().find(|(i, _)| *i == id).map(|(_, n)| n.to_string()).unwrap_or_default()
+        }
+        fn species_id(&self, name: &str) -> Option<u16> {
+            name.eq_ignore_ascii_case("rattata").then_some(19)
+        }
+        fn species_name(&self, _: u16) -> String {
+            "RATTATA".into()
+        }
+        fn raised_stat(&self, _: u16) -> Option<Stat> {
+            None
+        }
+        fn damage_supported(&self, _: u16) -> Result<(), String> {
+            Ok(())
+        }
+        fn my_moves(&self) -> Vec<u16> {
+            self.moves.clone()
+        }
+        fn foe_party(&self) -> Vec<(u16, Vec<u16>)> {
+            vec![(19, vec![33])]
+        }
+        fn my_level(&self) -> u8 {
+            25
+        }
+        fn learnset(&self) -> Vec<(u8, u16)> {
+            vec![(1, 84), (9, 86), (16, 98), (26, 129), (33, 97)]
+        }
+        fn can_forget_moves(&self) -> bool {
+            self.generation <= 2
+        }
+    }
+
+    fn check(text: &str, generation: u8, moves: &[u16]) -> Vec<Problem> {
+        let mut s = parse(text).unwrap();
+        validate(&mut s, &Info { generation, moves: moves.to_vec() })
+    }
+
+    #[test]
+    fn learned_moves_count_as_mine() {
+        let full = [84, 45, 86, 98];
+        assert_eq!(check("learn Swift over Growl\nRattata: Thunder Shock, Swift\n", 1, &full), vec![]);
+        assert_eq!(check("learn Swift in slot 2\nRattata: Swift\n", 2, &full), vec![]);
+        // Without a rule, a move it learns later is not one of its own, and the error says how.
+        let p = check("Rattata: Swift\n", 1, &full);
+        assert!(p.len() == 1 && !p[0].warning && p[0].message.contains("learns it at level 26"), "{p:?}");
+        // With a slot free, the game learns it without asking.
+        assert_eq!(check("Rattata: Agility, Swift\n", 1, &[84, 45, 0, 0]), vec![]);
+    }
+
+    #[test]
+    fn learn_rules_are_checked() {
+        let full = [84, 45, 86, 98];
+        // Forgetting a move it does not know, or the move itself.
+        let p = check("learn Swift over Tackle\nRattata: Swift\n", 1, &full);
+        assert!(p.iter().any(|p| !p.warning && p.message.contains("does not know TACKLE")), "{p:?}");
+        assert!(check("learn Swift over Swift\nRattata: Swift\n", 1, &full).iter().any(|p| !p.warning));
+        // Over a move an earlier rule teaches is fine.
+        assert_eq!(check("learn Swift over Growl\nlearn Agility over Swift\nRattata: Agility\n", 1, &full), vec![]);
+        // A move it does not learn by levelling up: a warning.
+        let p = check("learn Thunder over Growl\nRattata: Thunder Shock\n", 1, &full);
+        assert!(p.len() == 1 && p[0].warning, "{p:?}");
+        // Where the simulator cannot pick the move to forget, only `don't learn` is allowed.
+        assert!(check("learn Swift over Growl\nRattata: Thunder Shock\n", 3, &full).iter().any(|p| !p.warning));
+        assert_eq!(check("don't learn Swift\nRattata: Thunder Shock\n", 3, &full), vec![]);
+    }
 }

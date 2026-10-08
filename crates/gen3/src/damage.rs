@@ -38,6 +38,10 @@ pub const TRAINER_SECRET_BASE: u16 = 1024;
 /// Battle types without badge boosts (link, e-Reader, recorded link, Battle Frontier).
 const NO_BADGE_BOOST_EMERALD: u32 = (1 << 1) | (1 << 11) | (1 << 25) | 0x3F_0100;
 const NO_BADGE_BOOST_FIRERED: u32 = (1 << 1) | (1 << 11);
+/// Battle types without the Speed badge boost of `GetWhoStrikesFirst` (link, recorded link,
+/// Battle Frontier; FireRed: link only).
+const NO_SPEED_BADGE_EMERALD: u32 = (1 << 1) | (1 << 25) | 0x3F_0100;
+const NO_SPEED_BADGE_FIRERED: u32 = 1 << 1;
 
 /// What a move's script has set by the time `damagecalc` runs.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -57,17 +61,20 @@ impl Context {
 }
 
 /// The damage one use of a move can do, per hit.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prediction {
     pub min: i32,
     pub max: i32,
     pub hits: (u8, u8),
     /// A one-hit KO that can connect.
     pub ohko: bool,
+    /// Every damage one hit can do, equally likely (each hit rolls anew; a random power counts
+    /// each of its values alike). Empty when not known value by value (Triple Kick, Psywave).
+    pub rolls: Vec<i32>,
 }
 
 impl Prediction {
-    pub const NONE: Prediction = Prediction { min: 0, max: 0, hits: (1, 1), ohko: false };
+    pub const NONE: Prediction = Prediction { min: 0, max: 0, hits: (1, 1), ohko: false, rolls: Vec::new() };
 }
 
 /// How the move's damage comes about.
@@ -148,6 +155,31 @@ impl<'a> Attack<'a> {
             return false;
         }
         self.st.badges & (1 << (badge - 1)) != 0
+    }
+
+    /// `GetWhoStrikesFirst`'s speed of a battler (0 the player's), Quick Claw aside: the stat
+    /// doubled by Swift Swim in rain or Chlorophyll in sun, with its stage, the third badge's boost
+    /// (the player's side only), halved by Macho Brace, quartered by paralysis.
+    pub fn speed(&self, battler: u8) -> u32 {
+        let rom = self.rom;
+        let k = &rom.known;
+        let m = &self.st.battler(battler).mon;
+        let w = self.st.weather;
+        let doubled = self.weather_has_effect()
+            && ((m.ability == k.swift_swim && w & weather::RAIN != 0) || (m.ability == k.chlorophyll && w & weather::SUN != 0));
+        let (n, d) = rom.stat_stage_ratios[m.stat_stages[3].clamp(0, 12) as usize];
+        let mut speed = m.stats[2] as u32 * if doubled { 2 } else { 1 } * n as u32 / d as u32;
+        let blocked = if self.emerald { NO_SPEED_BADGE_EMERALD } else { NO_SPEED_BADGE_FIRERED };
+        if self.st.battle_type & blocked == 0 && self.st.badges & (1 << 2) != 0 && battler == 0 {
+            speed = speed * 110 / 100;
+        }
+        if rom.hold_effect(m.item).0 == k.he_macho_brace {
+            speed /= 2;
+        }
+        if m.status1 & status1::PARALYSIS != 0 {
+            speed /= 4;
+        }
+        speed
     }
 
     fn move_type(&self, move_id: u16, ctx: Context) -> u8 {
@@ -594,16 +626,20 @@ impl<'a> Attack<'a> {
         };
         Ok(match self.plan(move_id)? {
             Plan::Nothing => Prediction::NONE,
-            Plan::Ohko => Prediction { min: def.mon.hp as i32, max: def.mon.hp as i32, hits: (1, 1), ohko: true },
-            Plan::Fixed(lo, hi) => Prediction { min: lo, max: hi, hits: (1, 1), ohko: false },
+            Plan::Ohko => Prediction { min: def.mon.hp as i32, max: def.mon.hp as i32, hits: (1, 1), ohko: true, rolls: Vec::new() },
+            Plan::Fixed(lo, hi) => {
+                Prediction { min: lo, max: hi, hits: (1, 1), ohko: false, rolls: if lo == hi { vec![lo] } else { Vec::new() } }
+            }
             Plan::Rolled { contexts, hits } => {
                 let mut min = i32::MAX;
                 let mut max = 0;
+                let mut rolls = Vec::new();
                 for ctx in contexts {
                     if let Some(pre) = self.pre_roll(move_id, ctx, crit) {
                         let r = Self::rolls(pre);
                         min = min.min(r[0]);
                         max = max.max(r[15]);
+                        rolls.extend(r);
                     }
                 }
                 if self.rom.moves[move_id as usize].effect == self.rom.effects.present {
@@ -612,7 +648,8 @@ impl<'a> Attack<'a> {
                 if max == 0 {
                     Prediction::NONE
                 } else {
-                    Prediction { min: cap_false_swipe(min), max: cap_false_swipe(max), hits, ohko: false }
+                    let rolls = rolls.into_iter().map(cap_false_swipe).collect();
+                    Prediction { min: cap_false_swipe(min), max: cap_false_swipe(max), hits, ohko: false, rolls }
                 }
             }
             Plan::TripleKick => {
@@ -621,7 +658,7 @@ impl<'a> Attack<'a> {
                     (Some(a), Some(b), Some(c)) => {
                         // Per hit: the first hit's lowest, and a third of the three hits' highest.
                         let total = a[15] + b[15] + c[15];
-                        Prediction { min: a[0], max: (total + 2) / 3, hits: (1, 3), ohko: false }
+                        Prediction { min: a[0], max: (total + 2) / 3, hits: (1, 3), ohko: false, rolls: Vec::new() }
                     }
                     _ => Prediction::NONE,
                 }

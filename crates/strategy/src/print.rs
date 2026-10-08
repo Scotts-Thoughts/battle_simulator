@@ -8,6 +8,14 @@ fn move_name(m: &MoveRef) -> &str {
     &m.name
 }
 
+/// A move to use: `Move`, or `Mimic(Move)`.
+fn action_name(m: &MoveRef) -> String {
+    match &m.copies {
+        Some(c) => format!("{}({})", m.name, c.name),
+        None => m.name.clone(),
+    }
+}
+
 /// A move name as an argument to `==`: quoted if it has spaces.
 fn move_value(m: &MoveRef) -> String {
     if m.name.contains(' ') { format!("\"{}\"", m.name) } else { m.name.clone() }
@@ -160,13 +168,16 @@ impl Display for Expr {
             Expr::InKoRange { mv, crit } => {
                 write!(f, "in_ko_range({}{})", mv.as_ref().map(move_name).unwrap_or("any"), if *crit { ", crit" } else { "" })
             }
-            Expr::CanKo { mv, crit, always } => write!(
-                f,
-                "{}({}{})",
-                if *always { "always_kos" } else { "can_ko" },
-                move_name(mv),
-                if *crit { ", crit" } else { "" }
-            ),
+            Expr::CanKo { mv, crit, chance } => {
+                let name = if *chance >= 100 { "always_kos" } else { "can_ko" };
+                write!(f, "{name}({}{}", move_name(mv), if *crit { ", crit" } else { "" })?;
+                if (1..100).contains(chance) {
+                    write!(f, ", {chance}%")?;
+                }
+                write!(f, ")")
+            }
+            Expr::Outspeeds(Who::Me) => write!(f, "outspeeds"),
+            Expr::Outspeeds(Who::Foe) => write!(f, "foe.outspeeds"),
             Expr::Const(b) => write!(f, "{b}"),
         }
     }
@@ -174,7 +185,7 @@ impl Display for Expr {
 
 impl Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let m = self.moves().map(move_name).collect::<Vec<_>>().join(" / ");
+        let m = self.moves().map(action_name).collect::<Vec<_>>().join(" / ");
         match &self.repeat {
             Repeat::Once => write!(f, "{m}"),
             Repeat::Times(n) => write!(f, "{m} x{n}"),
@@ -187,6 +198,12 @@ impl Display for Step {
             write!(f, " retrap")?;
         }
         Ok(())
+    }
+}
+
+impl Display for Interrupt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}when {}: {}", if self.off { "off " } else { "" }, self.cond, action_name(&self.action))
     }
 }
 
@@ -208,10 +225,10 @@ impl Display for Section {
             }
         }
         for i in &self.interrupts {
-            writeln!(f, "  when {}: {}", i.cond, move_name(&i.action))?;
+            writeln!(f, "  {i}")?;
         }
         if let Some(fb) = &self.fallback {
-            writeln!(f, "  fallback: {}", move_name(fb))?;
+            writeln!(f, "  fallback: {}", action_name(fb))?;
         }
         for r in &self.lose {
             writeln!(f, "  lose when {}", r.cond)?;
@@ -220,10 +237,26 @@ impl Display for Section {
     }
 }
 
+impl Display for LearnRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.slot {
+            LearnSlot::Over(old) => write!(f, "learn {} over {}", self.mv.name, old.name),
+            LearnSlot::Slot(n) => write!(f, "learn {} in slot {n}", self.mv.name),
+            LearnSlot::Skip => write!(f, "don't learn {}", self.mv.name),
+        }
+    }
+}
+
 impl Display for Strategy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for r in &self.learn {
+            writeln!(f, "{r}")?;
+        }
         for r in &self.lose {
             writeln!(f, "lose when {}", r.cond)?;
+        }
+        for i in &self.interrupts {
+            writeln!(f, "{i}")?;
         }
         for s in &self.sections {
             write!(f, "{s}")?;
@@ -254,6 +287,12 @@ mod tests {
         for r in &mut s.lose {
             r.line = 0;
         }
+        for i in &mut s.interrupts {
+            i.line = 0;
+        }
+        for r in &mut s.learn {
+            r.line = 0;
+        }
         for sec in &mut s.sections {
             sec.line = 0;
             for i in &mut sec.interrupts {
@@ -275,10 +314,15 @@ mod tests {
             "Pikachu:\n  when in_ko_range(Thunder): Rest\n  when my.atk < +2 and foe.used(Charm): Curse\n  Attract, Curse to +2, Return\nEspeon: Return\nSnorlax:\n  when paralyzed or in_ko_range(Body Slam): Rest\n  Curse to +6\n  Curse until not foe.reflect\n  Return\n",
             "Venusaur: Return, Rain Dance, Return, Return\nCharizard: Thunder until KO\n#3: Thunder x2\ndefault: Return\n",
             "Snorlax:\n  when (my.hp% < 50 or foe.status == slp) and not weather == rain: Rest\n  when foe.last_move != \"Body Slam\" and in_ko_range(any, crit): Rest\n  Curse to atk +6\n  fallback: Return\n",
+            "Snorlax:\n  Curse to +6, Return\n  off when my.hp% < 50: Rest\n  when foe.used(Charm): Curse\n",
             "Espeon:\n  when always_kos(Return, crit) and my.pp(Return) > 0 and turns_here >= 2: Return\n  Return\n",
+            "Espeon:\n  when can_ko(Return, crit, 50%) or can_ko(Return, 75%): Return\n  Return\n",
+            "Espeon:\n  when outspeeds and can_ko(Return): Return\n  when foe.outspeeds and in_ko_range(any): Rest\n  Return\n",
             "Ho-Oh:\n  Curse until foe.pp(Sunny Day) == 0 and weather != sun or weather == sun and weather_turns == 1\n  Return\n",
             "Venusaur:\n  Curse / Protect until foe.pp(Sunny Day) == 0 and weather == none\n  Leech Seed / Protect / Toxic x2, Return\n",
             "lose when my.hp% < 50 or my.flinched\nVenusaur:\n  Return\n  lose when foe.used(Sunny Day)\n  lose when my.spd <= -2\ndefault: Return\n",
+            "lose when my.hp% < 25\nwhen in_ko_range(any): Rest\noff when foe.used(Charm): Curse\nVenusaur:\n  when my.hp% < 50: Rest\n  Return\ndefault: Return\n",
+            "learn Thunderbolt over Tail Whip\nlearn Thunder in slot 2\ndon't learn Light Screen\nwhen my.pp(Thunderbolt) > 0: Thunderbolt\ndefault: Thunder Shock\n",
         ];
         for t in texts {
             let a = strip_lines(parse(t).unwrap());

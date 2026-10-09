@@ -53,6 +53,7 @@ use std::time::{Duration, Instant, SystemTime};
 use strategy::Strategy;
 use strategy::ast::{Section, Target};
 
+mod route_ui;
 mod variant_ui;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -321,6 +322,13 @@ pub struct App {
     /// Testing across levels: the lowest and highest level (0: not chosen yet, around your
     /// Pokémon's own level).
     levels: (u8, u8),
+    /// The XP router route opened on 1 Load (`route_ui`), one being read, and why one could not be.
+    route: Option<Arc<route::Route>>,
+    route_loading: Option<route_ui::RouteLoading>,
+    route_error: Option<String>,
+    /// The last route test (4 Test), or the one running.
+    route_test: Option<route_ui::RouteTest>,
+    route_matches: route_ui::MatchCache,
 }
 
 impl App {
@@ -405,6 +413,11 @@ impl App {
             others: (None, Vec::new()),
             compare: None,
             levels: (0, 0),
+            route: None,
+            route_loading: None,
+            route_error: None,
+            route_test: route_ui::load_last_test(),
+            route_matches: Default::default(),
             prefs,
         }
     }
@@ -430,6 +443,10 @@ impl App {
             if app.strategy_path.is_some() || app.variants.is_some() {
                 app.screen = Screen::Strategy;
             }
+        }
+        // The route from last time.
+        if !app.prefs.route.is_empty() {
+            app.open_route(PathBuf::from(&app.prefs.route));
         }
         app.revalidate();
         app
@@ -616,10 +633,10 @@ impl App {
         self.say(format!("Showing \"{}\" from {}", meta.spec.name, crate::issues::pretty_time(&meta.finished)));
     }
 
-    /// One section per enemy mon, each using my first damaging move.
+    /// One section per enemy mon, each using the best attack each turn (`best`).
     fn starter_strategy(&self) -> String {
         let (Some(game), Some(p)) = (&self.game, &self.prepared) else { return String::new() };
-        let name = self.best_attack();
+        let name = "best";
         let mut seen = std::collections::HashSet::new();
         let mut s = format!("{}\n", self.header_line().unwrap_or_default());
         for m in foe_order(&p.info).into_iter().map(|i| &p.info.foe_party[i]) {
@@ -665,21 +682,6 @@ impl App {
         }
         self.text = format!("{want}{}", &self.text[first.len()..]);
         true
-    }
-
-    /// My first damaging move (or first move), for quick-add buttons.
-    fn best_attack(&self) -> String {
-        let (Some(game), Some(p)) = (&self.game, &self.prepared) else { return String::new() };
-        let attack = p
-            .info
-            .me
-            .moves
-            .iter()
-            .copied()
-            .find(|&m| m != 0 && game.data.moves[m as usize].power > 0)
-            .or(p.info.me.moves.iter().copied().find(|&m| m != 0))
-            .unwrap_or(0);
-        display_name(game.data.move_name(attack))
     }
 
     fn revalidate(&mut self) {
@@ -1383,6 +1385,8 @@ impl App {
             self.open_replay(path);
         } else if ext == bundle::EXTENSION {
             self.open_bundle(path);
+        } else if ext == "json" {
+            self.open_route(path);
         } else {
             self.use_state(path);
             if self.strategy_path.is_none() {
@@ -1786,6 +1790,7 @@ impl App {
         let mut browse_state = false;
         let mut browse_strategy = false;
         let mut browse_replay = false;
+        let mut browse_route = false;
         let mut browse_bundle = false;
         let mut new_strategy = false;
         let mut undo_mon = false;
@@ -1797,10 +1802,10 @@ impl App {
             egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(12).inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("Drop a save state, a replay, a strategy or a bundle anywhere in the window").strong());
+                    ui.label(egui::RichText::new("Drop a save state, a replay, a route, a strategy or a bundle anywhere in the window").strong());
                     ui.label(
                         egui::RichText::new(
-                            ".save_state loads the battle; .replay lists every battle in it, each with its own save state (pick one on 2 Configure); .strat opens in the editor; .battlesim opens a saved bundle. Browsing loads immediately too.",
+                            ".save_state loads the battle; .replay lists every battle in it, each with its own save state (pick one on 2 Configure); a router route (.json) sets your Pokémon for each battle as the route has it; .strat opens in the editor; .battlesim opens a saved bundle. Browsing loads immediately too.",
                         )
                         .color(theme::MUTED)
                         .size(13.0),
@@ -1808,7 +1813,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let w = ui.available_width().max(60.0);
-                        ui.add_space((w - 580.0).max(0.0) / 2.0);
+                        ui.add_space((w - 690.0).max(0.0) / 2.0);
                         if ui.add(egui::Button::new(egui::RichText::new("Browse for save state…").strong()).fill(theme::PANEL2).corner_radius(8).min_size(egui::vec2(0.0, 34.0))).on_hover_text("Ctrl+Shift+O").clicked() {
                             browse_state = true;
                         }
@@ -1818,6 +1823,13 @@ impl App {
                             .clicked()
                         {
                             browse_replay = true;
+                        }
+                        if ui
+                            .add(theme::ghost("Open route…").min_size(egui::vec2(0.0, 34.0)))
+                            .on_hover_text("An XP router route (after the replay of the run): your Pokémon and a plan for each battle as the route has them, and Test route on 4 Test")
+                            .clicked()
+                        {
+                            browse_route = true;
                         }
                         if ui.add(theme::ghost("Open strategy…").min_size(egui::vec2(0.0, 34.0))).on_hover_text("Ctrl+O").clicked() {
                             browse_strategy = true;
@@ -1902,6 +1914,8 @@ impl App {
                             );
                         }
                     }
+                    ui.separator();
+                    self.route_load_section(ui);
                 });
                 // Strategy card
                 theme::card().show(&mut c[2], |ui| {
@@ -1951,7 +1965,7 @@ impl App {
                     }
                     ui.add_enabled_ui(prepared.is_some(), |ui| {
                         let b = theme::dashed("New from this battle").min_size(egui::vec2(ui.available_width(), 28.0));
-                        if ui.add(b).on_hover_text("One section per enemy Pokémon, each using your first damaging move").clicked() {
+                        if ui.add(b).on_hover_text("One section per enemy Pokémon, each using the best attack each turn (`best`)").clicked() {
                             new_strategy = true;
                         }
                     });
@@ -1967,6 +1981,9 @@ impl App {
         }
         if browse_replay {
             self.open_replay_dialog();
+        }
+        if browse_route {
+            self.open_route_dialog();
         }
         if browse_bundle {
             self.open_bundle_dialog();
@@ -2132,6 +2149,10 @@ impl App {
 
                 // ------------------------------------------------------------------ Your Pokémon
                 let ui = &mut cols[1];
+                if self.route.is_some() {
+                    self.route_card(ui);
+                    ui.add_space(4.0);
+                }
                 ui.label(egui::RichText::new("Your Pokémon").strong().size(16.0));
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -2793,6 +2814,15 @@ impl App {
                     };
                     let move_buttons = |ui: &mut egui::Ui| -> Option<String> {
                         let mut add = None;
+                        if ui
+                            .add(theme::ghost("+ best").small())
+                            .on_hover_text(format!(
+                                "add a step against {title} that uses the best attack each turn: the likeliest to knock it out first when it can knock you out, else the fewest turns to knock it out (damage rolls, accuracy, priority, charging and recharging counted)"
+                            ))
+                            .clicked()
+                        {
+                            add = Some("best".to_string());
+                        }
                         for mv in ctx.my_moves.iter().rev() {
                             if ui.add(theme::ghost(&format!("+ {mv}")).small()).on_hover_text(format!("add a {mv} step against {title}")).clicked() {
                                 add = Some(mv.clone());
@@ -3061,6 +3091,8 @@ impl App {
             self.compare_card(ui);
             ui.add_space(12.0);
             self.levels_card(ui);
+            ui.add_space(12.0);
+            self.route_test_card(ui);
             ui.add_space(12.0);
             if let Some(j) = &self.job {
                 ui.horizontal(|ui| {
@@ -4404,6 +4436,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.poll_loading();
+        self.poll_route(ctx);
         self.apply_mon_changes(ctx);
         self.check_disk();
         self.sync_variants(ctx);

@@ -68,6 +68,34 @@ pub struct MoveInfo {
     pub effect: u16,
     /// Power computed at battle time (Return, Hidden Power, Magnitude, ...).
     pub variable_power: bool,
+    /// Turn-order priority: positive goes first (Quick Attack), negative last (Counter).
+    pub priority: i8,
+    /// Never misses by accuracy: the stat stages do not matter (Swift; accuracy 0 in Generation 3 on).
+    pub sure_hit: bool,
+}
+
+/// The priority of a move in Generations 1 and 2, which keep it in code rather than in the move
+/// data: Quick Attack (Mach Punch and ExtremeSpeed in Generation 2) first; Protect, Detect and
+/// Endure before them; Counter (and in Generation 2 Mirror Coat, Roar and Whirlwind) last.
+pub fn gb_priority(generation: u8, name: &str) -> i8 {
+    match (generation, normalize(name).as_str()) {
+        (_, "QUICKATTACK") => 1,
+        (_, "COUNTER") => -1,
+        (2, "MACHPUNCH" | "EXTREMESPEED") => 1,
+        (2, "PROTECT" | "DETECT" | "ENDURE") => 3,
+        (2, "MIRRORCOAT" | "ROAR" | "WHIRLWIND") => -1,
+        _ => 0,
+    }
+}
+
+/// Moves of Generations 1 and 2 that skip the accuracy check: Swift (and in Generation 2 Faint
+/// Attack and Vital Throw).
+pub fn gb_sure_hit(generation: u8, name: &str) -> bool {
+    match normalize(name).as_str() {
+        "SWIFT" => true,
+        "FAINTATTACK" | "FEINTATTACK" | "VITALTHROW" => generation == 2,
+        _ => false,
+    }
 }
 
 /// The ROM's name tables.
@@ -326,6 +354,56 @@ impl DamageRange {
                 p * ko
             })
             .sum()
+    }
+
+    /// The damage one use does when it connects, as (damage, chance) pairs summing to 1: over the
+    /// damage roll and, for a multi-hit move, the number of hits (as [`DamageRange::ko_chance`]).
+    /// Damage at or past `cap` (the target's HP) is counted as `cap`. A critical hit counts only
+    /// if the range was worked out for one.
+    pub fn distribution(&self, cap: u32) -> Vec<(u32, f64)> {
+        let cap = cap.max(1);
+        if self.ohko {
+            return vec![(cap, 1.0)];
+        }
+        if self.total_max() == 0 {
+            return Vec::new();
+        }
+        let rolls: Vec<u32> =
+            if self.rolls.is_empty() { (self.min as u32..=self.max as u32).collect() } else { self.rolls.iter().map(|&r| r as u32).collect() };
+        let n = rolls.len() as f64;
+        let hit_odds: Vec<(u32, f64)> = match self.hits {
+            (2, 5) => vec![(2, 0.375), (3, 0.375), (4, 0.125), (5, 0.125)],
+            (lo, hi) => {
+                let lo = lo.max(1).min(hi.max(1));
+                let k = (hi.max(lo) - lo + 1) as f64;
+                (lo..=hi.max(lo)).map(|h| (h as u32, 1.0 / k)).collect()
+            }
+        };
+        let c = cap as usize;
+        let mut out = vec![0.0f64; c + 1];
+        for (hits, p) in hit_odds {
+            if self.same_roll_each_hit {
+                for &r in &rolls {
+                    out[((r * hits) as usize).min(c)] += p / n;
+                }
+            } else {
+                let mut dist = vec![0.0; c + 1];
+                dist[0] = 1.0;
+                for _ in 0..hits {
+                    let mut next = vec![0.0; c + 1];
+                    for (total, &q) in dist.iter().enumerate().filter(|(_, q)| **q > 0.0) {
+                        for &r in &rolls {
+                            next[(total + r as usize).min(c)] += q / n;
+                        }
+                    }
+                    dist = next;
+                }
+                for (d, q) in dist.into_iter().enumerate() {
+                    out[d] += p * q;
+                }
+            }
+        }
+        out.into_iter().enumerate().filter(|(_, p)| *p > 0.0).map(|(d, p)| (d as u32, p)).collect()
     }
 
     pub fn total_max(&self) -> u32 {
@@ -635,6 +713,19 @@ mod tests {
         assert_eq!(rolled(vec![1, 2], (2, 2), true).ko_chance(3), 0.5);
         // 2 to 5 hits of 10: 3+ hits needed for 30 HP, 3/8 + 1/8 + 1/8.
         assert_eq!(rolled(vec![10], (2, 5), false).ko_chance(30), 0.625);
+    }
+
+    #[test]
+    fn distribution_matches_ko_chance() {
+        let r = rolled(vec![1, 2], (2, 2), false);
+        assert_eq!(r.distribution(10), vec![(2, 0.25), (3, 0.5), (4, 0.25)]);
+        // Past the cap is lumped at it.
+        assert_eq!(r.distribution(3), vec![(2, 0.25), (3, 0.75)]);
+        let r = rolled(vec![10], (2, 5), false);
+        let d = r.distribution(30);
+        assert_eq!(d, vec![(20, 0.375), (30, 0.625)]);
+        assert_eq!(DamageRange { ohko: true, ..DamageRange::NONE }.distribution(77), vec![(77, 1.0)]);
+        assert!(DamageRange::NONE.distribution(5).is_empty());
     }
 
     #[test]

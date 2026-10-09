@@ -178,6 +178,14 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
 
     // One of my moves to use; `foe_moves` are those of the enemies it is used against.
     let check_mine = |m: &mut MoveRef, line: usize, foe_moves: &[u16], error: &mut dyn FnMut(usize, String), warnings: &mut Vec<Problem>| {
+        // `best`: whichever of my attacks is best this turn.
+        if is_best(&m.name) {
+            m.id = BEST;
+            if m.copies.is_some() {
+                error(line, "`best` picks an attack itself; it takes no move in parentheses".into());
+            }
+            return;
+        }
         match info.move_id(&m.name) {
             None => error(line, format!("`{}` is not a move", m.name)),
             Some(id) => {
@@ -230,15 +238,16 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
             for m in &mut step.alternate {
                 check_mine(m, step.line, &foe_moves, &mut error, &mut warnings);
             }
-            if step.retrap && step.action.id != 0 && !is_trapping_move(&info.move_name(step.action.id)) {
+            if step.retrap && step.action.id != 0 && (step.action.id == BEST || !is_trapping_move(&info.move_name(step.action.id))) {
+                let name = if step.action.id == BEST { "`best`".to_string() } else { info.move_name(step.action.id) };
                 warnings.push(Problem {
                     line: step.line,
-                    message: format!("{} does not trap, so `retrap` never fires", info.move_name(step.action.id)),
+                    message: format!("{name} does not trap, so `retrap` never fires"),
                     warning: true,
                 });
             }
             if let Repeat::ToStage(stat @ None, _) = &mut step.repeat {
-                match info.raised_stat(step.action.id) {
+                match (step.action.id != BEST).then(|| info.raised_stat(step.action.id)).flatten() {
                     Some(s) => *stat = Some(s),
                     None => error(
                         step.line,

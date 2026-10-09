@@ -93,6 +93,13 @@ impl ReplayView {
         ReplayView { path, shared, cancel, handle: Some(handle), major_only: false }
     }
 
+    /// The battles found so far, in the order they were fought, and the folder their states are
+    /// in (a battle's state is there once its `file` is set).
+    pub fn battles(&self) -> (Option<PathBuf>, Vec<ReplayBattle>) {
+        let s = self.shared.lock().unwrap();
+        (s.dir.clone(), s.battles.clone())
+    }
+
     /// Still reading or making states.
     pub fn busy(&self) -> bool {
         self.handle.as_ref().is_some_and(|h| !h.is_finished())

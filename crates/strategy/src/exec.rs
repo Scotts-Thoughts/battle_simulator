@@ -1,6 +1,8 @@
 //! Running a validated strategy for one battle: which move to use each turn.
 
 use crate::ast::*;
+pub use crate::best::MoveOutlook;
+use crate::best::Situation;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -47,6 +49,27 @@ pub trait BattleView {
     /// (Quick Claw's random chance aside): `Greater` me, `Less` the enemy, `Equal` a speed tie
     /// the game settles at random.
     fn speed_order(&self) -> std::cmp::Ordering;
+    /// My move in `slot` as `best` weighs it; `None` for a move that does no damage, or one
+    /// `best` should never pick (Explosion, Focus Punch, Dream Eater on a foe that is awake, ...).
+    fn move_outlook(&self, _slot: usize) -> Option<MoveOutlook> {
+        None
+    }
+}
+
+/// The slot `best` picks among the usable ones (see [`crate::best`]); `None` if none of them does
+/// damage.
+pub fn best_slot(view: &dyn BattleView, usable: &[bool; 4]) -> Option<usize> {
+    let moves: Vec<MoveOutlook> = (0..4).filter(|&s| usable[s]).filter_map(|s| view.move_outlook(s)).collect();
+    if moves.is_empty() {
+        return None;
+    }
+    let situation = Situation {
+        foe_hp: view.hp(Who::Foe) as u32,
+        my_hp: view.hp(Who::Me) as u32,
+        threatened: view.foe_can_ko_me(None, false),
+        speed: view.speed_order(),
+    };
+    crate::best::choose(&moves, &situation)
 }
 
 /// Why a move was chosen.
@@ -173,11 +196,14 @@ impl<'s> Executor<'s> {
         self.turns_here += 1;
         let section = &self.strategy.sections[section_index];
         let usable = usable_slots(view);
-        let slot_of = |id: u16| view.my_moves().iter().position(|&m| m == id && m != 0);
+        // `best` is worked out once a turn, and only if something asks for it.
+        let best = std::cell::OnceCell::new();
+        let best_now = || *best.get_or_init(|| best_slot(view, &usable));
+        let slot_of = |id: u16| if id == BEST { best_now() } else { view.my_moves().iter().position(|&m| m == id && m != 0) };
         // `Mimic(Move)` also needs the enemy out to know the move.
         let can_use = |m: &MoveRef| slot_of(m.id).is_some_and(|s| usable[s]) && m.copy_id().is_none_or(|c| view.foe_moves().contains(&c));
         let decision = |m: &MoveRef, reason: Reason| Decision {
-            move_id: m.id,
+            move_id: view.my_moves()[slot_of(m.id).unwrap()],
             slot: slot_of(m.id).unwrap(),
             reason,
             section: section_index,
@@ -248,7 +274,9 @@ impl<'s> Executor<'s> {
         } else if let Some(fb) = section.fallback.as_ref().filter(|f| can_use(f)) {
             decision(fb, fallback)
         } else {
-            let slot = usable.iter().position(|&u| u).unwrap_or(0);
+            // Nothing planned can be used: the best attack, else any usable move (else the game
+            // uses Struggle whatever is picked).
+            let slot = best_now().or_else(|| usable.iter().position(|&u| u)).unwrap_or(0);
             Decision { move_id: view.my_moves()[slot], slot, reason: Reason::AnyUsable { planned: planned.id }, section: section_index, copy: None }
         };
         self.progress.insert(section_index, p);
@@ -348,6 +376,8 @@ mod tests {
         foe_moves: [u16; 4],
         foe_pp: [u8; 4],
         order: std::cmp::Ordering,
+        /// What `best` sees of each slot.
+        outlooks: Vec<Option<MoveOutlook>>,
     }
 
     fn idx(w: Who) -> usize {
@@ -414,6 +444,9 @@ mod tests {
         }
         fn speed_order(&self) -> std::cmp::Ordering {
             self.order
+        }
+        fn move_outlook(&self, slot: usize) -> Option<MoveOutlook> {
+            self.outlooks.get(slot).cloned().flatten()
         }
     }
 
@@ -487,7 +520,42 @@ mod tests {
             foe_moves: [SUNNY_DAY, CHARM, 0, 0],
             foe_pp: [5, 20, 0, 0],
             order: std::cmp::Ordering::Equal,
+            outlooks: vec![],
         }
+    }
+
+    /// A move that always connects and does `damage`.
+    fn sure(slot: usize, id: u16, damage: u32) -> Option<MoveOutlook> {
+        Some(MoveOutlook { slot, move_id: id, damage: vec![(damage, 1.0)], hit: 1.0, priority: 0, turns: 1, recharge: false, recoil: 0.0, pp: 10 })
+    }
+
+    #[test]
+    fn best_picks_the_attack_and_stands_in_when_nothing_planned_works() {
+        const TACKLE: u16 = 33;
+        let mut s = parse("Snorlax: Curse, best\n").unwrap();
+        resolve(&mut s);
+        s.sections[0].steps[1].action.id = BEST;
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        v.moves = [RETURN, CURSE, REST, TACKLE];
+        // Return 40 a hit, Tackle 30: 200 HP takes 5 Returns or 7 Tackles.
+        v.outlooks = vec![sure(0, RETURN, 40), None, None, sure(3, TACKLE, 30)];
+        ex.observe(&v);
+        assert_eq!(ex.decide(&v, 0).move_id, CURSE);
+        ex.observe(&v);
+        let d = ex.decide(&v, 0);
+        assert_eq!((d.move_id, d.slot, d.reason.clone()), (RETURN, 0, Reason::Step(1)));
+        // Return out of PP: Tackle is the best left.
+        v.pp[0] = 0;
+        ex.observe(&v);
+        assert_eq!(ex.decide(&v, 0).move_id, TACKLE);
+        // A plan with nothing usable: the best attack rather than the first usable slot.
+        let mut s2 = parse("Snorlax: Return\n").unwrap();
+        resolve(&mut s2);
+        let mut ex2 = Executor::new(&s2);
+        ex2.observe(&v);
+        let d = ex2.decide(&v, 0);
+        assert_eq!((d.move_id, d.reason), (TACKLE, Reason::AnyUsable { planned: RETURN }));
     }
 
     #[test]

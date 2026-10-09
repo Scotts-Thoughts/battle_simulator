@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/emu", "crates/crystal", "crates/gen1", "crates/gen3", "crates/gen4", "crates/strategy", "crates/sim", "crates/cli", "crates/gui"]
+members = ["crates/emu", "crates/crystal", "crates/gen1", "crates/gen3", "crates/gen4", "crates/strategy", "crates/sim", "crates/route", "crates/cli", "crates/gui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,6 +24,7 @@ gen3 = { path = "crates/gen3" }
 gen4 = { path = "crates/gen4" }
 strategy = { path = "crates/strategy" }
 sim = { path = "crates/sim" }
+route = { path = "crates/route" }
 
 [profile.release]
 lto = true

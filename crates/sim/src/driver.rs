@@ -200,6 +200,11 @@ const STRUGGLE: u16 = 165;
 /// The "section" of a [`RunRecord::interrupts`] entry for an interrupt of the whole battle.
 pub const EVERY_ENEMY: u16 = u16::MAX;
 
+/// A planned move's name; `best` when the plan was the best attack (none usable).
+fn planned_name(game: &Game, id: u16) -> &str {
+    if id == strategy::ast::BEST { "best" } else { game.data.move_name(id) }
+}
+
 fn reason_text(game: &Game, strategy: &Strategy, section: usize, r: &Reason) -> String {
     let sec = &strategy.sections[section];
     match r {
@@ -207,8 +212,8 @@ fn reason_text(game: &Game, strategy: &Strategy, section: usize, r: &Reason) -> 
         Reason::Interrupt(i) => format!("{} interrupt {} (when line {})", sec.target, i + 1, sec.interrupts[*i].line),
         Reason::GlobalInterrupt(i) => format!("every-enemy interrupt {} (when line {})", i + 1, strategy.interrupts[*i].line),
         Reason::Retrap(i) => format!("{} step {} again (the trap wore off)", sec.target, i + 1),
-        Reason::Fallback { planned } => format!("{} fallback ({} unusable)", sec.target, game.data.move_name(*planned)),
-        Reason::AnyUsable { planned } => format!("{} nothing usable ({} planned)", sec.target, game.data.move_name(*planned)),
+        Reason::Fallback { planned } => format!("{} fallback ({} unusable)", sec.target, planned_name(game, *planned)),
+        Reason::AnyUsable { planned } => format!("{} nothing usable ({} planned)", sec.target, planned_name(game, *planned)),
     }
 }
 

@@ -69,6 +69,8 @@ impl Gen1 {
                     kind: m.kind,
                     accuracy: ((m.accuracy as u32 * 100 + 128) / 255) as u8,
                     pp: m.pp,
+                    priority: crate::backend::gb_priority(1, &m.name),
+                    sure_hit: crate::backend::gb_sure_hit(1, &m.name),
                     effect: m.effect as u16,
                     variable_power: false,
                 })

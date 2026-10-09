@@ -1,9 +1,10 @@
 //! The strategy's window onto the battle: [`strategy::BattleView`] over a [`BattleState`] read
 //! from RAM, with the game's damage calculator behind the KO conditions.
 
-use crate::backend::{BattleState, DamageRange, SideState};
+use crate::backend::{BattleState, DamageRange, SideState, normalize};
 use crate::game::Game;
 use strategy::ast::{Flag, Stat, StatusKind, WeatherKind, Who};
+use strategy::exec::MoveOutlook;
 
 pub struct View<'a> {
     pub game: &'a Game,
@@ -105,6 +106,80 @@ impl strategy::BattleView for View<'_> {
 
     fn speed_order(&self) -> std::cmp::Ordering {
         self.game.backend.speed_order(self.state)
+    }
+
+    fn move_outlook(&self, slot: usize) -> Option<MoveOutlook> {
+        let id = *self.state.me.moves.get(slot)?;
+        let info = self.game.data.moves.get(id as usize).filter(|_| id != 0)?;
+        let generation = self.game.backend.generation();
+        let name = normalize(&info.name);
+        let weather = self.state.weather;
+        match name.as_str() {
+            // Faints me (the run is lost), works only on the first turn, or only after every other
+            // move, or fails when hit first.
+            "SELFDESTRUCT" | "EXPLOSION" | "FAKEOUT" | "LASTRESORT" | "FOCUSPUNCH" => return None,
+            "DREAMEATER" if self.state.foe.status != StatusKind::Slp => return None,
+            "SNORE" if self.state.me.status != StatusKind::Slp => return None,
+            _ => {}
+        }
+        let foe_hp = (self.state.foe.hp as u32).max(1);
+        let range = self.range(Who::Me, id, false);
+        let damage = range.distribution(foe_hp);
+        if damage.iter().all(|&(d, _)| d == 0) {
+            return None;
+        }
+        let hit = if info.sure_hit {
+            1.0
+        } else {
+            let mut acc = info.accuracy.min(100) as f64 / 100.0;
+            match (name.as_str(), weather) {
+                ("THUNDER", WeatherKind::Rain) if generation >= 2 => acc = 1.0,
+                ("THUNDER", WeatherKind::Sun) if generation >= 2 => acc = 0.5,
+                ("BLIZZARD", WeatherKind::Hail) if generation >= 4 => acc = 1.0,
+                _ => {}
+            }
+            let (my_acc, foe_eva) = (self.state.me.stage(Stat::Acc), self.state.foe.stage(Stat::Eva));
+            if generation == 1 {
+                // Accuracy, then evasion, each through the stat stage ratios; and the 1-in-256 miss.
+                const RATIO: [f64; 13] = [0.25, 0.28, 0.33, 0.40, 0.50, 0.66, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+                let at = |stage: i8| RATIO[(stage.clamp(-6, 6) + 6) as usize];
+                (acc * at(my_acc) * at(-foe_eva)).min(1.0) * 255.0 / 256.0
+            } else {
+                // One stage, accuracy less evasion.
+                const RATIO: [f64; 13] = [0.33, 0.36, 0.43, 0.50, 0.60, 0.75, 1.0, 1.33, 1.66, 2.0, 2.33, 2.66, 3.0];
+                (acc * RATIO[((my_acc - foe_eva).clamp(-6, 6) + 6) as usize]).min(1.0)
+            }
+        };
+        let turns = match name.as_str() {
+            "SOLARBEAM" if generation >= 2 && weather == WeatherKind::Sun => 1,
+            "SOLARBEAM" | "RAZORWIND" | "SKULLBASH" | "SKYATTACK" | "FLY" | "DIG" | "DIVE" | "BOUNCE" | "SHADOWFORCE" => 2,
+            _ => 1,
+        };
+        let recharge = matches!(name.as_str(), "HYPERBEAM" | "GIGAIMPACT" | "BLASTBURN" | "HYDROCANNON" | "FRENZYPLANT" | "ROCKWRECKER" | "ROAROFTIME");
+        let recoil = match name.as_str() {
+            "TAKEDOWN" | "SUBMISSION" => 0.25,
+            "DOUBLEEDGE" => {
+                if generation <= 2 {
+                    0.25
+                } else {
+                    1.0 / 3.0
+                }
+            }
+            "VOLTTACKLE" | "BRAVEBIRD" | "FLAREBLITZ" | "WOODHAMMER" => 1.0 / 3.0,
+            "HEADSMASH" => 0.5,
+            _ => 0.0,
+        };
+        Some(MoveOutlook {
+            slot,
+            move_id: id,
+            damage,
+            hit,
+            priority: info.priority,
+            turns,
+            recharge,
+            recoil,
+            pp: self.state.me.pp.get(slot).copied().unwrap_or(0),
+        })
     }
 
     fn i_can_ko_foe(&self, mv: u16, crit: bool, chance: u8) -> bool {

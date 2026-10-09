@@ -14,6 +14,7 @@ emu.workspace = true
 crystal.workspace = true
 strategy.workspace = true
 sim.workspace = true
+route.workspace = true
 anyhow.workspace = true
 # Drawn with wgpu (DirectX 12 / Vulkan); glow (OpenGL) stays only as the fallback if wgpu can't
 # start. Intel's OpenGL driver crashed the app (an access violation in igxelpgicd64.dll).

@@ -6,6 +6,8 @@
 //!
 //! Testing across levels (also 4 Test) runs on the same machinery: one strategy, with your Pokémon
 //! at each level of a range (its stats worked out again for each), every level on the same battles.
+//! So does testing a route: each battle of a replay that is in an XP router route, with your Pokémon
+//! as the route has it there and the battle's own strategy (or one from the route's plan).
 
 use crate::app::{PathOverrides, load_game_and_state, result_meta};
 use crate::library::{self, TestSpec};
@@ -53,6 +55,9 @@ pub enum Kind {
     Variants,
     /// One strategy at each level of a range (each entry's id is its level).
     Levels,
+    /// Every battle of a replay that is in a route, with your Pokémon as the route has it there
+    /// (each entry's id is its battle's index in the route).
+    Route,
 }
 
 /// Battles per variant per round: small enough that a clear winner stops it early, large enough
@@ -66,6 +71,9 @@ pub struct Entry {
     pub id: u64,
     pub name: String,
     pub spec: TestSpec,
+    /// Testing a route: the route's battle. Your Pokémon is set as the route has it, and a blank
+    /// strategy is written from the route's plan.
+    pub route: Option<route::RouteBattle>,
 }
 
 /// Live numbers for the screen.
@@ -136,10 +144,30 @@ struct Ready {
     game: Arc<Game>,
     prepared: Arc<sim::Prepared>,
     strategy: strategy::Strategy,
+    /// The test as it runs (for a route: the strategy and Pokémon worked out for it).
+    spec: TestSpec,
 }
 
 fn prepare(e: &Entry, game: Option<Arc<Game>>) -> Result<Ready> {
-    let spec = &e.spec;
+    let mut spec = e.spec.clone();
+    if let Some(battle) = &e.route {
+        // As the state has it first: your Pokémon there, and the battle to write a strategy for.
+        let mut plain = spec.clone();
+        plain.mon = None;
+        let (game, base) = load(&plain, game)?;
+        let lead = base.lead.clone().ok_or_else(|| anyhow::anyhow!("this game's Pokémon cannot be changed"))?;
+        let (cfg, _) = route::apply::mon_config(&game, &lead, &battle.mon)?;
+        if spec.strategy.trim().is_empty() {
+            let (body, _) = route::apply::strategy_text(&game, &base.info, battle, cfg.moves);
+            spec.strategy = format!("# {} vs {}\n{body}", crate::form::display_name(&base.info.me.species_name), crate::form::display_name(&base.info.trainer_name));
+        }
+        spec.mon = (cfg != lead).then_some(cfg);
+        return finish(spec, Some(game));
+    }
+    finish(spec, game)
+}
+
+fn load(spec: &TestSpec, game: Option<Arc<Game>>) -> Result<(Arc<Game>, Arc<sim::Prepared>)> {
     let opt = |v: &str| (!v.trim().is_empty()).then(|| PathBuf::from(v.trim()));
     let paths = PathOverrides { rom: opt(&spec.rom), sym: opt(&spec.sym), boot_rom: opt(&spec.boot_rom) };
     let opener = spec
@@ -148,9 +176,13 @@ fn prepare(e: &Entry, game: Option<Arc<Game>>) -> Result<Ready> {
         .filter(|b| !b.trim().is_empty())
         .map(|b| emu::Buttons::parse(b.trim()).ok_or_else(|| anyhow::anyhow!("unknown opener button `{b}`")))
         .collect::<Result<Vec<_>>>()?;
-    let (game, prepared) = load_game_and_state(paths, game, spec.state.clone(), spec.fast, opener, spec.mon.clone())?;
+    load_game_and_state(paths, game, spec.state.clone(), spec.fast, opener, spec.mon.clone())
+}
+
+fn finish(spec: TestSpec, game: Option<Arc<Game>>) -> Result<Ready> {
+    let (game, prepared) = load(&spec, game)?;
     let (strategy, _) = sim::load_strategy(&spec.strategy, &game, &prepared.info).map_err(|e| anyhow::anyhow!("the strategy has problems: {e:#}"))?;
-    Ok(Ready { game, prepared, strategy })
+    Ok(Ready { game, prepared, strategy, spec })
 }
 
 fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game>>, live: &Mutex<Live>, cancel: &AtomicBool) -> Result<Finished> {
@@ -177,6 +209,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
     match kind {
         Kind::Variants if runnable < 2 => anyhow::bail!("{} of the variants can run; a comparison needs two", if runnable == 0 { "none" } else { "only one" }),
         Kind::Levels if runnable == 0 => anyhow::bail!("none of the levels can run"),
+        Kind::Route if runnable == 0 => anyhow::bail!("none of the battles can run"),
         _ => {}
     }
     let spec0 = &entries[0].spec;
@@ -195,7 +228,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
             if cancel.load(Ordering::Relaxed) {
                 break 'rounds;
             }
-            let spec = &entries[i].spec;
+            let spec = &r.spec;
             let turbo = spec.turbo && r.game.backend.turbo_supported();
             let driver = Driver {
                 game: &r.game,
@@ -217,7 +250,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
             records[i].extend(got);
         }
         done_each += batch;
-        if let Until::Clear { .. } = until {
+        if let (Until::Clear { .. }, Kind::Variants) = (until, kind) {
             let table = table(&entries, &records);
             let (winner, _, _) = variants::standings(&table, variants::Z_ROUNDS);
             if winner.is_some() {
@@ -239,7 +272,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
         let error = live.lock().unwrap().rows[i].error.clone();
         let mut row = CompareRow { id: e.id, name: e.name.clone(), vs_best: lines[i].clone(), error, result: None };
         if let (Some(r), false) = (&ready[i], records[i].is_empty()) {
-            let mut spec = e.spec.clone();
+            let mut spec = r.spec.clone();
             if kind == Kind::Levels {
                 // "Variant 1 · Level 45" under History.
                 spec.name = format!("{} · {}", spec.name, e.name);
@@ -247,10 +280,14 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
             spec.runs = records[i].len() as u64;
             spec.use_ci = false;
             let summary = sim::stats::summarize(&r.game, &r.strategy, &records[i]);
-            let source = if kind == Kind::Levels { "levels" } else { "compare" };
+            let source = match kind {
+                Kind::Levels => "levels",
+                Kind::Route => "route",
+                Kind::Variants => "compare",
+            };
             let meta = result_meta(&spec, source, &summary, records[i].len() as u64, started.elapsed().as_secs_f64());
             let dir = library::save_result(&meta, &records[i]).unwrap_or_default();
-            let res = VariantResult::from_summary(&summary, &records[i], spec.settings_text(), dir, &e.spec.strategy, e.spec.mon.as_ref());
+            let res = VariantResult::from_summary(&summary, &records[i], spec.settings_text(), dir, &r.spec.strategy, r.spec.mon.as_ref());
             results.push((e.id, res.clone()));
             row.result = Some(res);
         }
@@ -261,6 +298,16 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
     }
     let name = |i: usize| entries[i].name.clone();
     let each = records.iter().map(|r| r.len() as u64).max().unwrap_or(0);
+    if kind == Kind::Route {
+        for row in &mut rows {
+            row.vs_best.clear();
+        }
+        let verdict = route_verdict(&rows);
+        let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
+        let settings = format!("{} · {} · seed {}", until.text(), if spec0.ideal { "ideal" } else { "authentic" }, spec0.seed);
+        let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict };
+        return Ok(Finished { comparison, results: Vec::new() });
+    }
     if kind == Kind::Levels {
         let verdict = levels_verdict(&rows, best.map(|b| entries[b].id));
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
@@ -312,6 +359,27 @@ fn levels_verdict(rows: &[CompareRow], best: Option<u64>) -> String {
     }
     if from < best {
         line += &format!("; from level {from} on, within chance of it");
+    }
+    line + "."
+}
+
+/// One line on a route test: how many battles were won almost always, and the hardest ones.
+fn route_verdict(rows: &[CompareRow]) -> String {
+    let ran: Vec<(&CompareRow, &VariantResult)> = rows.iter().filter_map(|r| r.result.as_ref().map(|x| (r, x))).collect();
+    if ran.is_empty() {
+        return "Nothing ran.".into();
+    }
+    let failed = rows.len() - ran.len();
+    let safe = ran.iter().filter(|(_, x)| x.win_rate >= 0.95).count();
+    let mut hard: Vec<&(&CompareRow, &VariantResult)> = ran.iter().filter(|(_, x)| x.win_rate < 0.95).collect();
+    hard.sort_by(|a, b| a.1.win_rate.total_cmp(&b.1.win_rate));
+    let mut line = format!("{safe} of {} battles won at least 95% of the time", ran.len());
+    if !hard.is_empty() {
+        let list: Vec<String> = hard.iter().take(3).map(|(r, x)| format!("{} {:.1}%", r.name, x.win_rate * 100.0)).collect();
+        line += &format!("; hardest: {}", list.join(", "));
+    }
+    if failed > 0 {
+        line += &format!("; {failed} could not run");
     }
     line + "."
 }

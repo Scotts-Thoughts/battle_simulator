@@ -30,6 +30,10 @@ pub struct Prefs {
     pub compare_cap: u64,
     /// Battles at each level, testing across levels.
     pub levels_runs: u64,
+    /// The XP router route last opened (reopened on launch).
+    pub route: String,
+    /// Battles for each of the route's battles, testing a route.
+    pub route_runs: u64,
 }
 
 impl Default for Prefs {
@@ -55,6 +59,8 @@ impl Default for Prefs {
             compare_runs: 1000,
             compare_cap: 5000,
             levels_runs: 500,
+            route: String::new(),
+            route_runs: 300,
         }
     }
 }
@@ -103,6 +109,8 @@ impl Prefs {
                 "compare_runs" => p.compare_runs = v.parse().unwrap_or(p.compare_runs),
                 "compare_cap" => p.compare_cap = v.parse().unwrap_or(p.compare_cap),
                 "levels_runs" => p.levels_runs = v.parse().unwrap_or(p.levels_runs),
+                "route" => p.route = v.into(),
+                "route_runs" => p.route_runs = v.parse().unwrap_or(p.route_runs),
                 _ => {}
             }
         }
@@ -111,6 +119,9 @@ impl Prefs {
         }
         if !p.strategy.is_empty() && !Path::new(&p.strategy).exists() {
             p.strategy.clear();
+        }
+        if !p.route.is_empty() && !Path::new(&p.route).exists() {
+            p.route.clear();
         }
         p
     }
@@ -122,7 +133,7 @@ impl Prefs {
         }
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\n",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\n",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -142,7 +153,9 @@ impl Prefs {
             b(self.compare_until_clear),
             self.compare_runs,
             self.compare_cap,
-            self.levels_runs
+            self.levels_runs,
+            self.route,
+            self.route_runs
         );
         let _ = std::fs::write(path, text);
     }

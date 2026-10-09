@@ -265,6 +265,8 @@ impl Gen4 {
                     // Accuracy 0 never misses by accuracy.
                     accuracy: if m.accuracy == 0 { 100 } else { m.accuracy },
                     pp: m.pp,
+                    priority: m.priority,
+                    sure_hit: m.accuracy == 0,
                     effect: m.effect,
                     variable_power: m.power == 1,
                 })

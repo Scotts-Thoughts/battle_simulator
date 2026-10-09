@@ -888,3 +888,41 @@ fn crystal_learns_a_move_mid_battle() {
     let Some(game) = game(GameKind::Crystal) else { return };
     learns_mid_battle(game, "22:3", "Thundershock,Growl,Tail Whip,Quick Attack", "Thunderbolt", "Rattata", "Zubat");
 }
+
+/// `best` in the real game: a level-100 Raichu against a lone low-level Pokémon. Thunder and
+/// Thunderbolt both knock it out, but Thunderbolt never misses, so `best` uses Thunderbolt (never
+/// Growl); given Quick Attack, which knocks it out just as surely and moves first, Quick Attack.
+fn best_picks_the_sure_and_first_knockout(kind: GameKind, trainer: impl Fn(&Game) -> String) {
+    let Some(game) = game(kind) else { return };
+    let trainer = trainer(game);
+    for (moves, want) in [("Thunder,Growl,Thunderbolt", "Thunderbolt"), ("Thunder,Growl,Thunderbolt,Quick Attack", "Quick Attack")] {
+        let state = fixture(game, &[&format!("Raichu:100:{moves}")], &trainer);
+        let p = sim::prepare(game, &state, &Default::default()).unwrap();
+        let (s, _) = sim::load_strategy("default: best", game, &p.info).unwrap();
+        let want = game.data.find_move(want).unwrap().id;
+        let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig { keep_log: true, ..Default::default() }, master_seed: 5 };
+        let mut emu = driver.emulator();
+        for i in 0..3 {
+            let r = driver.run(emu.as_mut(), i, None);
+            assert_eq!(r.outcome, Outcome::Win, "{kind:?} {moves}");
+            for t in r.log.iter().filter(|t| t.reason.is_some()) {
+                assert_eq!(game.data.move_name(t.my_move), game.data.move_name(want), "{kind:?} {moves}: turn {}", t.turn);
+            }
+        }
+    }
+}
+
+#[test]
+fn red_best_picks_the_sure_and_first_knockout() {
+    best_picks_the_sure_and_first_knockout(GameKind::Red, |_| "1:2".into());
+}
+
+#[test]
+fn crystal_best_picks_the_sure_and_first_knockout() {
+    best_picks_the_sure_and_first_knockout(GameKind::Crystal, joey);
+}
+
+#[test]
+fn emerald_best_picks_the_sure_and_first_knockout() {
+    best_picks_the_sure_and_first_knockout(GameKind::Emerald, |_| "318".into());
+}

@@ -200,6 +200,29 @@ enum Cmd {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+    /// Set a battle up from an XP router route: find the route's battle for this save state, put
+    /// your Pokémon as the route has it there, and write a strategy from the route's plan (setup
+    /// moves, highlighted moves in order, then `best`). With --runs, also run it.
+    Route {
+        #[command(flatten)]
+        setup: SetupArgs,
+        /// The route file (the router's saved_routes folder).
+        #[arg(long)]
+        route: PathBuf,
+        /// Which of the route's battles with this party (1 = the first), for rematches.
+        #[arg(long, default_value_t = 1)]
+        nth: usize,
+        /// Write the strategy here.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Run this many battles with it.
+        #[arg(long)]
+        runs: Option<u64>,
+        #[arg(long)]
+        threads: Option<usize>,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
     /// Make a save state at the start of a trainer battle in a Super Shuckie replay, exactly as
     /// you played up to it: your party, your items, the trainer's real party.
     FromReplay {
@@ -541,7 +564,7 @@ fn write_csv(game: &Game, path: &PathBuf, records: &[RunRecord]) -> Result<()> {
 /// The save state a command works on, read once (also to tell which game it is).
 fn state_of(cmd: &Cmd) -> Option<&PathBuf> {
     match cmd {
-        Cmd::Inspect { setup } | Cmd::Check { setup, .. } => Some(&setup.state),
+        Cmd::Inspect { setup } | Cmd::Check { setup, .. } | Cmd::Route { setup, .. } => Some(&setup.state),
         Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } => Some(&run.setup.state),
         Cmd::Fixture { .. } | Cmd::Trainers { .. } | Cmd::Battles { .. } | Cmd::FromReplay { .. } => None,
     }
@@ -892,6 +915,66 @@ Running {runs} battles in {other_label} mode to compare...");
             println!("Wrote {} ({} bytes), at the start of the battle (frame {} of the replay).", out.display(), state.len(), b.frame);
             let p = prepare(&game, &state, &SetupOptions::default())?;
             print_battle(&game, &p.info);
+        }
+        Cmd::Route { setup, route, nth, out, runs, threads, seed } => {
+            let base = load_prepared(&game, &setup)?;
+            let r = route::load(&route)?;
+            println!("Route {} ({}, {} trainer battles)", r.name, r.version, r.battles.len());
+            let lead = base.lead.clone().context("this state's Pokémon cannot be changed")?;
+            let party: Vec<(String, u8)> = base.info.foe_party.iter().map(|m| (m.species_name.clone(), m.level)).collect();
+            let found = route::apply::candidates(&r, &party).and_then(|(list, fit)| list.get(nth.max(1) - 1).map(|&i| (i, fit)));
+            let (i, fit) = found
+                .with_context(|| format!("the route has no battle against this party ({} {})", base.info.class_name, base.info.trainer_name))?;
+            let b = &r.battles[i];
+            println!(
+                "Battle {} of the route: {}{}{}",
+                b.index + 1,
+                b.label(),
+                if fit == route::apply::Fit::Species { " (same Pokémon, other levels)" } else { "" },
+                if b.disabled { " (turned off in the route)" } else { "" }
+            );
+            let (cfg, notes) = route::apply::mon_config(&game, &lead, &b.mon)?;
+            let name = |id: u16| game.data.move_name(id).to_string();
+            let changes = cfg.changes(&lead, name, |i| game.data.item_name(i).to_string(), |a| game.data.ability_name(a).to_string());
+            println!("Your Pokémon as the route has it: {}", if changes.is_empty() { "no changes".to_string() } else { changes.join(", ") });
+            for n in &notes {
+                println!("  note: {n}");
+            }
+            let (body, snotes) = route::apply::strategy_text(&game, &base.info, b, cfg.moves);
+            let text = format!("# {} vs {}\n{body}", game.data.species_name(lead.species), base.info.trainer_name);
+            println!("\n{text}");
+            for n in &snotes {
+                println!("  note: {n}");
+            }
+            if let Some(path) = &out {
+                std::fs::write(path, &text)?;
+                println!("Wrote {}", path.display());
+            }
+            if let Some(n) = runs {
+                let state = sim::read_state(&setup.state)?;
+                let opts = SetupOptions { mon: Some(cfg), ..setup_options(&setup)? };
+                let p = prepare(&game, &state, &opts)?;
+                let (s, warnings) = sim::load_strategy(&text, &game, &p.info)?;
+                for w in warnings {
+                    println!("  {w}");
+                }
+                let run = RunArgs {
+                    setup: setup.clone(),
+                    strategy: PathBuf::new(),
+                    seed,
+                    mode: Mode::Authentic,
+                    max_frames: 200_000,
+                    max_turns: 300,
+                    turbo: false,
+                    max_delay: None,
+                };
+                let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, false), master_seed: seed };
+                let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
+                let runner = Runner { driver: &driver, threads, stop: StopRule { max_runs: n, until_ci: None, first: 0 } };
+                let t = std::time::Instant::now();
+                let records = runner.run(&AtomicBool::new(false), &|_: &Progress| {});
+                print_summary(&game, &s, &records, t.elapsed().as_secs_f64(), &run);
+            }
         }
         Cmd::Trainers { filter } => {
             let f = filter.map(|f| f.to_ascii_uppercase());

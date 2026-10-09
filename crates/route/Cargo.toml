@@ -1,0 +1,19 @@
+[package]
+name = "route"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Routes from the XP router (pkmn_yellow_xp_router): your Pokémon and the plan at each trainer battle"
+
+[dependencies]
+sim.workspace = true
+strategy.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The router's own engine, so a route's Pokémon at each battle is exactly what the router shows
+# (levels, moves, stat experience, items, evolutions). Its game data is built in (`embed-data`),
+# so battlesim stays a single file; custom gens are read from the router's data folder.
+xpr-core = { path = "A:/pkmn_yellow_xp_router/rust/crates/xpr-core" }
+xpr-data = { path = "A:/pkmn_yellow_xp_router/rust/crates/xpr-data", features = ["embed-data"] }
+xpr-engine = { path = "A:/pkmn_yellow_xp_router/rust/crates/xpr-engine" }

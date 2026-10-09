@@ -13,6 +13,7 @@ path = "src/main.rs"
 emu.workspace = true
 strategy.workspace = true
 sim.workspace = true
+route.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true

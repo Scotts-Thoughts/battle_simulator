@@ -90,6 +90,7 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
 | `battlesim battles --replay R [--save DIR]` | Every trainer battle in a Super Shuckie replay, any game (trainer, name, major-battle category, when, party); `--save` also writes each battle's start state into DIR. |
+| `battlesim route --state S --route R [--nth K] [--out F] [--runs N] [--threads T] [--seed X]` | Set a battle up from an XP router route (see *Routes from the XP router* below): finds the route's battle against this party (the *K*th with it), shows your Pokémon as the route has it there and what that changes, and prints the strategy written from the route's plan (`--out` saves it). `--runs` also runs it, with your Pokémon changed as the route has it. |
 | `battlesim from-replay --replay R --trainer N [--nth K] --out S` | A save state at the start of the battle against trainer *N* as `battles` lists it (a number, or `CLASS:ID` on the Game Boy; the *K*th if you fought them more than once), exactly as you played up to it: your party, items and levels, the trainer's real party. Then `inspect`/`run` it like any state. |
 
 `--rom`, `--sym` and `--boot-rom` override the default paths on this PC (the ROMs in
@@ -116,9 +117,10 @@ belong to. The last state and strategy reopen on launch, and run settings are re
 up within a second; if there are unsaved edits in the app too, it asks which to keep. Any game's
 state can be opened; the game is recognized from it.
 
-1. **Load**: browse for a save state (it loads as soon as it is picked), a replay, a strategy or
-   a bundle, or drop any of them anywhere on the window; recent save states and strategies are
-   one click. ROM, symbols, boot ROM, opener and text speed are in Settings (blank = found
+1. **Load**: browse for a save state (it loads as soon as it is picked), a replay, a route, a
+   strategy or a bundle, or drop any of them anywhere on the window; recent save states and
+   strategies are one click. **Open route…** (under the replay) reads an XP router route; it
+   reopens on the next launch (see *Routes from the XP router* below). ROM, symbols, boot ROM, opener and text speed are in Settings (blank = found
    automatically) and only matter for another build.
 2. **Configure**: the battle on the left, your Pokémon on the right. The battle is the loaded
    save state's, or one picked from a replay's battles; under it the trainer's party, each with
@@ -168,7 +170,8 @@ state can be opened; the game is recognized from it.
    have are listed with a one-click **Remove**. Both sides edit the same text; comments at the
    top of the file are kept.
 4. **Test**: how many battles, RNG, seed, threads and turbo, with **Run** and **+ Queue**; under
-   them, **Compare variants** and **Across levels** (see *Variants* below).
+   them, **Compare variants**, **Across levels** (see *Variants* below) and **Test route** (see
+   *Routes from the XP router*).
 5. **Results**: the win rate and interval, counts, how long wins and losses last (frames, average
    and median, and the average at 4x speed), losses by enemy and by cause, HP left after wins and
    interrupt counts; **Level-ups**: each way your Pokémon levelled up (the level, the enemy whose
@@ -291,6 +294,40 @@ about the BIOS hash, though it still plays).
 `battlesim-gui --state S --strategy F` opens with both loaded; `battlesim replay ... --watch`
 opens the viewer directly.
 
+## Routes from the XP router (`route`)
+
+A route from the XP router (`A:\pkmn_yellow_xp_router`; its routes are in the router's data folder,
+`saved_routes`) is read by the router's own engine, linked in, so your Pokémon at each trainer
+battle is exactly what the router shows for it: species, level, experience, moves, DVs or IVs,
+stat experience or EVs, held item and ability (any game the router knows, custom gens included).
+With it comes what a strategy can use of the router's plan for each enemy Pokémon: how many times
+each setup move is used against it (the stat stage setup, and the older routes' setup before the
+fight), and the highlighted moves in their order (routes saved with move highlights).
+
+Open the replay of the run first (its battles give the save states), then the route.
+
+- **2 Configure** shows the route's battle for the loaded one (the replay's battles are matched to
+  the route's in order, so a battle fought again is the same one; a save state on its own is
+  matched by the trainer's party, and a party at other levels is marked), your Pokémon and the plan
+  as the route has them. **Set from route** puts both into a variant named "Route" (made if there
+  is none; the others are kept): your Pokémon changed as the route has it (see *Changing your
+  Pokémon*), and a strategy with a section per enemy Pokémon: its setup moves (`Move xN`), then its
+  highlighted moves in order, then `best`, the best attack each turn (see *Strategy language*). A
+  move the route has that your Pokémon does not know here is left out, with a note. **Pokémon
+  only** changes just your Pokémon, in the variant being edited.
+- **Test route** on 4 Test runs every battle of the replay that is in the route (**Test all
+  battles**), or only the major ones (**Test major battles**: rivals, gym leaders, the Elite Four,
+  champions, bosses and admins), each a set number of times, with your Pokémon as the route has it
+  there. Each battle runs its current variant's strategy; one with no variants gets the strategy
+  Set from route would write. A battle fought more than once runs once (its last attempt). The
+  table lists each battle with its strategy, win rate and interval and what beats it most, and the
+  line above it how many were won at least 95% of the time and the hardest ones; each battle's runs
+  are kept under History (**Results** opens them). The last test is kept between launches.
+
+What a route does not say stays as the save state has it: the nature (it comes from the
+personality value), the form, and the PP left (a move is given its full PP with the route's PP
+Ups). A different species (the route's Pokémon evolved at another time) is refused.
+
 ## Changing your Pokémon (`sim::edit`)
 
 The change goes where the game copies your Pokémon's battle data from: the party (in Generation
@@ -350,6 +387,7 @@ resumes where it left off.
 | Step | Meaning |
 |---|---|
 | `Move` | Use once. As a section's last step it repeats until the enemy faints. |
+| `best` | In place of a move, anywhere one goes (steps, `when` lines, `fallback:`): the best attack this turn, worked out from the battle as it stands (see *The best attack* below). `Curse x2, best`. In the app: "+ best" on each card, and "best" in every move list. |
 | `Move xN` | Use N times (counted when chosen, so a fully paralyzed turn still counts; use `to +N` when the stage is what matters). |
 | `Move until <condition>` | Repeat until the condition holds; skipped if it already does. |
 | `Move until KO` | Explicit form of the last-step rule. |
@@ -398,9 +436,33 @@ when chosen, even if it misses. To retry until it works, write
 last move and there is nothing to pick, so `Mimic(Move)` is an error there. Use
 `when foe.last_move == Leer: Mimic`.
 
+**The best attack** (`best`). Each turn, every usable move of yours is weighed with the damage
+calculator, roll by roll, on the battle as it stands (stat stages, screens, weather, items,
+abilities), with its chance to connect (accuracy and the accuracy and evasion stages; Swift and the
+like never miss; Thunder in rain), its priority, and what it costs:
+
+1. When the enemy can knock you out this turn (any of its moves, its highest roll), the move most
+   likely to knock it out first: its chance to KO this turn (connecting and rolling enough), in
+   full when it moves first (higher priority, or the same priority and faster; half on a speed
+   tie), at half when it moves second.
+2. Otherwise, or when no move can KO this turn, the move that knocks the enemy out in the fewest
+   turns on average: worked out exactly over the damage rolls, the number of hits of a multi-hit
+   move and the miss chance, choosing the best move again after every hit, and counting the turn a
+   two-turn move charges (Solar Beam outside sun, Fly, Dig, Sky Attack, ...) and the turn after a
+   hit that leaves the enemy standing spent recharging (Hyper Beam and the like).
+3. Ties go to the higher chance to KO this turn, then the surer move, the higher priority, the
+   more damage a turn, the more PP left, the earlier slot.
+
+Never picked: Explosion and Self-Destruct (your Pokémon fainting loses the run), Focus Punch, Fake
+Out and Last Resort, Dream Eater on an enemy that is awake, Snore while awake, a move whose recoil
+could knock you out (unless every attack would), and moves the calculator cannot predict (Counter,
+Bide, Psywave in Generation 1, ...). Critical hits are not counted (every move alike). With no
+attack usable, `best` is skipped like a move with no PP.
+
 **Unusable moves.** If the planned move has no PP or is disabled (or, in Generation 3, the game
 would refuse it: Taunt, Torment, Encore, Imprison, a Choice Band lock), the next usable step's
-move is used for that turn, then `fallback: Move` if the section has one, then any usable move.
+move is used for that turn, then `fallback: Move` if the section has one, then the best attack
+(`best`), then any usable move.
 The run records it, and the report counts such runs. With no move usable at all the game uses
 Struggle; the turn log shows Struggle for those turns. A run also records the turn your Pokémon
 first had no damaging move with PP left and the turn it first used Struggle: the run list marks a
@@ -675,6 +737,10 @@ Details: `docs/verification.md`.
   the `libcore.a`/`libteakra.a` in `A:\Programs\supershuckie\build\melonDS` (or
   `SUPERSHUCKIE_BUILD_DIR`) and the C++ runtime. Super Shuckie's replay reader
   (`supershuckie-replay-recorder`) is used by path the same way.
+- The XP router's engine (`xpr-core`, `xpr-data`, `xpr-engine`) by path from
+  `A:\pkmn_yellow_xp_router\rust\crates`, with its game data built in (`embed-data`), so the
+  router's own code works out a route's Pokémon at each battle; custom gens are read from the
+  router's data folder (its `config.json`'s `user_data_location`).
 
 ### Running on another PC
 
@@ -703,7 +769,9 @@ crates/
   gen4/      Platinum/HeartGold/SoulSilver: the DS ROM's file system (NARC, overlays, backward LZ), message
              banks, overlay-aware symbol list, ROM tables, Pokémon data, battle state, damage
              calculator, fixture builder
-  strategy/  .strat parser, syntax tree, printer, validator, executor (no emulator dependency)
+  strategy/  .strat parser, syntax tree, printer, validator, executor, `best` (no emulator
+             dependency)
+  route/     XP router routes: read by the router's engine; a battle's Pokémon and strategy
   sim/       the Backend trait and one backend per generation, battle driver, opening/snapshot,
              parallel runner, statistics, calibration, Super Shuckie replays
   cli/       battlesim

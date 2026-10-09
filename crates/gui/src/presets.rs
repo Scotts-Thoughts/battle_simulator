@@ -45,7 +45,8 @@ impl Preset {
     /// The moves of mine it uses that this Pokémon can't (not its own, nor one Mimic can copy).
     pub fn missing_moves(&self, ctx: &FormCtx) -> Vec<String> {
         let Ok(sec) = self.section(&Target::Default) else { return vec![] };
-        let knows = |n: &str| ctx.my_moves.iter().chain(&ctx.mimic_moves).any(|m| m.eq_ignore_ascii_case(n));
+        // `best` is whichever attack is best, so any Pokémon has it.
+        let knows = |n: &str| strategy::ast::is_best(n) || ctx.my_moves.iter().chain(&ctx.mimic_moves).any(|m| m.eq_ignore_ascii_case(n));
         let mut out: Vec<String> = Vec::new();
         let used = sec.steps.iter().flat_map(|s| s.moves()).chain(sec.interrupts.iter().filter(|i| !i.off).map(|i| &i.action)).chain(sec.fallback.as_ref());
         for m in used {

@@ -46,12 +46,16 @@ impl FormCtx {
         out
     }
 
-    /// The moves a step can use: mine, then those Mimic can copy.
+    /// The moves a step can use: mine, then those Mimic can copy, then `best` (the best attack
+    /// each turn).
     pub fn move_options(&self) -> Vec<String> {
-        self.my_moves.iter().chain(&self.mimic_moves).cloned().collect()
+        self.my_moves.iter().chain(&self.mimic_moves).cloned().chain(std::iter::once("best".to_string())).collect()
     }
 
     fn kind(&self, mv: &MoveRef) -> MoveKind {
+        if strategy::ast::is_best(&mv.name) {
+            return MoveKind::Damaging;
+        }
         self.my_moves
             .iter()
             .zip(&self.my_kinds)

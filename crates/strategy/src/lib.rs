@@ -4,6 +4,7 @@
 //! and execution through [`exec::BattleView`].
 
 pub mod ast;
+pub mod best;
 pub mod exec;
 pub mod parse;
 pub mod print;

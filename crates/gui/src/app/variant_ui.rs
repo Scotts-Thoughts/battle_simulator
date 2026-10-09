@@ -381,7 +381,11 @@ impl App {
     /// Why nothing can be compared now (something else is running, no battle), if so.
     fn compare_busy(&self) -> Option<&'static str> {
         if let Some(c) = &self.compare {
-            Some(if c.kind == Kind::Levels { "levels are being tested" } else { "a comparison is running" })
+            Some(match c.kind {
+                Kind::Levels => "levels are being tested",
+                Kind::Route => "the route is being tested",
+                Kind::Variants => "a comparison is running",
+            })
         } else if self.job.is_some() {
             Some("a run is in progress")
         } else if self.queue_running || self.queue_job.is_some() {
@@ -447,7 +451,7 @@ impl App {
             .map(|level| {
                 let mut spec = spec.clone();
                 spec.mon = Some(at_level(&game, &base, level)).filter(|c| Some(c) != lead.as_ref());
-                compare::Entry { id: level as u64, name: format!("Level {level}"), spec }
+                compare::Entry { id: level as u64, name: format!("Level {level}"), spec, route: None }
             })
             .collect();
         let n = entries.len();
@@ -475,7 +479,7 @@ impl App {
                 spec.mon = v.mon.clone();
                 spec.runs = until.most();
                 spec.use_ci = false;
-                compare::Entry { id: v.id, name: v.name.clone(), spec }
+                compare::Entry { id: v.id, name: v.name.clone(), spec, route: None }
             })
             .collect();
         let n = entries.len();
@@ -495,6 +499,10 @@ impl App {
         self.compare = None;
         self.last_scan = None;
         match result {
+            Ok(f) if kind == Kind::Route => {
+                self.say(f.comparison.verdict.clone());
+                self.finish_route_test(f.comparison);
+            }
             Ok(f) => {
                 let verdict = f.comparison.verdict.clone();
                 let apply = |s: &mut variants::VariantSet| {
@@ -518,7 +526,14 @@ impl App {
                 }
                 self.say(verdict);
             }
-            Err(e) => self.say(format!("The {} did not finish: {e:#}", if kind == Kind::Levels { "test across levels" } else { "comparison" })),
+            Err(e) => {
+                let what = match kind {
+                    Kind::Levels => "test across levels",
+                    Kind::Route => "route test",
+                    Kind::Variants => "comparison",
+                };
+                self.say(format!("The {what} did not finish: {e:#}"));
+            }
         }
     }
 
@@ -896,8 +911,15 @@ impl App {
     pub(super) fn compare_status(&self, ui: &mut egui::Ui) -> bool {
         let Some(c) = &self.compare else { return false };
         let live = c.live.lock().unwrap().clone();
-        let levels = c.kind == Kind::Levels;
-        ui.label(egui::RichText::new(if levels { "Testing levels" } else { "Comparing" }).strong());
+        let levels = c.kind != Kind::Variants;
+        ui.label(
+            egui::RichText::new(match c.kind {
+                Kind::Levels => "Testing levels",
+                Kind::Route => "Testing the route",
+                Kind::Variants => "Comparing",
+            })
+            .strong(),
+        );
         let done: u64 = live.rows.iter().map(|r| r.done).sum();
         let total = live.most * live.rows.iter().filter(|r| r.error.is_none()).count() as u64;
         ui.add_sized([160.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::ACCENT).corner_radius(255));
@@ -1089,7 +1111,7 @@ fn same_but_level(a: &MonConfig, b: &MonConfig) -> bool {
 }
 
 /// A win rate as a bar, with its 95% CI as a line across it.
-fn rate_bar(ui: &mut egui::Ui, r: &VariantResult) {
+pub(super) fn rate_bar(ui: &mut egui::Ui, r: &VariantResult) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(140.0, 10.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 3.0, theme::RAISED);
@@ -1100,7 +1122,7 @@ fn rate_bar(ui: &mut egui::Ui, r: &VariantResult) {
 }
 
 /// A running comparison's numbers: what it is doing, how far along, and each row so far.
-fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, elapsed: Duration, stopping: bool) {
+pub(super) fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, elapsed: Duration, stopping: bool) {
     ui.horizontal(|ui| {
         ui.spinner();
         ui.label(egui::RichText::new(if stopping { "Stopping…".to_string() } else { live.phase.clone() }).strong());

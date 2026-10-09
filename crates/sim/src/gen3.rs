@@ -91,6 +91,8 @@ impl Gen3 {
                     // Generation 3 stores accuracy in percent (0: never misses by accuracy).
                     accuracy: if m.accuracy == 0 { 100 } else { m.accuracy },
                     pp: m.pp,
+                    priority: m.priority,
+                    sure_hit: m.accuracy == 0,
                     effect: m.effect as u16,
                     variable_power: variable.contains(&m.effect),
                 })

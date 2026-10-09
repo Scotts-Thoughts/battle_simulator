@@ -186,6 +186,14 @@ impl MoveRef {
     }
 }
 
+/// The id `best` resolves to: not a move, but "the move [`crate::best`] picks this turn".
+pub const BEST: u16 = u16::MAX;
+
+/// Whether a move name is `best` (the move picked each turn from the battle as it stands).
+pub fn is_best(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("best")
+}
+
 /// Whether a move is Mimic, by name.
 pub fn is_mimic(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("mimic")

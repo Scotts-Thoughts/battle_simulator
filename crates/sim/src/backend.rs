@@ -618,6 +618,19 @@ pub trait Backend: Send + Sync {
     fn new_game(&self, kind: MachineKind) -> Result<Vec<u8>>;
     /// Power on with battery save data and continue until the player stands in the overworld.
     fn continue_save(&self, sav: &[u8]) -> Result<Vec<u8>>;
+    /// The cartridge's battery save data as `m` holds it now: what survives a power cycle.
+    fn battery(&self, m: &dyn Machine) -> Vec<u8>;
+    /// Power a `kind` machine on with battery save data (Super Shuckie's reset) and continue as
+    /// [`Backend::continue_save`] does: the state once the player can act, and the frames from
+    /// power-on to the first frame they could.
+    fn continue_timed(&self, kind: MachineKind, sav: &[u8]) -> Result<(Vec<u8>, u64)>;
+    /// The buttons that open the overworld's start menu, the likeliest first.
+    fn start_menu_buttons(&self) -> &'static [Buttons] {
+        &[Buttons::START]
+    }
+    /// Whether a won battle's "<player> defeated <trainer>!" message is printed in full: with
+    /// accurate time accounting a win is played until then.
+    fn win_text_done(&self, m: &dyn Machine) -> bool;
     /// From an overworld state: set up the party and badges and queue a trainer battle, so the
     /// battle starts by itself (the opener's presses are harmless); the resulting state.
     fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>>;
@@ -677,6 +690,12 @@ pub trait Backend: Send + Sync {
 /// left to play (the state was saved after the send-out).
 pub const PATCHED_NOTE: &str =
     "your Pokémon was already sent out in this state, so its battle data was changed directly; an ability that acts on entry did not act";
+
+/// Whether a message box's text is the whole of a won battle's "<player> defeated <trainer>!"
+/// ("<trainer> was defeated!" in Crystal): the words are there and the closing "!" is drawn.
+pub fn defeated_text_done(text: &str) -> bool {
+    text.contains("defeated") && text.trim_end().ends_with('!')
+}
 
 /// The status a strategy condition compares against.
 pub fn status_name(s: StatusKind) -> &'static str {

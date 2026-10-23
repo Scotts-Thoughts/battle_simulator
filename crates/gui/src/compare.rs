@@ -13,7 +13,7 @@ use crate::app::{PathOverrides, load_game_and_state, result_meta};
 use crate::library::{self, TestSpec};
 use crate::variants::{self, CompareRow, Comparison, VariantResult};
 use anyhow::Result;
-use sim::driver::{Driver, Outcome, RunConfig, RunRecord};
+use sim::driver::{Driver, Outcome, RunRecord};
 use sim::game::Game;
 use sim::runner::{Progress, Runner, StopRule};
 use std::path::PathBuf;
@@ -176,7 +176,7 @@ fn load(spec: &TestSpec, game: Option<Arc<Game>>) -> Result<(Arc<Game>, Arc<sim:
         .filter(|b| !b.trim().is_empty())
         .map(|b| emu::Buttons::parse(b.trim()).ok_or_else(|| anyhow::anyhow!("unknown opener button `{b}`")))
         .collect::<Result<Vec<_>>>()?;
-    load_game_and_state(paths, game, spec.state.clone(), spec.fast, opener, spec.mon.clone())
+    load_game_and_state(paths, game, spec.state.clone(), spec.fast_text(), opener, spec.mon.clone())
 }
 
 fn finish(spec: TestSpec, game: Option<Arc<Game>>) -> Result<Ready> {
@@ -213,8 +213,9 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
         _ => {}
     }
     let spec0 = &entries[0].spec;
-    let round = round_size(spec0.threads.max(1));
     let most = until.most();
+    // A levels test never stops early, so each level runs all its battles in one pass.
+    let round = if kind == Kind::Levels { most } else { round_size(spec0.threads.max(1)) };
     let mut records: Vec<Vec<RunRecord>> = vec![Vec::new(); entries.len()];
     let mut done_each = 0u64;
     let mut rounds = 0u32;
@@ -229,13 +230,12 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
                 break 'rounds;
             }
             let spec = &r.spec;
-            let turbo = spec.turbo && r.game.backend.turbo_supported();
             let driver = Driver {
                 game: &r.game,
                 strategy: &r.strategy,
                 snapshot: &r.prepared.snapshot,
                 machine: r.prepared.machine,
-                config: RunConfig { rng: spec.mode(), keep_log: true, turbo, ..Default::default() },
+                config: spec.run_config(&r.game),
                 master_seed: spec.seed,
             };
             let runner = Runner { driver: &driver, threads: spec.threads.max(1), stop: StopRule { max_runs: batch, until_ci: None, first: done_each } };
@@ -285,7 +285,8 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
                 Kind::Route => "route",
                 Kind::Variants => "compare",
             };
-            let meta = result_meta(&spec, source, &summary, records[i].len() as u64, started.elapsed().as_secs_f64());
+            let mut meta = result_meta(&spec, source, &summary, records[i].len() as u64, started.elapsed().as_secs_f64());
+            meta.opening_frames = r.prepared.opening_frames;
             let dir = library::save_result(&meta, &records[i]).unwrap_or_default();
             let res = VariantResult::from_summary(&summary, &records[i], spec.settings_text(), dir, &r.spec.strategy, r.spec.mon.as_ref());
             results.push((e.id, res.clone()));

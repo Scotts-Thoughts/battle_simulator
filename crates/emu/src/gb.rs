@@ -335,6 +335,11 @@ impl Emulator {
         self.gb.load_sram(sram);
     }
 
+    /// The battery save data as it stands (the cartridge RAM, then the clock where there is one).
+    pub fn sram(&self) -> Vec<u8> {
+        self.gb.save_sram()
+    }
+
     pub fn model(&self) -> Model {
         self.model
     }

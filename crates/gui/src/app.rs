@@ -34,6 +34,7 @@ use crate::prefs::{self, Prefs};
 use crate::presets::{self, Preset};
 use crate::replays::{self, ReplayView};
 use crate::report::{self, Reporter};
+use crate::reset_times::{self, ResetTime};
 use crate::sprites;
 use crate::theme;
 use crate::variants::{self, VariantResult, VariantSet};
@@ -53,6 +54,7 @@ use std::time::{Duration, Instant, SystemTime};
 use strategy::Strategy;
 use strategy::ast::{Section, Target};
 
+mod roms_ui;
 mod route_ui;
 mod variant_ui;
 
@@ -105,10 +107,29 @@ struct Job {
     turbo: bool,
     seed: u64,
     started: Instant,
+    /// Frames from the save state to the top of turn 1, as prepared for the run.
+    opening_frames: u64,
     /// The test as it was when Run was pressed, saved with the results.
     spec: TestSpec,
     /// The variant it ran (its save state and id), to keep the numbers with it.
     variant: Option<(String, u64)>,
+}
+
+/// Measuring a save state's reset for accurate time accounting (`sim::reset::measure`).
+struct ResetJob {
+    /// The save state's SHA-1.
+    hash: String,
+    /// The step it is on, for Results.
+    step: Arc<Mutex<String>>,
+    cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<anyhow::Result<sim::reset::ResetTiming>>>,
+}
+
+/// What Results asks of the reset time.
+enum ResetAction {
+    /// Seconds typed in; `None` clears them (back to the measured time).
+    Type(Option<f64>),
+    Measure,
 }
 
 /// The queue's current test, loading and running on its own thread with its own copy of
@@ -260,6 +281,12 @@ pub struct App {
     seed: u64,
     mode: RngMode,
     turbo: bool,
+    /// Accurate time accounting: battles timed as played, and the expected time to win shown.
+    accurate_time: bool,
+    /// The reset time of the save state on Results (its SHA-1 and what is kept for it), and the
+    /// measuring of one.
+    reset_time: Option<(String, ResetTime)>,
+    reset_job: Option<ResetJob>,
     job: Option<Job>,
     results: Option<Results>,
     history: Vec<HistoryEntry>,
@@ -329,6 +356,8 @@ pub struct App {
     /// The last route test (4 Test), or the one running.
     route_test: Option<route_ui::RouteTest>,
     route_matches: route_ui::MatchCache,
+    /// The ROM library and the hack wizard (`roms_ui`).
+    roms: roms_ui::RomsState,
 }
 
 impl App {
@@ -375,6 +404,9 @@ impl App {
             seed: prefs.seed,
             mode: if prefs.ideal { RngMode::Ideal } else { RngMode::Authentic },
             turbo: prefs.turbo,
+            accurate_time: prefs.accurate_time,
+            reset_time: None,
+            reset_job: None,
             job: None,
             results: None,
             history: Vec::new(),
@@ -418,6 +450,7 @@ impl App {
             route_error: None,
             route_test: route_ui::load_last_test(),
             route_matches: Default::default(),
+            roms: roms_ui::RomsState::start(),
             prefs,
         }
     }
@@ -511,6 +544,7 @@ impl App {
         self.prefs.ideal = self.mode == RngMode::Ideal;
         self.prefs.turbo = self.turbo;
         self.prefs.fast = self.fast;
+        self.prefs.accurate_time = self.accurate_time;
         self.prefs.threads = self.threads;
         self.prefs.seed = self.seed;
         self.prefs.show_text = self.show_text;
@@ -540,7 +574,7 @@ impl App {
         };
         let paths = self.overrides();
         let game = self.game.clone();
-        let (state, fast, mon) = (self.state.trim().to_owned(), self.fast, self.mon.clone());
+        let (state, fast, mon) = (self.state.trim().to_owned(), self.fast && !self.accurate_time, self.mon.clone());
         let handle = std::thread::spawn(move || load_game_and_state(paths, game, state, fast, opener, mon));
         self.loading = Some(Loading { handle: Some(handle) });
     }
@@ -627,6 +661,7 @@ impl App {
         let summary = sim::stats::summarize(&game, &strategy, &records);
         let (mode, turbo, seed, elapsed) = (meta.spec.mode(), meta.spec.turbo, meta.spec.seed, meta.elapsed);
         self.results = Some(Results { meta: meta.clone(), records, summary, strategy, mode, turbo, seed, elapsed });
+        self.refresh_reset_time();
         self.selected = None;
         self.foe_filter = None;
         self.screen = Screen::Results;
@@ -805,6 +840,7 @@ impl App {
             turbo: self.turbo,
             threads: self.threads,
             fast: self.fast,
+            accurate_time: self.accurate_time,
             opener: self.opener.clone(),
             rom: self.rom.trim().to_owned(),
             sym: self.sym.trim().to_owned(),
@@ -833,6 +869,7 @@ impl App {
         self.turbo = spec.turbo;
         self.threads = spec.threads.max(1);
         self.fast = spec.fast;
+        self.accurate_time = spec.accurate_time;
         self.opener = if spec.opener.trim().is_empty() { "a".into() } else { spec.opener.clone() };
         self.rom = spec.rom.clone();
         self.sym = spec.sym.clone();
@@ -1036,7 +1073,8 @@ impl App {
         let progress = Arc::new(Mutex::new(Progress::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (pr, ca, st) = (progress.clone(), cancel.clone(), s.clone());
-        let turbo = self.turbo && game.backend.turbo_supported();
+        let config = spec.run_config(&game);
+        let (turbo, opening_frames) = (config.turbo, p.opening_frames);
         let (runs, threads, seed, mode) = (self.runs, self.threads, self.seed, self.mode);
         let until_ci = self.use_ci.then_some(self.ci);
         let handle = std::thread::spawn(move || {
@@ -1045,14 +1083,193 @@ impl App {
                 strategy: &st,
                 snapshot: &p.snapshot,
                 machine: p.machine,
-                config: RunConfig { rng: mode, keep_log: true, turbo, ..Default::default() },
+                config,
                 master_seed: seed,
             };
             let runner = Runner { driver: &driver, threads, stop: StopRule { max_runs: runs, until_ci, first: 0 } };
             runner.run(&ca, &|p: &Progress| *pr.lock().unwrap() = p.clone())
         });
         let variant = self.active_variant().map(|v| (self.state.trim().to_owned(), v.id));
-        self.job = Some(Job { progress, cancel, handle: Some(handle), max_runs: runs, strategy: s, mode, turbo, seed, started: Instant::now(), spec, variant });
+        self.job = Some(Job { progress, cancel, handle: Some(handle), max_runs: runs, strategy: s, mode, turbo, seed, started: Instant::now(), opening_frames, spec, variant });
+    }
+
+    /// The reset time for the save state on Results (with accurate time accounting): what is
+    /// kept for it, and measuring it if nothing is.
+    fn refresh_reset_time(&mut self) {
+        let Some(r) = self.results.as_ref().filter(|r| r.meta.spec.accurate_time) else { return };
+        let state = r.meta.spec.state.clone();
+        let hash = variants::state_hash(&state);
+        if hash.is_empty() {
+            self.reset_time = None;
+            return;
+        }
+        if self.reset_time.as_ref().is_none_or(|(h, _)| *h != hash) {
+            self.reset_time = Some((hash.clone(), reset_times::get(&hash).unwrap_or_default()));
+        }
+        let kept = &self.reset_time.as_ref().unwrap().1;
+        let nothing = kept.measured.is_none() && kept.typed.is_none() && kept.error.is_none();
+        if nothing && self.reset_job.as_ref().is_none_or(|j| j.hash != hash) {
+            self.measure_reset(&hash, &state, &r.meta.spec.opener.clone());
+        }
+    }
+
+    /// Measure the reset of the save state at `state` on a background thread.
+    fn measure_reset(&mut self, hash: &str, state: &str, opener: &str) {
+        let Some(game) = self.game.clone() else { return };
+        if let Some(j) = &self.reset_job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        let opener: Vec<emu::Buttons> = opener.split(',').filter_map(|b| emu::Buttons::parse(b.trim())).collect();
+        let opener = if opener.is_empty() { vec![emu::Buttons::A] } else { opener };
+        let step = Arc::new(Mutex::new(String::from("starting")));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (st, ca, path) = (step.clone(), cancel.clone(), state.to_owned());
+        let handle = std::thread::spawn(move || {
+            let bytes = sim::read_state(Path::new(&path))?;
+            sim::reset::measure(&game, &bytes, &opener, &|s| *st.lock().unwrap() = s.to_owned(), &ca)
+        });
+        self.reset_job = Some(ResetJob { hash: hash.to_owned(), step, cancel, handle: Some(handle) });
+    }
+
+    fn poll_reset_time(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.reset_job.as_mut() else { return };
+        if !job.handle.as_ref().is_some_and(|h| h.is_finished()) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+        let result = job.handle.take().unwrap().join().unwrap_or_else(|_| Err(anyhow::anyhow!("measuring crashed")));
+        let hash = std::mem::take(&mut job.hash);
+        let cancelled = job.cancel.load(Ordering::Relaxed);
+        self.reset_job = None;
+        if cancelled {
+            return;
+        }
+        let mut kept = reset_times::get(&hash).unwrap_or_default();
+        match result {
+            Ok(t) => (kept.measured, kept.error) = (Some(t), None),
+            Err(e) => kept.error = Some(format!("{e:#}")),
+        }
+        reset_times::put(&hash, &kept);
+        if let Some((h, k)) = self.reset_time.as_mut()
+            && *h == hash
+        {
+            *k = kept;
+        }
+    }
+
+    fn reset_action(&mut self, action: ResetAction) {
+        let Some((hash, kept)) = self.reset_time.as_mut() else { return };
+        match action {
+            ResetAction::Type(v) => {
+                kept.typed = v;
+                reset_times::put(hash, kept);
+            }
+            ResetAction::Measure => {
+                let hash = hash.clone();
+                if let Some(r) = &self.results {
+                    let (state, opener) = (r.meta.spec.state.clone(), r.meta.spec.opener.clone());
+                    self.measure_reset(&hash, &state, &opener);
+                }
+            }
+        }
+    }
+
+    /// Results' expected time to win: from the win rate, how long won and lost battles last,
+    /// the first attempt's opening and the reset (see `sim::reset::expected_time`).
+    fn time_to_win_ui(&self, ui: &mut egui::Ui, r: &Results, action: &mut Option<ResetAction>) {
+        theme::card().inner_margin(egui::Margin::symmetric(20, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::caption(ui, &format!("Expected time to win · at {}x, losses and resets included", sim::reset::PLAY_SPEED));
+            if !r.meta.spec.accurate_time {
+                ui.label(
+                    egui::RichText::new("Turn on accurate time accounting in the run settings and run again: battles are then timed as you play them, and the reset measured.")
+                        .color(theme::MUTED),
+                );
+                return;
+            }
+            let kind = self.prepared.as_ref().map(|p| p.machine).or_else(|| self.game.as_ref().map(|g| g.default_machine_kind()));
+            let fps = kind.map_or(FRAMES_PER_SECOND, sim::reset::frame_rate);
+            let secs = |frames: f64| frames / fps / sim::reset::PLAY_SPEED;
+            let mean = |o: Outcome| sim::stats::mean_frames(&r.records, o).map(secs);
+            let (win, loss) = (mean(Outcome::Win), mean(Outcome::Loss));
+            let opening = secs(r.meta.opening_frames as f64);
+            let kept = self.reset_time.as_ref().map(|(_, k)| k.clone()).unwrap_or_default();
+            let measuring = self.reset_job.as_ref().map(|j| j.step.lock().unwrap().clone());
+            let reset = kept.seconds();
+            ui.horizontal_wrapped(|ui| {
+                let expected = reset.and_then(|reset| sim::reset::expected_time(r.summary.win_rate, opening, win.unwrap_or(0.0), loss.unwrap_or(0.0), reset));
+                match expected {
+                    Some(t) => {
+                        ui.label(egui::RichText::new(clock(t.mean)).size(30.0).strong().color(theme::ACCENT));
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("{:.1} attempts on average · half the time within {} · 9 in 10 within {}", t.attempts, clock(t.median), clock(t.p90)))
+                                .color(theme::TEXT2),
+                        );
+                    }
+                    None if r.summary.wins == 0 => {
+                        ui.label(egui::RichText::new("never: no battle was won").size(18.0).strong().color(theme::BAD));
+                    }
+                    None if measuring.is_some() => {
+                        ui.add(egui::Spinner::new());
+                        ui.label(egui::RichText::new("measuring the reset…").color(theme::MUTED));
+                    }
+                    None => {
+                        ui.label(egui::RichText::new("needs the reset time (below)").size(18.0).strong().color(theme::WARN));
+                    }
+                }
+            });
+            let part = |x: Option<f64>| x.map_or("-".to_string(), clock_tenths);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Each attempt: {} to win, {} to lose; each loss then a reset of {}. The first attempt's opening: {}.",
+                    part(win),
+                    part(loss),
+                    part(reset),
+                    clock_tenths(opening)
+                ))
+                .size(12.5)
+                .color(theme::MUTED),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Reset").strong());
+                if let Some(step) = &measuring {
+                    ui.add(egui::Spinner::new());
+                    ui.label(egui::RichText::new(format!("measuring: {step}")).color(theme::MUTED));
+                    return;
+                }
+                let in_battle = kept.error.as_deref().is_some_and(|e| e.contains(sim::reset::IN_BATTLE));
+                if let Some(m) = &kept.measured {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "measured {} (power on to CONTINUE {}, then talking to the trainer to the first turn {})",
+                            clock_tenths(secs(m.reset_frames as f64)),
+                            clock_tenths(secs(m.continue_frames as f64)),
+                            clock_tenths(secs(m.talk_frames as f64))
+                        ))
+                        .color(theme::TEXT2),
+                    )
+                    .on_hover_text("Saved in front of the trainer, the console reset, the title screen and CONTINUE pressed through, the trainer talked to and the battle's opening played: in the game, once");
+                } else if in_battle {
+                    ui.label(egui::RichText::new("this save state was made in the battle, so it cannot be measured: type how long a reset takes you, from power on to the battle's first turn").color(theme::MUTED));
+                } else if let Some(e) = &kept.error {
+                    ui.label(egui::RichText::new(format!("could not be measured: {e}")).color(theme::WARN));
+                }
+                let mut typed = kept.typed.unwrap_or_else(|| reset.unwrap_or(0.0));
+                let label = if kept.measured.is_some() { "your own" } else { "seconds" };
+                ui.label(egui::RichText::new(label).color(theme::MUTED));
+                let field = ui.add(egui::DragValue::new(&mut typed).range(0.0..=3600.0).speed(0.1).suffix(" s").max_decimals(1));
+                if field.on_hover_text("A reset as you time it, from power on to the battle's first turn: used in place of the measured one").changed() {
+                    *action = Some(ResetAction::Type(Some(typed)));
+                }
+                if kept.typed.is_some() && kept.measured.is_some() && ui.add(theme::ghost("use measured").small()).clicked() {
+                    *action = Some(ResetAction::Type(None));
+                }
+                if !in_battle && ui.add(theme::ghost("measure again").small()).on_hover_text("Measure the reset from the save state again").clicked() {
+                    *action = Some(ResetAction::Measure);
+                }
+            });
+        });
     }
 
     fn stop_job(&mut self) {
@@ -1087,6 +1304,7 @@ impl App {
             }
             let elapsed = job.started.elapsed().as_secs_f64();
             let mut meta = result_meta(&job.spec, "run", &summary, records.len() as u64, elapsed);
+            meta.opening_frames = job.opening_frames;
             if !records.is_empty() {
                 // Kept under History; written meanwhile, as there can be a lot of it.
                 if let Ok(dir) = library::new_result_dir(&meta) {
@@ -1102,6 +1320,7 @@ impl App {
                 }
             }
             self.results = Some(Results { meta, records, summary, strategy: job.strategy, mode: job.mode, turbo: job.turbo, seed: job.seed, elapsed });
+            self.refresh_reset_time();
             self.selected = None;
             self.foe_filter = None;
             self.screen = Screen::Results;
@@ -1415,6 +1634,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(egui::RichText::new("Battle Simulator").strong().size(15.0));
+                    ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).color(theme::MUTED).size(12.0));
                     ui.add_space(10.0);
 
                     // Battle context chip.
@@ -1508,6 +1728,7 @@ impl App {
     /// Battles, RNG, seed, threads and turbo: in the top bar's menu, on 4 Test and in Settings.
     fn run_settings_ui(&mut self, ui: &mut egui::Ui) {
         const PRESETS: [u64; 4] = [50, 100, 1000, 5000];
+        let mut accurate_changed = false;
         egui::Grid::new(ui.id().with("run-settings")).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(if self.use_ci { "Battles (at most)" } else { "Battles" });
             ui.horizontal(|ui| {
@@ -1576,10 +1797,27 @@ impl App {
             ui.end_row();
             ui.label("Turbo");
             let can_turbo = self.game.as_ref().is_none_or(|g| g.backend.turbo_supported());
-            ui.add_enabled(can_turbo, egui::Checkbox::new(&mut self.turbo, "cut the game's fixed delays to one frame (experimental)")).on_disabled_hover_text("Game Boy games only");
+            ui.add_enabled(can_turbo && !self.accurate_time, egui::Checkbox::new(&mut self.turbo, "cut the game's fixed delays to one frame (experimental)"))
+                .on_disabled_hover_text(if can_turbo { "off with accurate time accounting" } else { "Game Boy games only" });
+            ui.end_row();
+            ui.label("Time");
+            if ui
+                .checkbox(&mut self.accurate_time, "accurate time accounting")
+                .on_hover_text(
+                    "Time every battle as you play it and show the expected time to win on Results, losses and resets included. \
+                     The game's own text speed and animations, each win until \"defeated\" has printed, no turbo: slower to simulate.",
+                )
+                .changed()
+            {
+                accurate_changed = true;
+            }
             ui.end_row();
         });
         ui.label(egui::RichText::new("Same seed and strategy give the same battles, bit for bit.").weak().size(12.0));
+        // The battle is prepared at the game's own text speed for accurate time accounting.
+        if accurate_changed && self.fast && self.job.is_none() && !self.state.trim().is_empty() {
+            self.load_setup();
+        }
     }
 
     fn rail(&mut self, ctx: &egui::Context) {
@@ -1844,8 +2082,9 @@ impl App {
                     });
                 });
             });
-            if let Some(e) = &self.setup_error {
-                ui.colored_label(theme::BAD, e);
+            if let Some(e) = self.setup_error.clone() {
+                ui.colored_label(theme::BAD, &e);
+                self.rom_problem_actions(ui, &e);
                 if self.mon.is_some() && ui.add(theme::ghost("Undo the changes to your Pokémon")).clicked() {
                     undo_mon = true;
                 }
@@ -3138,6 +3377,7 @@ impl App {
         let mut new_seed = false;
         let mut export_json = false;
         let mut copy = false;
+        let mut reset_action: Option<ResetAction> = None;
 
         egui::ScrollArea::vertical().id_salt("results").show(ui, |ui| {
             // Where the page starts and how much of it the window shows, so the runs table can
@@ -3273,6 +3513,10 @@ impl App {
                 same.measured(ROWS * tallest_tile + GAP * (ROWS - 1.0));
             });
             same.finish(ui);
+
+            // ------------------------------------------------------------------ Time to win
+            ui.add_space(4.0);
+            self.time_to_win_ui(ui, r, &mut reset_action);
 
             // ------------------------------------------------------------------ Example runs
             if !s.examples.is_empty() {
@@ -3596,6 +3840,9 @@ impl App {
             ctx.copy_text(text);
             self.say("Summary copied to the clipboard");
         }
+        if let Some(a) = reset_action {
+            self.reset_action(a);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -3627,39 +3874,53 @@ impl App {
             ui.add_space(4.0);
             theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                self.roms_card(ui);
+            });
+            ui.add_space(4.0);
+            theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new("Starting the battle").strong().size(14.0));
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Game files").strong().size(14.0));
-                    if self.rom.trim().is_empty() && self.sym.trim().is_empty() && self.boot_rom.trim().is_empty() {
-                        theme::pill(ui, "automatic", theme::GOOD, theme::GOOD_BG);
-                    }
-                });
-                ui.label(
-                    egui::RichText::new("The game is told from the save state; its ROM and symbols are found on this PC. Fill these in only for another build (blank = automatic).")
-                        .color(theme::MUTED)
-                        .size(12.5),
-                );
-                if let Some(g) = &self.game {
-                    ui.label(egui::RichText::new(format!("Using {}: {} with {}", g.kind.title(), g.paths.rom.display(), g.paths.sym.display())).color(theme::MUTED).size(12.0));
-                }
-                egui::Grid::new("paths").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
-                    let pick = |ui: &mut egui::Ui, label: &str, value: &mut String, ext: &[&str]| {
-                        ui.label(egui::RichText::new(label).color(theme::MUTED));
-                        ui.add(egui::TextEdit::singleline(value).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                        if ui.small_button("…").clicked()
-                            && let Some(p) = rfd::FileDialog::new().add_filter(label, ext).pick_file()
-                        {
-                            *value = p.display().to_string();
-                        }
-                        ui.end_row();
-                    };
-                    pick(ui, "ROM", &mut self.rom, &["gbc", "gb", "gba"]);
-                    pick(ui, "Symbols", &mut self.sym, &["sym", "syms", "txt"]);
-                    pick(ui, "Boot ROM", &mut self.boot_rom, &["bin"]);
                     ui.label(egui::RichText::new("Opener").color(theme::MUTED));
                     ui.add(egui::TextEdit::singleline(&mut self.opener).font(egui::TextStyle::Monospace).desired_width(80.0)).on_hover_text("Buttons pressed until the battle starts, e.g. a,a,b");
-                    ui.end_row();
                 });
-                ui.checkbox(&mut self.fast, "Instant text, no animations (same outcomes, much faster)");
+                ui.add_enabled(!self.accurate_time, egui::Checkbox::new(&mut self.fast, "Instant text, no animations (same outcomes, much faster)"))
+                    .on_disabled_hover_text("off with accurate time accounting (run settings), which plays the game's own text speed and animations");
+                let set_by_hand = !(self.rom.trim().is_empty() && self.sym.trim().is_empty() && self.boot_rom.trim().is_empty());
+                egui::CollapsingHeader::new(egui::RichText::new(if set_by_hand { "Game files set by hand (in use)" } else { "Set the game files by hand" }).size(12.5).color(if set_by_hand { theme::WARN } else { theme::MUTED }))
+                    .id_salt("paths-by-hand")
+                    .default_open(set_by_hand)
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Only to force a particular ROM or symbol file for every save state; blank finds them in the ROM folders.")
+                                .color(theme::MUTED)
+                                .size(12.5),
+                        );
+                        if let Some(g) = &self.game {
+                            ui.label(egui::RichText::new(format!("Using {}: {} with {}", g.kind.title(), g.paths.rom.display(), g.paths.sym.display())).color(theme::MUTED).size(12.0));
+                        }
+                        egui::Grid::new("paths").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
+                            let pick = |ui: &mut egui::Ui, label: &str, value: &mut String, ext: &[&str]| {
+                                ui.label(egui::RichText::new(label).color(theme::MUTED));
+                                ui.add(egui::TextEdit::singleline(value).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                                if ui.small_button("…").clicked()
+                                    && let Some(p) = rfd::FileDialog::new().add_filter(label, ext).pick_file()
+                                {
+                                    *value = p.display().to_string();
+                                }
+                                ui.end_row();
+                            };
+                            pick(ui, "ROM", &mut self.rom, &sim::roms::ROM_EXTENSIONS);
+                            pick(ui, "Symbols", &mut self.sym, &["sym", "syms", "txt"]);
+                            pick(ui, "Boot ROM", &mut self.boot_rom, &["bin"]);
+                        });
+                        if set_by_hand && ui.add(theme::ghost("Clear (find them by themselves)").small()).clicked() {
+                            self.rom.clear();
+                            self.sym.clear();
+                            self.boot_rom.clear();
+                            reload = true;
+                        }
+                    });
                 if ui.add(theme::ghost("Reload the battle with these settings")).clicked() {
                     reload = true;
                 }
@@ -4208,6 +4469,21 @@ fn mean_median(mut v: Vec<u64>) -> Option<(f64, f64)> {
     Some((mean, median))
 }
 
+/// A length of time: "45 s", "3:07", "1:02:05".
+fn clock(secs: f64) -> String {
+    let s = secs.round() as u64;
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{}:{:02}", s / 60, s % 60),
+        _ => format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
+    }
+}
+
+/// A shorter length of time, to a tenth of a second under a minute: "5.5 s", "1:52".
+fn clock_tenths(secs: f64) -> String {
+    if secs < 59.95 { format!("{secs:.1} s") } else { clock(secs) }
+}
+
 /// `frames` played at four times the console's speed: "17.6 s", "1:05".
 pub(crate) fn at_4x(frames: f64) -> String {
     let secs = frames / FRAMES_PER_SECOND / 4.0;
@@ -4365,7 +4641,7 @@ pub(crate) fn load_game_and_state(paths: PathOverrides, game: Option<Arc<Game>>,
         && kind != game.kind
     {
         anyhow::bail!(
-            "the save state is for {}, but the ROM is {} ({}); clear the ROM field in Settings to pick the right one automatically",
+            "the save state is for {}, but the ROM set by hand is {} ({}); clear the game files set by hand (Settings → Starting the battle) to find the right one by itself",
             kind.title(),
             game.kind.title(),
             game.paths.rom.display()
@@ -4386,22 +4662,22 @@ fn run_queued(spec: TestSpec, game: Option<Arc<Game>>, cancel: &AtomicBool, prog
         .filter(|b| !b.trim().is_empty())
         .map(|b| emu::Buttons::parse(b.trim()).ok_or_else(|| anyhow::anyhow!("unknown opener button `{b}`")))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let (game, p) = load_game_and_state(paths, game, spec.state.clone(), spec.fast, opener, spec.mon.clone())?;
+    let (game, p) = load_game_and_state(paths, game, spec.state.clone(), spec.fast_text(), opener, spec.mon.clone())?;
     let (strategy, _) = sim::load_strategy(&spec.strategy, &game, &p.info)?;
-    let turbo = spec.turbo && game.backend.turbo_supported();
     let started = Instant::now();
     let driver = Driver {
         game: &game,
         strategy: &strategy,
         snapshot: &p.snapshot,
         machine: p.machine,
-        config: RunConfig { rng: spec.mode(), keep_log: true, turbo, ..Default::default() },
+        config: spec.run_config(&game),
         master_seed: spec.seed,
     };
     let runner = Runner { driver: &driver, threads: spec.threads.max(1), stop: StopRule { max_runs: spec.runs, until_ci: spec.use_ci.then_some(spec.ci), first: 0 } };
     let records = runner.run(cancel, &|x: &Progress| *progress.lock().unwrap() = x.clone());
     let summary = sim::stats::summarize(&game, &strategy, &records);
-    let meta = result_meta(&spec, "queue", &summary, records.len() as u64, started.elapsed().as_secs_f64());
+    let mut meta = result_meta(&spec, "queue", &summary, records.len() as u64, started.elapsed().as_secs_f64());
+    meta.opening_frames = p.opening_frames;
     if meta.battles == 0 {
         anyhow::bail!("stopped before any battle finished");
     }
@@ -4423,6 +4699,7 @@ pub(crate) fn result_meta(spec: &TestSpec, source: &str, s: &Summary, battles: u
         ci_low: s.ci_low,
         ci_high: s.ci_high,
         elapsed,
+        opening_frames: 0,
         dir: PathBuf::new(),
     }
 }
@@ -4436,6 +4713,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.poll_loading();
+        self.poll_reset_time(ctx);
         self.poll_route(ctx);
         self.apply_mon_changes(ctx);
         self.check_disk();
@@ -4525,6 +4803,7 @@ impl eframe::App for App {
         if close {
             self.viewer = None;
         }
+        self.poll_roms(ctx);
         self.drag_and_drop(ctx);
     }
 }
@@ -4553,6 +4832,31 @@ mod tests {
     }
 
     const STEPS: [Screen; 6] = [Screen::Load, Screen::Configure, Screen::Strategy, Screen::Test, Screen::Results, Screen::Save];
+
+    /// Settings (the ROM folders and the list of ROMs) and the hack wizard draw, the wizard with
+    /// a ROM picked.
+    #[test]
+    fn settings_and_hack_wizard_draw() {
+        prefs::use_temp_dir();
+        let mut app = App::new(PathOverrides::default());
+        while app.roms.busy() {
+            app.poll_roms(&egui::Context::default());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.roms.show_all = true;
+        let rom = app.roms.lib.as_ref().and_then(|l| l.entries.first()).map(|e| e.file.path.clone());
+        app.open_hack_wizard(rom.as_deref());
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.settings_screen(ui));
+                app.hack_wizard(ctx);
+            });
+        }
+        assert!(app.roms.wizard.is_some());
+    }
 
     /// The six steps draw with nothing loaded, and with a battle loaded (Red: Nidoking against
     /// the Champion), your Pokémon editable on 2 Configure.

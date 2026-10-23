@@ -43,6 +43,12 @@ pub struct RunConfig {
     pub turbo: bool,
     /// Keep every frame's button mask in the record (for replay files and playback).
     pub keep_inputs: bool,
+    /// Accurate time accounting: time each battle as it is played. A win goes on until the
+    /// "<player> defeated <trainer>!" message is printed in full and a loss to a knockout until
+    /// the fainted Pokémon has left the screen (where a player resets), and turbo is off.
+    /// (The opening is played at the game's own text speed and animations too: see
+    /// [`crate::prepare::SetupOptions::fast`].)
+    pub accurate_time: bool,
 }
 
 impl Default for RunConfig {
@@ -55,6 +61,7 @@ impl Default for RunConfig {
             keep_log: true,
             turbo: false,
             keep_inputs: false,
+            accurate_time: false,
         }
     }
 }
@@ -222,6 +229,12 @@ fn reason_text(game: &Game, strategy: &Strategy, section: usize, r: &Reason) -> 
 const FAINT_PAD_MAX: u64 = 600;
 /// Frames kept after the fainted picture leaves the tilemap, for it to reach the screen.
 const FAINT_PAD_TAIL: u32 = 8;
+/// With accurate time accounting, the most frames a won battle is played on for its "defeated"
+/// message.
+const WIN_TEXT_MAX: u64 = 3600;
+
+/// Something a backend reads off the screen at the end of a battle.
+type ScreenCheck = fn(&dyn Backend, &dyn Machine) -> bool;
 
 /// `stall_reason` of a run abandoned because its frame hook said stop.
 pub const CANCELLED: &str = "cancelled";
@@ -253,7 +266,8 @@ impl Driver<'_> {
     /// An emulator set up for this driver's RNG mode.
     pub fn emulator(&self) -> Box<dyn Machine> {
         let mut m = self.game.machine(self.machine).expect("creating the emulator");
-        self.game.backend.configure(m.as_mut(), self.config.rng, self.config.turbo).expect("configuring the emulator");
+        let turbo = self.config.turbo && !self.config.accurate_time;
+        self.game.backend.configure(m.as_mut(), self.config.rng, turbo).expect("configuring the emulator");
         m
     }
 
@@ -668,7 +682,6 @@ impl Driver<'_> {
 
         let state = backend.state(emu);
         let fi = backend.frame(emu);
-        record.frames = emu.frames() - start_frames;
         record.my_hp = state.me.hp;
         record.my_max_hp = state.me.max_hp;
         record.foe_slot = state.foe_slot;
@@ -687,17 +700,46 @@ impl Driver<'_> {
                 confused: status_at_hit.1,
             });
         }
+        // Accurate time accounting: play on, mashing B as a player does, to where the player
+        // would stop the clock (see `RunConfig::accurate_time`). A loss to a `lose when` rule
+        // stops at once: the player resets as soon as it holds.
+        if self.config.accurate_time && record.stall_reason.as_deref() != Some(CANCELLED) {
+            let (going, most): (ScreenCheck, u64) = match record.outcome {
+                Outcome::Win => (|b, m| !b.win_text_done(m), WIN_TEXT_MAX),
+                Outcome::Loss if record.gave_up.is_none() => (|b, m| b.my_pic_shown(m), FAINT_PAD_MAX),
+                _ => (|_, _| false, 0),
+            };
+            for _ in 0..most {
+                if !going(backend, emu) {
+                    break;
+                }
+                let buttons = tap(f, Buttons::B);
+                if let Some(inputs) = record.inputs.as_mut() {
+                    inputs.push(buttons.0);
+                }
+                emu.run_frame(buttons);
+                f += 1;
+                if let Some(h) = hook.as_mut() {
+                    progress.frame = f;
+                    progress.buttons = buttons.0;
+                    if !h(&*emu, &progress) {
+                        break;
+                    }
+                }
+            }
+        }
+        record.frames = emu.frames() - start_frames;
         // A battle stops the moment the last enemy's HP (won) or the player's (lost) reaches 0,
         // before the HP bar has drained; recorded inputs (replays, the viewer) play on, mashing B,
         // until the fainted Pokémon's picture has slid off the screen, plus a few frames for the
         // tilemap to reach the screen. A loss to a `lose when` rule has no knockout to show. The
         // record above describes the battle itself and is not changed by this.
-        let fainted_pic_shown: Option<fn(&dyn Backend, &dyn Machine) -> bool> = match record.outcome {
+        let fainted_pic_shown: Option<ScreenCheck> = match record.outcome {
             Outcome::Win => Some(|b, m| b.foe_pic_shown(m)),
             Outcome::Loss if record.gave_up.is_none() => Some(|b, m| b.my_pic_shown(m)),
             _ => None,
         };
-        if let Some(pic_shown) = fainted_pic_shown
+        if let Some(pic_shown) = fainted_pic_shown.filter(|_| !self.config.accurate_time)
             && let Some(inputs) = record.inputs.as_mut()
         {
             let mut tail = FAINT_PAD_TAIL;

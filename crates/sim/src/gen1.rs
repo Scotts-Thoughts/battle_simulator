@@ -404,6 +404,10 @@ impl Backend for Gen1 {
         Tilemap::read(&gb(m).view(), &self.addrs).my_pic_shown()
     }
 
+    fn win_text_done(&self, m: &dyn Machine) -> bool {
+        defeated_text_done(&Tilemap::read(&gb(m).view(), &self.addrs).textbox())
+    }
+
     fn screen(&self, m: &dyn Machine) -> (Screen, bool) {
         let a = &self.addrs;
         let v = gb(m).view();
@@ -587,6 +591,18 @@ impl Backend for Gen1 {
         emu.load_sram(sav);
         self.fixture_builder(&mut emu).continue_game(20_000)?;
         Ok(emu.save_state())
+    }
+
+    fn battery(&self, m: &dyn Machine) -> Vec<u8> {
+        gb(m).sram()
+    }
+
+    fn continue_timed(&self, kind: MachineKind, sav: &[u8]) -> Result<(Vec<u8>, u64)> {
+        let Some(model) = kind.gb_model() else { bail!("{} runs on a Game Boy", self.kind.title()) };
+        let mut emu = Emulator::with_model(&self.rom, &boot_rom_for(kind, &self.paths)?, model);
+        emu.load_sram(sav);
+        self.fixture_builder(&mut emu).continue_game(20_000)?;
+        Ok((emu.save_state(), emu.frames().saturating_sub(gen1::fixture::CONTINUE_QUIET_FRAMES)))
     }
 
     fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>> {

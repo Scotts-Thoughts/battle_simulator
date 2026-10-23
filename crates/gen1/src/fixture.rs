@@ -85,6 +85,9 @@ pub fn calc_stat(base: u8, dv: u8, stat_exp: u16, level: u8, is_hp: bool) -> u16
     (if is_hp { core + level as u32 + 10 } else { core + 5 }).min(999) as u16
 }
 
+/// Frames [`FixtureBuilder::continue_game`] waits with the player free to act before it stops.
+pub const CONTINUE_QUIET_FRAMES: u64 = 90;
+
 pub struct FixtureBuilder<'a> {
     pub emu: &'a mut Emulator,
     pub addrs: &'a Addrs,
@@ -160,7 +163,7 @@ impl FixtureBuilder<'_> {
             } else {
                 if self.in_overworld() {
                     quiet += 1;
-                    if quiet > 90 {
+                    if quiet > CONTINUE_QUIET_FRAMES as u32 {
                         return Ok(());
                     }
                 } else {

@@ -17,10 +17,13 @@ pub mod gen4;
 pub mod order;
 pub mod prepare;
 pub mod replay;
+pub mod reset;
 pub mod rng;
+pub mod roms;
 pub mod runner;
 pub mod sha1;
 pub mod stats;
+pub mod symconv;
 pub mod view;
 
 use backend::BattleInfo;

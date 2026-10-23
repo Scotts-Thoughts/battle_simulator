@@ -67,7 +67,7 @@ pub const B_OUTCOME_LOST: u8 = 2;
 pub const B_OUTCOME_DREW: u8 = 3;
 
 macro_rules! addrs {
-    ($($field:ident = $name:literal),* $(,)?) => {
+    ($($field:ident = $name:literal $(| $alt:literal)*),* $(,)?) => {
         #[derive(Clone, Debug)]
         #[allow(non_snake_case)]
         pub struct Addrs {
@@ -97,6 +97,9 @@ macro_rules! addrs {
         }
 
         impl Addrs {
+            /// The symbols looked up by name (each with the names other builds give it).
+            pub const NAMES: &[&[&str]] = &[$(&[$name $(, $alt)*]),*];
+
             pub fn resolve(syms: &Syms, rom: &[u8], emerald: bool) -> Result<Addrs> {
                 let table = syms.require("gBattleScriptingCommandsTable")?;
                 let cmd = |name: &str| -> Result<u8> {
@@ -108,7 +111,7 @@ macro_rules! addrs {
                         .ok_or_else(|| anyhow::anyhow!("{name} is not in gBattleScriptingCommandsTable"))
                 };
                 Ok(Addrs {
-                    $($field: syms.require($name)?.addr,)*
+                    $($field: syms.require($name)$(.or_else(|_| syms.require($alt)))*?.addr,)*
                     HandleTurnActionSelectionState: syms.require_in("HandleTurnActionSelectionState", "battle_main.o")?.addr,
                     HandleInputChooseAction: syms.require_in("HandleInputChooseAction", "battle_controller_player.o")?.addr,
                     HandleInputChooseMove: syms.require_in("HandleInputChooseMove", "battle_controller_player.o")?.addr,
@@ -159,7 +162,8 @@ addrs! {
     gActionSelectionCursor = "gActionSelectionCursor",
     gMoveSelectionCursor = "gMoveSelectionCursor",
     gTrainerBattleOpponent_A = "gTrainerBattleOpponent_A",
-    gBattleTerrain = "gBattleTerrain",
+    // pret: gBattleEnvironment.
+    gBattleTerrain = "gBattleTerrain" | "gBattleEnvironment",
     gBattlersCount = "gBattlersCount",
 
     // The attack in progress

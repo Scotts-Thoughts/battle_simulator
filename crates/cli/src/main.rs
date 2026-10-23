@@ -33,17 +33,22 @@ struct GameArgs {
     /// say.
     #[arg(long, global = true)]
     game: Option<String>,
-    /// The ROM (never modified). Default: this PC's ROM of the detected game.
+    /// The ROM (never modified). Default: the one the save state or replay was made on, out of
+    /// the ROM folders.
     #[arg(long, global = true)]
     rom: Option<PathBuf>,
-    /// The symbols of the build that made the ROM (.sym for Game Boy games; for Game Boy Advance
-    /// games the list `syms/elf_syms.py` makes from the .elf). Default: the shipped file for that
-    /// ROM (syms/).
+    /// The symbols of the build that made the ROM (.sym for Game Boy games; for the others the
+    /// list `battlesim syms` makes from the .elf or .xMAP). Default: the ROM's own (built in,
+    /// your hack's, or borrowed; see `battlesim roms`).
     #[arg(long, global = true)]
     sym: Option<PathBuf>,
     /// Game Boy Color boot ROM (Super Shuckie's).
     #[arg(long, global = true)]
     boot_rom: Option<PathBuf>,
+    /// A folder of ROMs to find the save state's ROM in (subfolders included; repeat for
+    /// several). Default: the folders set in the app (Settings → ROMs).
+    #[arg(long, global = true)]
+    roms: Vec<PathBuf>,
 }
 
 #[derive(Args, Clone)]
@@ -93,6 +98,14 @@ struct RunArgs {
     /// Longest random wait at each menu in authentic mode, in frames (default 120; none in Generation 4, whose battle RNG ignores time).
     #[arg(long)]
     max_delay: Option<u16>,
+    /// Accurate time accounting: time battles as played (the game's own text speed, wins until
+    /// the "defeated" message, no turbo) and report the expected time to win, resets included.
+    #[arg(long)]
+    accurate_time: bool,
+    /// With --accurate-time: seconds a reset takes (power on to the battle's first turn), for a
+    /// state saved in battle; a state in front of the trainer has it measured.
+    #[arg(long)]
+    reset_seconds: Option<f64>,
 }
 
 #[derive(Subcommand)]
@@ -239,6 +252,30 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Make the symbol list of a decomp build: from a Game Boy Advance build's .elf, or a
+    /// Nintendo DS build's linker map (main.nef.xMAP / main.elf.xMAP).
+    Syms {
+        /// The .elf or .xMAP.
+        input: PathBuf,
+        /// Where to write the symbol list (.syms).
+        out: PathBuf,
+    },
+    /// List the ROMs in the ROM folders, and where each one's symbols come from.
+    Roms,
+    /// Add a build of your own hack: its ROM and, from the same build, the .sym (Game Boy), the
+    /// .elf (Game Boy Advance) or the linker map main.nef.xMAP / main.elf.xMAP (Nintendo DS).
+    AddHack {
+        /// The ROM the build made.
+        rom: PathBuf,
+        /// The .sym, .elf or .xMAP from the same build.
+        build: PathBuf,
+        /// A name for it (default: the ROM's file name).
+        #[arg(long, default_value = "")]
+        name: String,
+    },
+    /// Remake syms/fingerprints.txt from the shipped ROMs in the ROM folders (after adding a
+    /// ROM to KNOWN_ROMS).
+    Fingerprints,
 }
 
 fn main() {
@@ -381,9 +418,68 @@ fn run_config(r: &RunArgs, keep_log: bool) -> RunConfig {
         max_frames: r.max_frames,
         max_turns: r.max_turns,
         keep_log,
-        turbo: r.turbo,
+        turbo: r.turbo && !r.accurate_time,
         max_delay: r.max_delay,
         keep_inputs: false,
+        accurate_time: r.accurate_time,
+    }
+}
+
+/// Accurate time accounting's answer: how long the battle takes to win, resets included.
+fn print_time_to_win(game: &Game, run: &RunArgs, p: &Prepared, records: &[RunRecord], state: &[u8]) -> Result<()> {
+    let fps = sim::reset::frame_rate(p.machine);
+    let secs = |frames: f64| frames / fps / sim::reset::PLAY_SPEED;
+    let reset = match run.reset_seconds {
+        Some(r) => r,
+        None => {
+            let opener = setup_options(&run.setup)?.opener;
+            let cancel = AtomicBool::new(false);
+            match sim::reset::measure(game, state, &opener, &|step| eprintln!("  reset: {step}"), &cancel) {
+                Ok(t) => {
+                    println!(
+                        "\nReset (measured): {:.1} s at {}x = power on to CONTINUE {:.1} s + talking to the trainer to turn 1 {:.1} s",
+                        secs(t.reset_frames as f64),
+                        sim::reset::PLAY_SPEED,
+                        secs(t.continue_frames as f64),
+                        secs(t.talk_frames as f64)
+                    );
+                    secs(t.reset_frames as f64)
+                }
+                Err(e) => {
+                    println!("\nNo expected time to win: the reset could not be measured ({e:#}); give it with --reset-seconds.");
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let mean = |o: Outcome| sim::stats::mean_frames(records, o).map(secs);
+    let (win, loss) = (mean(Outcome::Win).unwrap_or(0.0), mean(Outcome::Loss).unwrap_or(0.0));
+    let opening = secs(p.opening_frames as f64);
+    match sim::reset::expected_time(sim::stats::win_rate(records), opening, win, loss, reset) {
+        Some(t) => println!(
+            "Expected time to win: {} ({:.1} attempts on average; half the time within {}, 9 in 10 within {})\n  opening {:.1} s, win {:.1} s, loss {:.1} s, reset {:.1} s, at {}x",
+            clock(t.mean),
+            t.attempts,
+            clock(t.median),
+            clock(t.p90),
+            opening,
+            win,
+            loss,
+            reset,
+            sim::reset::PLAY_SPEED
+        ),
+        None => println!("Expected time to win: never (no battle was won)"),
+    }
+    Ok(())
+}
+
+/// "45 s", "3:07", "1:02:05".
+fn clock(secs: f64) -> String {
+    let s = secs.round() as u64;
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{}:{:02}", s / 60, s % 60),
+        _ => format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
     }
 }
 
@@ -566,12 +662,51 @@ fn state_of(cmd: &Cmd) -> Option<&PathBuf> {
     match cmd {
         Cmd::Inspect { setup } | Cmd::Check { setup, .. } | Cmd::Route { setup, .. } => Some(&setup.state),
         Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } => Some(&run.setup.state),
-        Cmd::Fixture { .. } | Cmd::Trainers { .. } | Cmd::Battles { .. } | Cmd::FromReplay { .. } => None,
+        Cmd::Fixture { .. } | Cmd::Trainers { .. } | Cmd::Battles { .. } | Cmd::FromReplay { .. } | Cmd::Syms { .. } | Cmd::Roms | Cmd::AddHack { .. } | Cmd::Fingerprints => None,
     }
 }
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
+    let folders = if cli.game.roms.is_empty() { sim::roms::folders() } else { cli.game.roms.clone() };
+    match &cli.cmd {
+        Cmd::Syms { input, out } => {
+            let is_map = input.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmap"));
+            if is_map { sim::symconv::convert_xmap(input, out)? } else { sim::symconv::convert_elf(input, out)? }
+            println!("wrote {}", out.display());
+            return Ok(());
+        }
+        Cmd::Roms => {
+            let lib = sim::roms::Library::scan(&folders, |_, _, p| eprintln!("reading {}", p.display()));
+            println!("ROM folders: {}", folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "));
+            for e in &lib.entries {
+                println!("  {:<4} {:<11} {}  —  {}", if e.usable() { "ok" } else { "--" }, e.file.game.id(), e.file.path.display(), e.symbols.describe());
+            }
+            if lib.other_games > 0 {
+                println!("  ({} ROMs of games the simulator does not play)", lib.other_games);
+            }
+            for err in &lib.errors {
+                println!("  error: {err}");
+            }
+            return Ok(());
+        }
+        Cmd::AddHack { rom, build, name } => {
+            let h = sim::roms::add_hack(rom, build, name)?;
+            println!("Added {} ({}): symbols in {}", h.name, h.game.title(), h.symbols_path().display());
+            return Ok(());
+        }
+        Cmd::Fingerprints => {
+            let lib = sim::roms::Library::scan(&folders, |_, _, _| {});
+            let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../syms/fingerprints.txt");
+            let (done, missing) = sim::roms::write_shipped_fingerprints(&lib, &out)?;
+            println!("wrote {} ({} symbol files; ROM not found for: {})", out.display(), done.len(), if missing.is_empty() { "none".into() } else { missing.join(", ") });
+            return Ok(());
+        }
+        _ => {}
+    }
+    if cli.game.rom.is_none() {
+        sim::roms::set_current(std::sync::Arc::new(sim::roms::Library::scan(&folders, |_, _, _| {})));
+    }
     let mut replay = match &cli.cmd {
         Cmd::Battles { replay, .. } | Cmd::FromReplay { replay, .. } => Some(sim::from_replay::open(replay)?),
         _ => None,
@@ -582,7 +717,13 @@ fn real_main() -> Result<()> {
         (None, Some(player)) => Some(sim::from_replay::first_state(player)?),
         _ => None,
     };
-    let game = load_game(&cli.game, state_bytes.as_deref())?;
+    let game = match (&replay, state_bytes.as_deref()) {
+        // A replay: the ROM it was recorded on, if the ROM folders have it.
+        (Some(player), Some(first)) if cli.game.game.is_none() => {
+            Game::load(&sim::from_replay::replay_paths(player, first, cli.game.rom.clone(), cli.game.sym.clone(), cli.game.boot_rom.clone())?)?
+        }
+        _ => load_game(&cli.game, state_bytes.as_deref())?,
+    };
     if let Some(player) = &replay {
         let (same, recorded) = sim::from_replay::recorded_rom(&game, player);
         if !same {
@@ -625,7 +766,9 @@ fn real_main() -> Result<()> {
             let s = load_strategy(&game, &p.info, &strategy)?;
             println!("{}: OK ({} sections)", strategy.display(), s.sections.len());
         }
-        Cmd::Run { run, runs, until_ci, threads, json, csv, logs } => {
+        Cmd::Run { mut run, runs, until_ci, threads, json, csv, logs } => {
+            // Accurate time accounting plays the opening at the game's own speed too.
+            run.setup.no_fast |= run.accurate_time;
             let p = load_prepared(&game, &run.setup)?;
             print_battle(&game, &p.info);
             let s = load_strategy(&game, &p.info, &run.strategy)?;
@@ -650,6 +793,9 @@ fn real_main() -> Result<()> {
             });
             eprintln!();
             print_summary(&game, &s, &records, t.elapsed().as_secs_f64(), &run);
+            if run.accurate_time {
+                print_time_to_win(&game, &run, &p, &records, state_bytes.as_deref().expect("state"))?;
+            }
             if let Some(path) = json {
                 let out = serde_json::json!({
                     "seed": run.seed,
@@ -916,6 +1062,7 @@ Running {runs} battles in {other_label} mode to compare...");
             let p = prepare(&game, &state, &SetupOptions::default())?;
             print_battle(&game, &p.info);
         }
+        Cmd::Syms { .. } | Cmd::Roms | Cmd::AddHack { .. } | Cmd::Fingerprints => unreachable!("handled before a game is loaded"),
         Cmd::Route { setup, route, nth, out, runs, threads, seed } => {
             let base = load_prepared(&game, &setup)?;
             let r = route::load(&route)?;
@@ -967,6 +1114,8 @@ Running {runs} battles in {other_label} mode to compare...");
                     max_turns: 300,
                     turbo: false,
                     max_delay: None,
+                    accurate_time: false,
+                    reset_seconds: None,
                 };
                 let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, false), master_seed: seed };
                 let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));

@@ -16,6 +16,8 @@ pub const APP_ARGS: u32 = 0x18;
 pub const APP_DATA: u32 = 0x1C;
 
 /// `BattleSystem`.
+/// `String *msgBuffer`: the battle message being printed.
+pub const BS_MSG_BUFFER: u32 = 0x18;
 pub const BS_BATTLE_TYPE: u32 = 0x2C;
 pub const BS_CTX: u32 = 0x30;
 pub const BS_BATTLERS: u32 = 0x34;

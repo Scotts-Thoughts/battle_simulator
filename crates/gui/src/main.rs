@@ -15,6 +15,7 @@ mod mon_edit;
 mod prefs;
 mod presets;
 mod replays;
+mod reset_times;
 mod report;
 mod sprites;
 mod theme;
@@ -50,7 +51,7 @@ fn launch(args: &[String], renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 860.0])
-            .with_title("Battle Simulator")
+            .with_title(concat!("Battle Simulator v", env!("CARGO_PKG_VERSION")))
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/porygon-z.png")).expect("bundled icon is a valid PNG")),
         renderer,
         ..Default::default()

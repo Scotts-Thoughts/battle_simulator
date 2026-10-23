@@ -5,7 +5,7 @@ use crate::symbols::{Sym, Symbols};
 use anyhow::Result;
 
 macro_rules! addrs {
-    ($($field:ident = $name:literal),* $(,)?) => {
+    ($($field:ident = $name:literal $(| $alt:literal)*),* $(,)?) => {
         #[derive(Clone, Debug)]
         #[allow(non_snake_case)]
         pub struct Addrs {
@@ -15,10 +15,13 @@ macro_rules! addrs {
         }
 
         impl Addrs {
+            /// The symbols looked up by name (each with the names other builds give it).
+            pub const NAMES: &[&[&str]] = &[$(&[$name $(, $alt)*]),*];
+
             pub fn resolve(syms: &Symbols) -> Result<Addrs> {
                 let random = syms.require("Random")?;
                 Ok(Addrs {
-                    $($field: syms.require($name)?,)*
+                    $($field: syms.require($name)$(.or_else(|_| syms.require($alt)))*?,)*
                     Random_end: syms.next_after(random).unwrap_or(random.offset(0x13)),
                 })
             }

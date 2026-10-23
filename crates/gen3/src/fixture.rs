@@ -80,6 +80,9 @@ impl MonSpec {
     }
 }
 
+/// Frames in a row the player must be free to act before [`FixtureBuilder::continue_game`] stops.
+pub const CONTINUE_STEADY_FRAMES: u64 = 120;
+
 pub struct FixtureBuilder<'a> {
     pub gba: &'a mut Gba,
     pub addrs: &'a Addrs,
@@ -133,7 +136,7 @@ impl FixtureBuilder<'_> {
             }
             if self.controllable() {
                 steady += 1;
-                if steady >= 120 {
+                if steady >= CONTINUE_STEADY_FRAMES as u32 {
                     if self.verbose {
                         eprintln!("frame {f}: the player can move");
                     }

@@ -15,6 +15,8 @@ pub struct Prefs {
     pub ideal: bool,
     pub turbo: bool,
     pub fast: bool,
+    /// Time battles as played and show the expected time to win (see `RunConfig::accurate_time`).
+    pub accurate_time: bool,
     pub threads: usize,
     pub seed: u64,
     pub rom: String,
@@ -49,6 +51,7 @@ impl Default for Prefs {
             ideal: false,
             turbo: false,
             fast: true,
+            accurate_time: false,
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
             seed: 1,
             rom: String::new(),
@@ -99,6 +102,7 @@ impl Prefs {
                 "ideal" => p.ideal = v == "1",
                 "turbo" => p.turbo = v == "1",
                 "fast" => p.fast = v != "0",
+                "accurate_time" => p.accurate_time = v == "1",
                 "threads" => p.threads = v.parse().unwrap_or(p.threads),
                 "seed" => p.seed = v.parse().unwrap_or(p.seed),
                 "rom" => p.rom = v.into(),
@@ -133,7 +137,7 @@ impl Prefs {
         }
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\n",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\n",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -144,6 +148,7 @@ impl Prefs {
             b(self.ideal),
             b(self.turbo),
             b(self.fast),
+            b(self.accurate_time),
             self.threads,
             self.seed,
             self.rom,

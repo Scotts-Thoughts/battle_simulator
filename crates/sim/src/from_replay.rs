@@ -14,7 +14,7 @@ use crate::game::Game;
 use anyhow::{Context, Result, anyhow, bail};
 use emu::{Buttons, Machine};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use supershuckie_replay_recorder::Packet;
@@ -179,6 +179,19 @@ fn write_memory(m: &mut dyn Machine, address: u64, data: &[u8]) -> Result<()> {
 pub fn recorded_rom(game: &Game, player: &ReplayFilePlayer) -> (bool, String) {
     let meta = player.get_replay_metadata();
     (meta.rom_checksum == *blake3::hash(&game.rom).as_bytes(), meta.rom_filename.clone())
+}
+
+/// The ROM and symbols to play a replay on: the ROM it was recorded on if the ROM library has it
+/// (by its hash), else the ROM its first save state was made on ([`GamePaths::resolve`]). `rom`,
+/// `sym` and `boot_rom` given by hand win.
+pub fn replay_paths(player: &ReplayFilePlayer, first_state: &[u8], rom: Option<PathBuf>, sym: Option<PathBuf>, boot_rom: Option<PathBuf>) -> Result<crate::game::GamePaths> {
+    if rom.is_none() {
+        let hash = player.get_replay_metadata().rom_checksum;
+        if let Some(p) = crate::roms::ensure_current().by_blake3(&hash).and_then(|e| e.paths()) {
+            return Ok(crate::game::GamePaths { sym: sym.unwrap_or(p.sym), boot_rom: boot_rom.unwrap_or(p.boot_rom), rom: p.rom });
+        }
+    }
+    crate::game::GamePaths::resolve(None, rom, sym, boot_rom, Some(first_state))
 }
 
 /// Play the replay from the keyframe before `battle` until the battle against its trainer is

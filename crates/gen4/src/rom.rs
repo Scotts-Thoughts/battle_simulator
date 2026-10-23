@@ -499,7 +499,7 @@ impl RomData {
     fn sanity_check(&self) -> Result<()> {
         let expect = |what: &str, got: &str, want: &str| -> Result<()> {
             if normalize(got) != normalize(want) {
-                bail!("the ROM's tables do not read as expected: {what} reads as `{got}`, expected `{want}`");
+                bail!("the ROM's tables do not read as expected: {what} reads as `{}`, expected `{want}`", clip(got));
             }
             Ok(())
         };
@@ -807,3 +807,9 @@ fn read_trainers(headers: Vec<&[u8]>, parties: Vec<&[u8]>, names: &[String], ver
     }
     Ok(out)
 }
+
+/// A name read from the wrong place can be any length of other text: the start of it.
+fn clip(s: &str) -> String {
+    if s.chars().count() <= 40 { s.to_string() } else { format!("{}…", s.chars().take(40).collect::<String>()) }
+}
+

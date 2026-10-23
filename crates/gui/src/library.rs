@@ -30,6 +30,8 @@ pub struct TestSpec {
     pub turbo: bool,
     pub threads: usize,
     pub fast: bool,
+    /// Accurate time accounting: battles timed as played, and the expected time to win shown.
+    pub accurate_time: bool,
     pub opener: String,
     pub rom: String,
     pub sym: String,
@@ -43,10 +45,34 @@ impl TestSpec {
         if self.ideal { RngMode::Ideal } else { RngMode::Authentic }
     }
 
+    /// Instant text and no animations: never with accurate time accounting, which plays the
+    /// game's own.
+    pub fn fast_text(&self) -> bool {
+        self.fast && !self.accurate_time
+    }
+
+    /// The settings each battle of this test plays with, on `game`.
+    pub fn run_config(&self, game: &sim::game::Game) -> sim::RunConfig {
+        sim::RunConfig {
+            rng: self.mode(),
+            keep_log: true,
+            turbo: self.turbo && !self.accurate_time && game.backend.turbo_supported(),
+            accurate_time: self.accurate_time,
+            ..Default::default()
+        }
+    }
+
     /// "5 000 battles · authentic · seed 1"
     pub fn settings_text(&self) -> String {
         let n = if self.use_ci { format!("until ±{} pt (at most {})", self.ci, group(self.runs)) } else { format!("{} battles", group(self.runs)) };
-        format!("{n} · {} · seed {}{}", if self.ideal { "ideal" } else { "authentic" }, self.seed, if self.turbo { " · turbo" } else { "" })
+        let extra = if self.accurate_time {
+            " · accurate time"
+        } else if self.turbo {
+            " · turbo"
+        } else {
+            ""
+        };
+        format!("{n} · {} · seed {}{extra}", if self.ideal { "ideal" } else { "authentic" }, self.seed)
     }
 }
 
@@ -186,6 +212,10 @@ pub struct ResultMeta {
     pub ci_low: f64,
     pub ci_high: f64,
     pub elapsed: f64,
+    /// Frames from the save state to the top of turn 1 (the first attempt's opening), as the
+    /// battle was prepared for the run; 0 in results saved before it was kept.
+    #[serde(default)]
+    pub opening_frames: u64,
     #[serde(skip)]
     pub dir: PathBuf,
 }

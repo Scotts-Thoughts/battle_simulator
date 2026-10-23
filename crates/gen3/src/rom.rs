@@ -395,7 +395,7 @@ impl RomData {
     fn sanity_check(&self) -> Result<()> {
         let expect = |what: &str, got: &str, want: &str| -> Result<()> {
             if got != want {
-                bail!("the symbol list does not match the ROM: {what} reads as `{got}`, expected `{want}`");
+                bail!("the symbol list does not match the ROM: {what} reads as `{}`, expected `{want}`", clip(got));
             }
             Ok(())
         };
@@ -693,3 +693,9 @@ fn read_trainers(rom: &[u8], syms: &Syms) -> Result<Vec<TrainerData>> {
     }
     Ok(out)
 }
+
+/// A name read from the wrong place can be any length of other text: the start of it.
+fn clip(s: &str) -> String {
+    if s.chars().count() <= 40 { s.to_string() } else { format!("{}…", s.chars().take(40).collect::<String>()) }
+}
+

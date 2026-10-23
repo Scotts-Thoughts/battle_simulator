@@ -1,0 +1,28 @@
+{
+  "id": 41,
+  "title": "text overlaps",
+  "description": "",
+  "status": "open",
+  "created": "2026-10-22T19:23:54Z",
+  "updated": "2026-10-22T19:23:54Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.1 (release, windows)",
+    "battle": "Electrode L68 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2026 desktop backups\\Crystal-2026 v2.2.0.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 1000, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\c-electrode-1-20720-25dcf2c3\\186 Pkmn Trainer Red #2 (63-1).save_state",
+    "screen": "3 Strategy",
+    "window": "1421×1455 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-22T19:23:54Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    }
+  ]
+}

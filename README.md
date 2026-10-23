@@ -6,12 +6,12 @@ why. Built for solo-challenge planning against your patched builds:
 
 | Game | ROM on this PC | Console, emulator |
 |---|---|---|
-| Pokémon Red, Blue | `1-Red v1.0.1.gb`, `1-Blue v1.0.1.gb` | Game Boy (run as Super Shuckie does: Game Boy Color, or Game Boy / Super Game Boy 2), SameBoy |
+| Pokémon Red, Blue | `1-Red v2.gbc`, `1-Blue v2.gbc` (older replays: `archives/1-Red v1.0.1.gb`, `archives/1-Blue v1.0.1.gb`) | Game Boy (run as Super Shuckie does: Game Boy Color, or Game Boy / Super Game Boy 2), SameBoy |
 | Pokémon Yellow | `1-Yellow v1.0.1.gbc` | the same |
 | Pokémon Crystal | `2-Crystal v2.2.1.gbc` | Game Boy Color, SameBoy |
 | Pokémon Emerald, FireRed | `3-Emerald v1.6.0.gba`, `3-FireRed v1.6.0.gba` | Game Boy Advance, mGBA |
 | Pokémon Platinum, HeartGold | `4-Platinum v6.nds`, `4-HeartGold v6.nds` | Nintendo DS, melonDS |
-| Pokémon SoulSilver, Platinum (original cartridges) | `originals-SoulSilver.nds`, `originals-Platinum.nds` | the same; symbols from the pret decomps' builds |
+| Pokémon Emerald, FireRed, SoulSilver, Platinum (original cartridges) | `originals/3-Emerald.gba`, `originals/3-FireRed.gba`, `originals/4-SoulSilver.nds`, `originals/4-Platinum.nds` | the same; symbols from the pret decomps' builds |
 
 See `PLAN.md` for the design (written for Crystal; the other games follow it) and `PLAN-gen4.md`
 for Generation 4.
@@ -25,13 +25,28 @@ fake epoch), and melonDS 1.1 through Super Shuckie's own `melonds-rs` wrapper an
 item use, badge boosts, mid-battle level-ups and every bug and patch change come from the ROM
 itself.
 
-**Which game** is read from the save state (the ROM title SameBoy records, the game code in
-mGBA's header, the copy of the cartridge header a DS keeps in RAM), so `--game` is only needed
-where there is no state (`fixture`, `trainers`). The
-ROM is then this PC's copy of that game, and its symbols the file in `syms/` that matches the
-ROM's SHA-1. For Platinum, with two ROMs, a state picks the one whose cartridge header it holds;
-without a state `--game platinum` means your v6 build, and `--rom originals-Platinum.nds` the
-original. `--rom` and `--sym` override both (see Commands).
+**Which game, which ROM**: a save state records the ROM it was made on (the cartridge title and
+global checksum SameBoy keeps, the ROM's CRC-32 in mGBA's header, the copy of the cartridge
+header a DS keeps in RAM) and a replay keeps the ROM's hash, so the exact build is found by
+itself among every ROM in your **ROM folders** (Settings → ROMs in the app; `--roms DIR` on the
+command line, else the app's folders; this PC's `A:\Dropbox\stp-projects\programs\roms` until
+any are set). `--game` is only needed where there is no state (`fixture`, `trainers`). A ROM's
+symbols then come from (`crates/sim/src/roms.rs`):
+
+1. **built in**: the stp releases and the original Emerald, FireRed, Platinum and SoulSilver
+   (`KNOWN_ROMS`, by SHA-1) — the ROM is all anyone needs;
+2. **your hack**: a build added with *Add your own hack* in the app (`battlesim add-hack ROM
+   FILE`): the `.sym` (Game Boy), `.elf` (Game Boy Advance) or linker map `main.nef.xMAP` /
+   `main.elf.xMAP` (DS) of the same build, turned into a symbol list under
+   `%APPDATA%\battlesim\hacks` and checked by loading the game with it;
+3. **borrowed**: another build's symbols, when the ROM has the same code everywhere the simulator
+   relies on it — the whole ROM banks of the hooked routines (Game Boy), the hooked functions
+   with their literal pools (GBA), the ARM9 binary and the battle overlay (DS) — so the RAM
+   layout that code names is the same too (`syms/fingerprints.txt`, `battlesim fingerprints`);
+4. otherwise none, and the app says why. The original Red, Blue and Yellow are not supported yet:
+   they have no battle turn counter (the stp builds' `wStatsBattleTurns`), which the driver reads.
+
+`--rom` and `--sym` override all of this (see Commands).
 
 ## Quick start
 
@@ -84,23 +99,29 @@ super effective on Poison: Espeon decides most of these battles.)
 |---|---|
 | `battlesim inspect --state S` | What the tool sees: your Pokémon (moves, PP, battle stats, experience and how much is left to the next level, the moves it learns next), the trainer and their party. Run this first on a new state. |
 | `battlesim check --state S --strategy F` | Validate a strategy against that battle without running it. |
-| `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
+| `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `--accurate-time` times the battles as played and prints the expected time to win (see *Expected time to win* below; `--reset-seconds R` gives the reset for a state saved in battle). `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
 | `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer, `--turn T` starts playback at turn *T*. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
 | `battlesim battles --replay R [--save DIR]` | Every trainer battle in a Super Shuckie replay, any game (trainer, name, major-battle category, when, party); `--save` also writes each battle's start state into DIR. |
 | `battlesim route --state S --route R [--nth K] [--out F] [--runs N] [--threads T] [--seed X]` | Set a battle up from an XP router route (see *Routes from the XP router* below): finds the route's battle against this party (the *K*th with it), shows your Pokémon as the route has it there and what that changes, and prints the strategy written from the route's plan (`--out` saves it). `--runs` also runs it, with your Pokémon changed as the route has it. |
+| `battlesim roms [--roms DIR]...` | Every ROM in the ROM folders, and where its symbols come from (built in, your hack, borrowed, or why none). |
+| `battlesim add-hack ROM FILE [--name N]` | Add a build of your own hack: its ROM and, from the same build, the `.sym` (Game Boy), `.elf` (Game Boy Advance) or `main.nef.xMAP` / `main.elf.xMAP` (DS). The app's *Add your own hack* does the same. |
+| `battlesim syms IN OUT` | The symbol list of a build: from a GBA `.elf` or a DS linker map (`.xMAP`), as `syms/elf_syms.py` and `syms/nds_syms.py` make it, without Python or readelf. |
+| `battlesim fingerprints` | Remake `syms/fingerprints.txt` from the shipped ROMs in the ROM folders (after adding to `KNOWN_ROMS`; rebuild after). |
 | `battlesim from-replay --replay R --trainer N [--nth K] --out S` | A save state at the start of the battle against trainer *N* as `battles` lists it (a number, or `CLASS:ID` on the Game Boy; the *K*th if you fought them more than once), exactly as you played up to it: your party, items and levels, the trainer's real party. Then `inspect`/`run` it like any state. |
 
-`--rom`, `--sym` and `--boot-rom` override the default paths on this PC (the ROMs in
-`A:\Dropbox\stp-projects\programs\roms`, the symbol files in `syms/`, Super Shuckie's
-`cgb_boot_fast.bin`). Point `--sym` at the symbols of whatever build the ROM is: a `.sym` for the
-Game Boy games, and for Game Boy Advance games the list `syms/elf_syms.py` makes from the build's
-`.elf` (`readelf -sW pokeemerald.elf > x.txt`, `python syms/elf_syms.py x.txt > x.syms`). Every
+`--rom`, `--sym` and `--boot-rom` override the ROM library (above) and Super Shuckie's
+`cgb_boot_fast.bin`. Point `--sym` at the symbols of whatever build the ROM is: a `.sym` for the
+Game Boy games, and for the others the list `battlesim syms` makes from the build's `.elf` or
+`.xMAP`. Every
 address and every table (moves, species, items, type chart, trainers) is looked up by name, and
 a startup check refuses symbols that do not match the ROM. The shipped symbols are from the stp
-decomp builds that reproduce the ROMs byte for byte (`KNOWN_ROMS` in `crates/sim/src/game.rs`).
+decomp builds that reproduce the ROMs byte for byte, and pret's for the original Emerald
+(pokeemerald c925b8482) and FireRed (pokefirered 037335f4c, `firered_rev1`) (`KNOWN_ROMS` in
+`crates/sim/src/game.rs`). Labels pret has renamed are looked up under either name
+(`wd730`/`wStatusFlags5`, `gBattleTerrain`/`gBattleEnvironment`).
 
 ## The GUI (`battlesim-gui`)
 
@@ -173,7 +194,8 @@ state can be opened; the game is recognized from it.
    them, **Compare variants**, **Across levels** (see *Variants* below) and **Test route** (see
    *Routes from the XP router*).
 5. **Results**: the win rate and interval, counts, how long wins and losses last (frames, average
-   and median, and the average at 4x speed), losses by enemy and by cause, HP left after wins and
+   and median, and the average at 4x speed), the **expected time to win** (with accurate time
+   accounting on; see *Expected time to win* below), losses by enemy and by cause, HP left after wins and
    interrupt counts; **Level-ups**: each way your Pokémon levelled up (the level, the enemy whose
    knockout did it, the turn, the move learned and the one it replaced, or a move not learned), in
    how many battles and how many of those were won, with a watch button; the run list marks a run
@@ -523,6 +545,47 @@ Validation runs before anything simulates: every move must exist and be yours (o
 trainer has, every enemy mon must be covered, and the damage conditions only accept moves the
 calculator supports (see below). Errors give line numbers.
 
+## Expected time to win (accurate time accounting)
+
+How long a fight takes to win with a strategy, counting every attempt: the lost battles, a reset
+after each, and the battle that wins. **Accurate time accounting** in the run settings (the ⚙
+menu, 4 Test, Settings; `--accurate-time` on the command line) turns it on, and Results then shows
+the expected time with how many attempts that is on average, and the time within which it is won
+half the time and nine times in ten.
+
+With it on, each battle is timed as it is played:
+
+- the game's own text speed and animations (the save's options; *Instant text* is off), and no
+  turbo;
+- a win goes on until "*player* defeated *trainer*!" ("*trainer* was defeated!" in Crystal) has
+  printed in full;
+- a loss ends where you would reset: when your Pokémon has fainted (its picture has left the
+  screen), or at once when one of the strategy's *Count as lost when* rules holds.
+
+It is slower to simulate: the battles are longer, and the text is printed as the game prints it.
+
+The **reset** is measured once per battle, in the game, from a save state made in the overworld
+facing the trainer: the game is saved there from the start menu (the entry that saves is found by
+trying each one, so the menu's layout does not matter), the console is reset as Super Shuckie
+resets it (the boot animation included), the title screen and CONTINUE are pressed through, the
+trainer is talked to and the battle's opening is played to its first turn. Results shows the parts
+(power on to CONTINUE, then talking to the trainer to the first turn) and keeps the measurement
+by the save state's contents (`%APPDATA%\battlesim\reset-times.json`); **measure again** repeats
+it. A save state made in a battle (every battle from a replay) has no overworld to save in, so the
+reset is typed in instead: seconds from power on to the battle's first turn, as you time it. A
+typed time also replaces a measured one (**use measured** goes back).
+
+The expected time is
+
+    opening + (1 − p) / p × (loss + reset) + win
+
+with *p* the win rate, *win* and *loss* the average won and lost battle, and *opening* the first
+attempt's (the state to the first turn). Everything measured in frames is turned into time at 4x
+speed (Game Boy and Game Boy Advance 59.73 frames a second, DS 59.83); a typed reset is taken as
+it is. Measured: Crystal's Red from the fixture state 5.5 s at 4x (power on to CONTINUE 1.8 s,
+talking to Red to the first turn 3.7 s); a Red Youngster 6.8 s; an Emerald trainer 5.2 s;
+HeartGold's Bugsy 8.3 s.
+
 ## Randomness
 
 A save state is deterministic, so each battle needs fresh entropy. Two modes:
@@ -749,7 +812,8 @@ Windows, and both carry the symbol files in `syms/` and the two Game Boy boot RO
 fast CGB one, MIT; Super Shuckie's DMG stub, GPL-3.0). Copy either one anywhere and run it. Away
 from this checkout the symbol files are unpacked to `%LOCALAPPDATA%\battlesim\syms` (a `syms`
 folder next to the exe, or `BATTLESIM_SYMS`, still wins), and a default boot ROM path that isn't
-there falls back to the built-in copy. Point the ROM field (or `--rom`) at your own ROM.
+there falls back to the built-in copy. Add the folder with your ROMs in Settings → ROMs (or pass
+`--roms`); saves and replays find their own ROM in it.
 `battlesim view` starts `battlesim-gui.exe` from the same folder, so keep the two together to
 use it.
 
@@ -776,8 +840,9 @@ crates/
              parallel runner, statistics, calibration, Super Shuckie replays
   cli/       battlesim
   gui/       battlesim-gui (egui)
-syms/        the symbols of the shipped ROMs, elf_syms.py (GBA) and nds_syms.py (DS, from the
-             build's xMAP, with each symbol's overlay)
+syms/        the symbols of the shipped ROMs, their fingerprints (fingerprints.txt), elf_syms.py
+             (GBA) and nds_syms.py (DS, from the build's xMAP, with each symbol's overlay);
+             `battlesim syms` does both in Rust
 strategies/  the three examples from the brief
 issues/      issues reported from the app (F12), and Claude's fix notes
 .claude/skills/issues/  the /issues skill that works through them

@@ -1197,6 +1197,63 @@ impl Backend for Gen4 {
         Ok(m.save_state())
     }
 
+    fn battery(&self, m: &dyn Machine) -> Vec<u8> {
+        nds(m).sram()
+    }
+
+    fn continue_timed(&self, _kind: MachineKind, sav: &[u8]) -> Result<(Vec<u8>, u64)> {
+        let mut m = PooledNds::new(Nds::new(&self.rom, sav)?, &self.pool);
+        self.fixture_builder(m.get_mut()).continue_game(20_000)?;
+        // It stops once the player has been free to act for a while, from the first such frame.
+        Ok((m.save_state(), m.frames().saturating_sub(gen4::fixture::CONTINUE_STEADY_FRAMES - 1)))
+    }
+
+    fn start_menu_buttons(&self) -> &'static [Buttons] {
+        &[Buttons::X, Buttons::START]
+    }
+
+    /// The battle message (`BattleSystem.msgBuffer`) is a won trainer battle's "Player
+    /// defeated {class} {name}!" (`subscript_battle_won`; "Player beat ..." in a tag battle) and
+    /// the text printer printing it has read its last character, or is gone (finished). The
+    /// printer is the one among `sTextPrinterTasks` whose current character points into the buffer.
+    fn win_text_done(&self, m: &dyn Machine) -> bool {
+        // String: u16 maxSize, u16 size, u32 integrity, u16 data[].
+        const STRING_INTEGRITY: u32 = 0xB6F8_D2EC;
+        let n = nds(m);
+        let Some(p) = self.ptrs(n) else { return true };
+        let sb = n.read_u32(p.bs + BS_MSG_BUFFER);
+        if !n.is_ram(sb) || n.read_u32(sb + 4) != STRING_INTEGRITY {
+            return false;
+        }
+        let size = (n.read_u16(sb + 2) as u32).min(0x400);
+        let data = sb + 8;
+        let codes: Vec<u16> = (0..size).map(|i| n.read_u16(data + 2 * i)).collect();
+        let text = gen4::msg::decode(&codes);
+        if !text.starts_with("Player defeated") && !text.starts_with("Player beat") {
+            return false;
+        }
+        let Some(last) = codes.iter().rposition(|&c| !matches!(c, 0xE000 | 0x25BC | 0x25BD | 0xFFFE | 0xFFFF)) else { return true };
+        let run = self.syms.get("SysTask_RunTextPrinter").or_else(|| self.syms.get("RunTextPrinter"));
+        let (Some(tasks), Some(run)) = (self.syms.get("sTextPrinterTasks"), run) else { return true };
+        for i in 0..8 {
+            // SysTask: the printer at 0x10, the task's function at 0x14; the printer's current
+            // character first.
+            let task = n.read_u32(tasks.addr + 4 * i);
+            if !n.is_ram(task) || n.read_u32(task + 0x14) != run.addr {
+                continue;
+            }
+            let printer = n.read_u32(task + 0x10);
+            if !n.is_ram(printer) {
+                continue;
+            }
+            let cur = n.read_u32(printer);
+            if (data..=data + 2 * (size + 1)).contains(&cur) {
+                return cur > data + 2 * last as u32;
+            }
+        }
+        true
+    }
+
     fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>> {
         let mut m = self.pooled()?;
         m.get_mut().load_state(base)?;

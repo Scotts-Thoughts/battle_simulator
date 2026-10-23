@@ -1,4 +1,4 @@
-//! The symbol list of a Nintendo DS build, as `syms/nds_syms.py` writes it from the linker map:
+//! The symbol list of a Nintendo DS build, as `battlesim syms` (or `syms/nds_syms.py`) writes it from the linker map:
 //! `ADDRESS SIZE KIND OVERLAY NAME FILE` per line (sizes in hex; KIND F function, O object, N
 //! label; OVERLAY the overlay number, `-` for the ARM9 binary). Overlays share address ranges, so
 //! a symbol is only meaningful while its overlay is loaded.

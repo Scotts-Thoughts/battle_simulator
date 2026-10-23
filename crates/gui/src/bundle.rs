@@ -147,6 +147,7 @@ mod tests {
             ci_low: 0.0,
             ci_high: 0.0,
             elapsed: 1.0,
+            opening_frames: 0,
             dir: PathBuf::new(),
         };
         let path = tmp.join("x.battlesim");

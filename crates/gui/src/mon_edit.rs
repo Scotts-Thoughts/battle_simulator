@@ -56,17 +56,62 @@ fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16
     egui::ComboBox::from_id_salt(id).selected_text(text).width(width).height(320.0).show_ui(ui, |ui| {
         let key = id.with("filter");
         let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+        let sel_key = id.with("highlight");
+        let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(0);
+        let matches = |filter: &str| -> Vec<&(u16, String)> {
+            let f = sim::backend::normalize(filter);
+            let mut hits: Vec<(bool, &(u16, String))> = options
+                .iter()
+                .filter_map(|o| {
+                    let n = sim::backend::normalize(&o.1);
+                    (f.is_empty() || n.contains(&f)).then(|| (!f.is_empty() && n.starts_with(&f), o))
+                })
+                .collect();
+            if !f.is_empty() {
+                hits.sort_by_key(|(prefix, _)| !*prefix);
+            }
+            hits.into_iter().map(|(_, o)| o).collect()
+        };
+        let before = matches(&filter).len();
+        let mut moved = false;
+        if before > 0 {
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    sel = (sel + 1).min(before - 1);
+                    moved = true;
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    sel = sel.saturating_sub(1);
+                    moved = true;
+                }
+            });
+        }
+        let old = filter.clone();
         let r = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("search").desired_width(width.max(140.0)));
         if !r.has_focus() && filter.is_empty() {
             r.request_focus();
         }
-        ui.data_mut(|d| d.insert_temp(key, filter.clone()));
-        let f = sim::backend::normalize(&filter);
-        for (v, name) in options {
-            if !f.is_empty() && !sim::backend::normalize(name).contains(&f) {
-                continue;
+        if filter != old {
+            sel = 0;
+        }
+        let shown = matches(&filter);
+        sel = sel.min(shown.len().saturating_sub(1));
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if let Some((v, _)) = shown.get(sel) {
+                picked = Some(*v);
+                ui.close();
             }
-            if ui.selectable_label(*v == *value, name).clicked() {
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(key, filter.clone());
+            d.insert_temp(sel_key, sel);
+        });
+        for (n, (v, name)) in shown.iter().enumerate() {
+            let resp = ui.selectable_label(n == sel, name);
+            if moved && n == sel {
+                resp.scroll_to_me(None);
+            }
+            if resp.clicked() {
                 picked = Some(*v);
             }
         }
@@ -74,7 +119,10 @@ fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16
     match picked {
         Some(v) if v != *value => {
             *value = v;
-            ui.data_mut(|d| d.remove::<String>(id.with("filter")));
+            ui.data_mut(|d| {
+                d.remove::<String>(id.with("filter"));
+                d.remove::<usize>(id.with("highlight"));
+            });
             true
         }
         _ => false,

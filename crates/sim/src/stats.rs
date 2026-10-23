@@ -360,6 +360,18 @@ fn loss_cause(game: &Game, r: &RunRecord) -> String {
     }
 }
 
+/// Wins over decided battles (stalled ones left out).
+pub fn win_rate(records: &[RunRecord]) -> f64 {
+    let decided = records.iter().filter(|r| r.outcome != Outcome::Stalled).count();
+    records.iter().filter(|r| r.outcome == Outcome::Win).count() as f64 / decided.max(1) as f64
+}
+
+/// The average length in frames of the battles that ended in `outcome`.
+pub fn mean_frames(records: &[RunRecord], outcome: Outcome) -> Option<f64> {
+    let (n, sum) = records.iter().filter(|r| r.outcome == outcome).fold((0u64, 0u64), |(n, s), r| (n + 1, s + r.frames));
+    (n > 0).then(|| sum as f64 / n as f64)
+}
+
 pub fn summarize(game: &Game, strategy: &strategy::Strategy, records: &[RunRecord]) -> Summary {
     let count = |o: Outcome| records.iter().filter(|r| r.outcome == o).count() as u64;
     let (wins, losses, draws, stalled) = (count(Outcome::Win), count(Outcome::Loss), count(Outcome::Draw), count(Outcome::Stalled));

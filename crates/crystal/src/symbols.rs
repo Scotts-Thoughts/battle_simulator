@@ -36,7 +36,14 @@ impl Symbols {
                 continue;
             }
             let (loc, name) = line.split_once(' ').ok_or_else(|| anyhow!("line {}: expected `BB:AAAA Name`", n + 1))?;
-            let (bank, addr) = loc.split_once(':').ok_or_else(|| anyhow!("line {}: expected `BB:AAAA`", n + 1))?;
+            // Newer rgblink also lists exported constants, as a bare value (`01 NAME`): not
+            // addresses.
+            let Some((bank, addr)) = loc.split_once(':') else {
+                if u32::from_str_radix(loc, 16).is_ok() {
+                    continue;
+                }
+                anyhow::bail!("line {}: expected `BB:AAAA`", n + 1);
+            };
             let sym = Sym {
                 bank: u8::from_str_radix(bank, 16).with_context(|| format!("line {}: bank", n + 1))?,
                 addr: u16::from_str_radix(addr, 16).with_context(|| format!("line {}: address", n + 1))?,
@@ -94,5 +101,14 @@ mod tests {
         assert_eq!(s.next_after(s.get("Random").unwrap()), s.get("BattleRandom"));
         assert_eq!(s.get("_BattleRandom.loop").unwrap().rom_offset(), 0xf * 0x4000 + 0x2e7a);
         assert_eq!(s.name_at(0, 0x2fb0), Some("Random"));
+    }
+
+    /// Newer rgblink lists exported constants as a bare value: skipped, not an error.
+    #[test]
+    fn skips_exported_constants() {
+        let s = Symbols::parse("00:fff9 hDisableJoypadPolling\n01 AGATHASROOM_AGATHA\n01:d730 wStatusFlags5\n").unwrap();
+        assert_eq!(s.len(), 2);
+        assert!(s.get("AGATHASROOM_AGATHA").is_none());
+        assert!(Symbols::parse("nonsense line\n").is_err());
     }
 }

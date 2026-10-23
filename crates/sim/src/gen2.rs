@@ -420,6 +420,10 @@ impl Backend for Gen2 {
         Tilemap::read(&gb(m).view(), &self.addrs).my_pic_shown()
     }
 
+    fn win_text_done(&self, m: &dyn Machine) -> bool {
+        defeated_text_done(&Tilemap::read(&gb(m).view(), &self.addrs).textbox())
+    }
+
     fn screen(&self, m: &dyn Machine) -> (Screen, bool) {
         let a = &self.addrs;
         let v = gb(m).view();
@@ -621,6 +625,21 @@ impl Backend for Gen2 {
         let mut fb = FixtureBuilder { emu: &mut emu, addrs: &self.addrs, rom: &self.data, syms: &self.syms, verbose: false };
         fb.continue_game(20_000)?;
         Ok(emu.save_state())
+    }
+
+    fn battery(&self, m: &dyn Machine) -> Vec<u8> {
+        gb(m).sram()
+    }
+
+    fn continue_timed(&self, kind: MachineKind, sav: &[u8]) -> Result<(Vec<u8>, u64)> {
+        if kind != MachineKind::Cgb {
+            bail!("Crystal runs on a Game Boy Color");
+        }
+        let mut emu = Emulator::new(&self.rom, &self.boot_rom);
+        emu.load_sram(sav);
+        let mut fb = FixtureBuilder { emu: &mut emu, addrs: &self.addrs, rom: &self.data, syms: &self.syms, verbose: false };
+        fb.continue_game(20_000)?;
+        Ok((emu.save_state(), emu.frames().saturating_sub(crystal::fixture::CONTINUE_QUIET_FRAMES)))
     }
 
     fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>> {

@@ -157,13 +157,20 @@ pub struct KnownRom {
 
 /// The ROMs played on this PC, and the decomp builds that reproduce them byte for byte.
 pub const KNOWN_ROMS: &[KnownRom] = &[
-    // stp-pokered, branch 2026 (e2a265f): `make red blue`.
-    KnownRom { game: GameKind::Red, version: "v1.0.1", sha1: "be7e481efdfcb34d2c58c3e8fc844e59695ce792", file: "1-Red v1.0.1.gb", sym: "red-v1.0.1.sym" },
-    KnownRom { game: GameKind::Blue, version: "v1.0.1", sha1: "8796b92963c66ad71be1d6a7db2e68d5b6e47051", file: "1-Blue v1.0.1.gb", sym: "blue-v1.0.1.sym" },
+    // stp-pokered, branch 2026 (dfefb21): `make red blue`.
+    KnownRom { game: GameKind::Red, version: "v2", sha1: "0be73e8ff3f270f0640ad0f1182e57d3bd9cf9e6", file: "1-Red v2.gbc", sym: "red-v2.sym" },
+    KnownRom { game: GameKind::Blue, version: "v2", sha1: "183e43ce3405cc5c23a88998b486a11e32f41ba3", file: "1-Blue v2.gbc", sym: "blue-v2.sym" },
+    // stp-pokered e2a265f, the release before.
+    KnownRom { game: GameKind::Red, version: "v1.0.1", sha1: "be7e481efdfcb34d2c58c3e8fc844e59695ce792", file: "archives/1-Red v1.0.1.gb", sym: "red-v1.0.1.sym" },
+    KnownRom { game: GameKind::Blue, version: "v1.0.1", sha1: "8796b92963c66ad71be1d6a7db2e68d5b6e47051", file: "archives/1-Blue v1.0.1.gb", sym: "blue-v1.0.1.sym" },
     // stp-pokeyellow 5908b44a: `make yellow`.
-    KnownRom { game: GameKind::Yellow, version: "v1.0.1", sha1: "9687f73de590bfc90ca677238a6632ce9a63bdd8", file: "1-Yellow v1.0.1.gbc", sym: "yellow-v1.0.1.sym" },
+    KnownRom { game: GameKind::Yellow, version: "v1.0.1", sha1: "9687f73de590bfc90ca677238a6632ce9a63bdd8", file: "archives/1-Yellow v1.0.1.gbc", sym: "yellow-v1.0.1.sym" },
     // stp-pokecrystal 26e7e82ad.
     KnownRom { game: GameKind::Crystal, version: "v2.2.1", sha1: "57debaef0830775674faa7150522d28623c1cbb2", file: "2-Crystal v2.2.1.gbc", sym: "crystal-v2.2.1.sym" },
+    // stp-pokecrystal e4a21dd88 and fbc0b493d, the releases before. fbc0b493d's scan_includes
+    // crashes, so its graphics have to be made by name before `make`.
+    KnownRom { game: GameKind::Crystal, version: "v2.2.0", sha1: "bce3729e25237097404671c9570334c9674b1f97", file: "2026 desktop backups/Crystal-2026 v2.2.0.gbc", sym: "crystal-v2.2.0.sym" },
+    KnownRom { game: GameKind::Crystal, version: "v2.0.0", sha1: "7a44f19b4d74668c40e438d812f90f5d1cb3f38a", file: "2026 desktop backups/Crystal-2026 v2.0.0.gbc", sym: "crystal-v2.0.0.sym" },
     // stp-pokeemerald d965f82a1 (agbcc build); symbols: `readelf -sW pokeemerald.elf` through
     // `syms/elf_syms.py` (likewise FireRed).
     KnownRom { game: GameKind::Emerald, version: "v1.6.0", sha1: "d0a6a4df592a43ab75215649bb5f2d693510d3be", file: "3-Emerald v1.6.0.gba", sym: "emerald-v1.6.0.syms" },
@@ -180,6 +187,10 @@ pub const KNOWN_ROMS: &[KnownRom] = &[
     // symbols hold for everything else.
     KnownRom { game: GameKind::SoulSilver, version: "original", sha1: "0959fe9e64dc749382460f1ccf90996f5ef4088d", file: "originals/4-SoulSilver.nds", sym: "soulsilver.syms" },
     KnownRom { game: GameKind::Platinum, version: "original", sha1: "c5072bf51a5ecc51ade99d3506c023f5bac3eeb3", file: "originals/4-Platinum.nds", sym: "platinum.syms" },
+    // pret pokeemerald c925b8482 and pokefirered 037335f4c (`make firered_rev1`), byte for byte
+    // the cartridges; symbols: `battlesim syms` on the .elf.
+    KnownRom { game: GameKind::Emerald, version: "original", sha1: "f3ae088181bf583e55daf962a92bb46f4f1d07b7", file: "originals/3-Emerald.gba", sym: "emerald.syms" },
+    KnownRom { game: GameKind::FireRed, version: "original", sha1: "dd5945db9b930750cb39d00c84da8571feebf417", file: "originals/3-FireRed.gba", sym: "firered.syms" },
 ];
 
 /// Where the ROMs are on this PC.
@@ -220,16 +231,22 @@ pub fn syms_dir() -> PathBuf {
 
 /// Every symbol file in [`KNOWN_ROMS`], built into the program.
 const BUILT_IN_SYMS: &[(&str, &[u8])] = &[
+    ("red-v2.sym", include_bytes!("../../../syms/red-v2.sym")),
+    ("blue-v2.sym", include_bytes!("../../../syms/blue-v2.sym")),
     ("red-v1.0.1.sym", include_bytes!("../../../syms/red-v1.0.1.sym")),
     ("blue-v1.0.1.sym", include_bytes!("../../../syms/blue-v1.0.1.sym")),
     ("yellow-v1.0.1.sym", include_bytes!("../../../syms/yellow-v1.0.1.sym")),
     ("crystal-v2.2.1.sym", include_bytes!("../../../syms/crystal-v2.2.1.sym")),
+    ("crystal-v2.2.0.sym", include_bytes!("../../../syms/crystal-v2.2.0.sym")),
+    ("crystal-v2.0.0.sym", include_bytes!("../../../syms/crystal-v2.0.0.sym")),
     ("emerald-v1.6.0.syms", include_bytes!("../../../syms/emerald-v1.6.0.syms")),
     ("firered-v1.6.0.syms", include_bytes!("../../../syms/firered-v1.6.0.syms")),
     ("platinum-v6.syms", include_bytes!("../../../syms/platinum-v6.syms")),
     ("heartgold-v6.syms", include_bytes!("../../../syms/heartgold-v6.syms")),
     ("soulsilver.syms", include_bytes!("../../../syms/soulsilver.syms")),
     ("platinum.syms", include_bytes!("../../../syms/platinum.syms")),
+    ("emerald.syms", include_bytes!("../../../syms/emerald.syms")),
+    ("firered.syms", include_bytes!("../../../syms/firered.syms")),
 ];
 
 /// Write the built-in symbol files into `dir` (each one only if it is missing or different, so a
@@ -265,12 +282,15 @@ impl Default for GamePaths {
 }
 
 impl GamePaths {
-    /// The default ROM and symbols for a game on this PC.
+    /// The ROM and symbols for a game: this PC's copy of its main build, else the newest ROM of
+    /// it in the library that has symbols.
     pub fn for_game(game: GameKind) -> GamePaths {
-        match known_rom(game) {
-            Some(k) => GamePaths::for_known(k),
-            None => GamePaths { rom: PathBuf::new(), sym: PathBuf::new(), boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() },
+        let none = || GamePaths { rom: PathBuf::new(), sym: PathBuf::new(), boot_rom: emu::DEFAULT_BOOT_ROM_PATH.into() };
+        let known = known_rom(game).map(GamePaths::for_known);
+        if let Some(k) = known.as_ref().filter(|k| k.rom.is_file()) {
+            return k.clone();
         }
+        crate::roms::current().and_then(|lib| lib.for_game(game).into_iter().find_map(|e| e.paths())).or(known).unwrap_or_else(none)
     }
 
     pub fn for_known(k: &KnownRom) -> GamePaths {
@@ -296,9 +316,9 @@ impl GamePaths {
         GamePaths::for_game(game)
     }
 
-    /// Work out the paths from whatever was given: the ROM if given (else the game's default ROM,
-    /// the game coming from `game` or from the save state), and the symbols the shipped table
-    /// knows for that ROM (or `sym` if given).
+    /// Work out the paths from whatever was given: the ROM if given, else the save state's own
+    /// ROM out of the ROM library ([`crate::roms`]), else this PC's copy of the game; and the
+    /// symbols for that ROM (shipped, your hack's, or borrowed; or `sym` if given).
     pub fn resolve(
         game: Option<GameKind>,
         rom: Option<PathBuf>,
@@ -306,6 +326,7 @@ impl GamePaths {
         boot_rom: Option<PathBuf>,
         state: Option<&[u8]>,
     ) -> Result<GamePaths> {
+        let boot_rom = boot_rom.unwrap_or_else(|| emu::DEFAULT_BOOT_ROM_PATH.into());
         let rom = match rom {
             Some(r) => r,
             None => {
@@ -316,33 +337,45 @@ impl GamePaths {
                     ),
                     None => GameKind::Crystal,
                 };
-                match state {
+                let lib = state.is_some().then(crate::roms::ensure_current).or_else(crate::roms::current);
+                // The exact ROM the state was made on, out of the library.
+                if let (Some(st), Some(lib)) = (state, lib.as_ref())
+                    && let Some(e) = lib.for_state(st).first()
+                {
+                    return match (sym, e.symbols.path()) {
+                        (Some(sym), _) => Ok(GamePaths { rom: e.file.path.clone(), sym, boot_rom }),
+                        (None, Some(path)) => Ok(GamePaths { rom: e.file.path.clone(), sym: path.to_owned(), boot_rom }),
+                        (None, None) => bail!("the save state was made on {}: {}", e.file.path.display(), e.symbols.describe()),
+                    };
+                }
+                let r = match state {
                     Some(st) if state.and_then(GameKind::of_state) == Some(game) => GamePaths::for_state(game, st).rom,
                     _ => GamePaths::for_game(game).rom,
+                };
+                if !r.is_file() {
+                    let looked = lib.map(|l| l.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                    bail!(
+                        "no ROM of {} {}was found{}; add the folder with your ROMs (Settings → ROMs, or --roms)",
+                        game.title(),
+                        if state.is_some() { "that this save state was made on " } else { "" },
+                        if looked.is_empty() { String::new() } else { format!(" in {looked}") }
+                    );
                 }
+                r
             }
         };
         let sym = match sym {
             Some(s) => s,
             None => {
                 let bytes = emu::read_file(&rom).context("loading the ROM")?;
-                sym_for_rom(&bytes).ok_or_else(|| {
-                    anyhow!(
-                        "no symbol file is known for {} (SHA-1 {}); pass --sym with the .sym (or symbol list) of the build that made it",
-                        rom.display(),
-                        crate::sha1::sha1_hex(&bytes)
-                    )
-                })?
+                match crate::roms::symbols_for_rom(&rom, &bytes) {
+                    crate::roms::Symbols::Missing(why) => bail!("{}: {why}", rom.display()),
+                    s => s.path().expect("symbols").to_owned(),
+                }
             }
         };
-        Ok(GamePaths { rom, sym, boot_rom: boot_rom.unwrap_or_else(|| emu::DEFAULT_BOOT_ROM_PATH.into()) })
+        Ok(GamePaths { rom, sym, boot_rom })
     }
-}
-
-/// The shipped symbol file for a ROM, by its SHA-1.
-pub fn sym_for_rom(rom: &[u8]) -> Option<PathBuf> {
-    let hash = crate::sha1::sha1_hex(rom);
-    KNOWN_ROMS.iter().find(|k| k.sha1 == hash).map(|k| syms_dir().join(k.sym))
 }
 
 pub struct Game {

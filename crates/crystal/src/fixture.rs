@@ -99,6 +99,9 @@ pub fn exp_at_level(rom: &[u8], syms: &Symbols, growth_rate: u8, level: u8) -> R
     Ok(v.max(0) as u32)
 }
 
+/// Frames [`FixtureBuilder::continue_game`] waits with the player free to act before it stops.
+pub const CONTINUE_QUIET_FRAMES: u64 = 90;
+
 pub struct FixtureBuilder<'a> {
     pub emu: &'a mut Emulator,
     pub addrs: &'a Addrs,
@@ -181,7 +184,7 @@ impl FixtureBuilder<'_> {
                 let has_box = text.contains('┌') || text.contains('│');
                 if group != 0 && number != 0 && !has_box {
                     quiet += 1;
-                    if quiet > 90 {
+                    if quiet > CONTINUE_QUIET_FRAMES as u32 {
                         return Ok(());
                     }
                 } else {

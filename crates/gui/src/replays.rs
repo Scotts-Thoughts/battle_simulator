@@ -12,7 +12,7 @@ use crate::variants::Brief;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sim::from_replay::{self, ReplayBattle};
-use sim::game::{Game, GamePaths};
+use sim::game::Game;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -160,7 +160,7 @@ impl ReplayView {
             });
             if let Some(rom) = &other_rom {
                 ui.label(
-                    egui::RichText::new(format!("Recorded on another build of the ROM ({rom}): the states are made by playing it on this PC's ROM, so a battle can differ from the recording."))
+                    egui::RichText::new(format!("Recorded on {rom}, which is not in your ROM folders: the states are made by playing it on another build of the game, so a battle can differ from the recording. Add the folder with that ROM in Settings → ROMs."))
                         .size(12.0)
                         .color(theme::WARN),
                 );
@@ -283,7 +283,7 @@ fn file_name(i: usize, b: &ReplayBattle) -> String {
 fn work(path: &Path, paths: Paths, game: Option<Arc<Game>>, shared: &Mutex<Shared>, cancel: &AtomicBool) -> Result<()> {
     let mut player = from_replay::open(path)?;
     let first = from_replay::first_state(&mut player)?;
-    let resolved = GamePaths::resolve(None, paths.rom, paths.sym, paths.boot_rom, Some(&first))?;
+    let resolved = from_replay::replay_paths(&player, &first, paths.rom, paths.sym, paths.boot_rom)?;
     let game = match game.filter(|g| g.paths.rom == resolved.rom && g.paths.sym == resolved.sym && g.paths.boot_rom == resolved.boot_rom) {
         Some(g) => g,
         None => Arc::new(Game::load(&resolved)?),
@@ -376,7 +376,7 @@ mod tests {
     /// index, and a second open lists it from the index without reading the replay again.
     #[test]
     fn a_replays_battles_get_states_and_are_cached() {
-        let Ok(game) = Game::load(&GamePaths::for_game(GameKind::Red)) else { return };
+        let Ok(game) = Game::load(&sim::game::GamePaths::for_game(GameKind::Red)) else { return };
         let tmp = prefs::use_temp_dir().join("replays-test");
         std::fs::create_dir_all(&tmp).unwrap();
 

@@ -1,0 +1,28 @@
+{
+  "id": 40,
+  "title": "export button that exports a graphic of this page",
+  "description": "make the graphic beautiful. take styling from the modern style within: A:\\Dropbox\\stp-projects\\programs\\ScottsThoughtsData",
+  "status": "open",
+  "created": "2026-10-21T22:00:56Z",
+  "updated": "2026-10-21T22:00:56Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.0 (release, windows)",
+    "battle": "Electrode L68 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2026 desktop backups\\Crystal-2026 v2.2.0.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 100, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\c-electrode-1-20720-25dcf2c3\\186 Pkmn Trainer Red #2 (63-1).save_state",
+    "screen": "4 Test",
+    "window": "1280×1116 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-10-21T22:00:56Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    }
+  ]
+}

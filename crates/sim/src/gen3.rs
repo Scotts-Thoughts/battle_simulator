@@ -391,6 +391,20 @@ impl Backend for Gen3 {
         self.frame(m).ended.is_none()
     }
 
+    /// The battle message (`gDisplayedStringBattle`) is the "defeated" one and the message
+    /// window's text printer (`sTextPrinters[B_WIN_MSG]`) has drawn its closing "!" (or finished).
+    fn win_text_done(&self, m: &dyn Machine) -> bool {
+        let (Some(text), Some(printers)) = (self.syms.get("gDisplayedStringBattle"), self.syms.get("sTextPrinters")) else { return true };
+        let g = gba(m);
+        let bytes = g.read_bytes(text.addr, 0x12c);
+        let s = &bytes[..bytes.iter().position(|&b| b == gen3::charmap::EOS).unwrap_or(bytes.len())];
+        let word = gen3::charmap::encode("defeated");
+        let Some(at) = s.windows(word.len()).position(|w| w == word) else { return false };
+        let Some(bang) = s[at..].iter().rposition(|&b| b == 0xAB).map(|k| at + k) else { return false };
+        // struct TextPrinter: the template's currentChar first, `active` at 0x1B.
+        g.read_u8(printers.addr + 0x1B) == 0 || g.read_u32(printers.addr) > text.addr + bang as u32
+    }
+
     fn seed(&self, m: &mut dyn Machine, rng: &mut Rng, mode: RngMode) {
         let a = &self.addrs;
         let g = gba_mut(m);
@@ -608,6 +622,18 @@ impl Backend for Gen3 {
         g.boot_with_savedata(sav)?;
         self.fixture_builder(&mut g).continue_game(20_000)?;
         Ok(g.save_state())
+    }
+
+    fn battery(&self, m: &dyn Machine) -> Vec<u8> {
+        gba(m).savedata()
+    }
+
+    fn continue_timed(&self, _kind: MachineKind, sav: &[u8]) -> Result<(Vec<u8>, u64)> {
+        let mut g = Gba::new(&self.rom)?;
+        g.boot_with_savedata(sav)?;
+        self.fixture_builder(&mut g).continue_game(20_000)?;
+        // It stops once the player has been free to act for a while, from the first such frame.
+        Ok((g.save_state(), g.frames().saturating_sub(gen3::fixture::CONTINUE_STEADY_FRAMES - 1)))
     }
 
     fn fixture(&self, base: &[u8], spec: &FixtureSpec) -> Result<Vec<u8>> {

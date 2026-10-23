@@ -1,4 +1,4 @@
-//! The symbol list of a Game Boy Advance build, as `syms/elf_syms.py` writes it from the `.elf`:
+//! The symbol list of a Game Boy Advance build, as `battlesim syms` (or `syms/elf_syms.py`) writes it from the `.elf`:
 //! `ADDRESS SIZE KIND NAME [FILE]` per line (sizes in hex; KIND F function, O object, N label;
 //! FILE names the object file of a `static` symbol, so equal static names can be told apart).
 

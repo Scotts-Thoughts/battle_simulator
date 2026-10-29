@@ -207,3 +207,43 @@ same way. Trainer battles only, as the tool is now.
 | Ideal-mode results differ from authentic play | Stated in Results; the damage-roll model in 2.6 |
 | A native battle's turn cannot be reached by any timing, or the search is too slow | Measured in phase 0; a wider wait window; partial match, then authentic, reported as such |
 | Effort: about 21,000 lines of assembly behind the full engine | The prototype covers one fight; handover means partial coverage still gives correct results |
+
+## 7. Results (2026-10-28)
+
+All phases are done; the numbers are from this PC.
+
+- **Phase 0.** Parity mode plays the same battle whatever the menu waits (24 of 24 battles, and
+  12 of 12 for Jigglypuff). Every `Random` call in the Red battles is battle logic: the damage
+  roll, the AI's choice, criticals, added effects, accuracy, paralysis, confusion (about 12 a
+  turn). A full emulated turn is about 3.2 million instructions, mostly display, sound and frame
+  waits (`examples/crystal_profile.rs`).
+- **Phases 1–2.** The engine was ported by six agents in parallel, each owning its files (the AI
+  scoring, AI items and switching, residual effects and held items, fainting and switching and
+  experience, the second half of the battle commands, the move-effect files), on a framework and
+  first half of the commands written first. The parts were each checked against the emulator
+  with their own harnesses (330 AI decisions, 1,400 item/switch cases, about 70 faints).
+- **Phase 3.** `native-check`: 80 of 80 Red battles the same (Nidorino and Jigglypuff, 40 each).
+  Speed: 13,800 battles a second on one thread, 50,000 on four. Native 25.1% (20,000 battles) for
+  Nidorino vs Red; ideal mode 25.2%.
+- **Phase 4.** `run --native`, the app's *native* RNG choice, handover to the emulator (recorded
+  in `RunRecord::handover`), watching through parity mode, export by input timing,
+  `cargo test -p sim --test native`.
+- **Phase 5.** Every trainer: 1,641 of 1,644 battles the same before the last fixes (a held-item
+  convention in Sleep and Freeze, two scratch areas); after them the one difference left is in how
+  the emulator's driver logged an HP drop, not in the battle.
+
+What the comparison had to learn: many WRAM bytes have several names (unions), so a byte is
+skipped only when every name it has is display or scratch; bytes that differ between two plays of
+the same battle with different menu waits are skipped too (measured, `native::timing_noise`); and
+display code leaves state the game reads later (the move menu sets `wCurPartyMon` and `wTempPP`,
+which shares its byte with `wTypeMatchup`; the HUD leaves the species, base data and `wMonType`),
+which the engine now reproduces where the game redraws.
+
+**Exports.** Exact replays of parity battles are possible only turn by turn while the hardware's
+random numbers can produce the same outcomes. Random numbers drawn close together are tied by the
+divider (the damage roll and the next roll come out of the same few hundred cycles), so a turn
+that needs a particular damage roll *and* a particular added effect may have no timing at all: in
+the first test, turn 2 of a Red battle had 144 timings with the right roll and none with the
+right effect after it. The export is then exact up to that turn and authentic after it, and says
+so. Turn 1 took 640 timings (about 3 minutes in all on 8 threads, most of it measuring the timing
+noise and playing the battle in parity mode).

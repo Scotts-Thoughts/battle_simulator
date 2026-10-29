@@ -101,6 +101,8 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim check --state S --strategy F` | Validate a strategy against that battle without running it. |
 | `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `--accurate-time` times the battles as played and prints the expected time to win (see *Expected time to win* below; `--reset-seconds R` gives the reset for a state saved in battle). `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
 | `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer, `--turn T` starts playback at turn *T*. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
+| `battlesim run ... --native` | Crystal: play the battles on the native engine instead of the emulator, thousands of times faster (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. |
+| `battlesim native-check --state S --strategy F [--runs N] [--first I] [--threads T]` | Crystal: play each battle on the emulator (parity mode) and on the native engine from the same random stream, and report the first place any of them part: a `Random` call from a different routine, a byte of battle memory at the top of a turn, or the battle's record. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
@@ -596,6 +598,10 @@ A save state is deterministic, so each battle needs fresh entropy. Two modes:
   wait; results do not depend on it (below).
 - **ideal**: every call of the game's `Random` gets fresh, independent host randomness: the
   textbook model.
+- **parity** (Crystal; `--mode parity`, and what `--native` uses): ideal mode with another way in.
+  Each call of `Random` returns the next value of a host stream seeded from (seed, battle), so the
+  native engine, drawing from the same stream, plays the same battle roll for roll. Its odds are
+  ideal mode's. Elsewhere it is ideal mode (Generation 4: authentic, whose RNG is already a stream).
 
 Per game:
 
@@ -717,6 +723,47 @@ in Generation 3 a hook at `Cmd_adjustnormaldamage` (plus `Cmd_adjustsetdamage` f
 In Generation 3 the calculator must also work out the move's power, type and multiplier itself
 and agree with what the script set.
 
+## The native engine (Crystal)
+
+`crates/crystal_native` is Crystal's battle engine in Rust, ported routine by routine from the
+stp-pokecrystal assembly (PLAN-native-gen2.md): the turn loop, every battle command and move
+effect, the trainer AI's move scoring, items and switching, residual effects and held items, and
+an enemy fainting (experience, level-ups, move learning, the next Pokémon coming in). It plays a
+battle in the game's own memory layout, starting from the emulator's RAM at the top of turn 1, so
+the parties, badge boosts and everything else the game set up come with it; tables are read from
+the ROM. It does not draw, play sound or wait for frames.
+
+- **How to use it:** `run --native` on the command line, or *native* beside *authentic* and
+  *ideal* in the app's run settings (Crystal only). Watching a battle uses the emulator in parity
+  mode: the same battle, frame by frame.
+- **Speed:** about 13,800 battles a second on one thread for Nidorino vs Red, about 50,000 on four
+  (the emulator: 6 a second on all 24 cores).
+- **Odds:** ideal mode's. The real game's damage roll leans high (see *Randomness*); fair dice do
+  not. Nidorino vs Red: native 25.1% over 20,000 battles; ideal 25.2%; authentic 22.9–24.9%.
+- **What it covers:** trainer battles on Crystal v2.2.1 and builds with the same battle code. A
+  battle that reaches something it does not cover (wild, link or Battle Tower battles, the
+  player's Pokémon switching, disobedience, Berserk Gene, a forced switch, evolving) is played on
+  the emulator in parity mode: the same battle, so results do not depend on which played it, and
+  the summary lists why.
+- **Checked against the game:** `native-check` compares a battle played both ways: every `Random`
+  call's routine in order, the battle memory at the top of every turn (what only the screen,
+  sound, menus and statistics use aside, and bytes that differ between two plays of the same
+  battle with different menu timing), and the battle's record. On the three Red strategies, 80 of
+  80 battles were the same; over every trainer in the game (`examples/native_sweep.rs`: a Nidoking
+  a few levels above the trainer's best, `default: best`, 3 battles each), 1,641 of 1,644 before
+  the last fixes, and the one left differs only in how the emulator's driver logged an HP drop.
+  `cargo test --release -p sim --test native` checks a few.
+- **Super Shuckie replays** (`replay --native --export-shuckie F.replay`, and the app's export):
+  a native battle's random numbers cannot go in a replay, but its timing can. The export plays the
+  battle in authentic mode from the start state (with its RNG bytes), trying seeds for turn 1's AI
+  choice and then different waits before FIGHT and the move each turn, and keeps the first timing
+  whose battle memory matches the parity battle's at every battle command, turn and menu. On the
+  Game Boy, random numbers drawn close together are tied by the timer, so some turns cannot happen
+  on the real game: then the replay is exact up to that turn and an authentic battle with the same
+  strategy after it, and the command says which turns matched. A 3-turn Red battle took about
+  3 minutes on 8 threads (turn 1 exact; turn 2's damage roll and added effect could not both be
+  matched).
+
 ## Verification
 
 - Unit tests: symbol parsing (`.sym` and GBA symbol lists), the charmaps, ROM tables, the Pokémon
@@ -828,6 +875,10 @@ crates/
   gen1/      Red/Blue/Yellow: .sym lookups, ROM tables, battle state, menu detection, damage
              calculator, fixture builder
   crystal/   Crystal: the same
+  crystal_native/  Crystal's battle engine in Rust (the native engine): core/ (turn loop,
+             residual effects, fainting and switching, experience), effects/ (the battle
+             commands and move effects), ai/ (move scoring, items, switching); consts.rs is
+             generated from the decomp by tools/gen_consts.py
   gen3/      Emerald/FireRed: symbol list, ROM tables, Pokémon data, battle state, menus (the
              battle controllers), damage calculator, fixture builder
   gen4/      Platinum/HeartGold/SoulSilver: the DS ROM's file system (NARC, overlays, backward LZ), message
@@ -837,7 +888,8 @@ crates/
              dependency)
   route/     XP router routes: read by the router's engine; a battle's Pokémon and strategy
   sim/       the Backend trait and one backend per generation, battle driver, opening/snapshot,
-             parallel runner, statistics, calibration, Super Shuckie replays
+             parallel runner, statistics, calibration, Super Shuckie replays, the native
+             engine's runner and checks (native.rs) and parity-battle exports (export.rs)
   cli/       battlesim
   gui/       battlesim-gui (egui)
 syms/        the symbols of the shipped ROMs, their fingerprints (fingerprints.txt), elf_syms.py

@@ -441,6 +441,38 @@ impl Battle<'_> {
 
     // --- stat changes --------------------------------------------------------------------------
 
+    pub(crate) fn battle_command_attack_up(&mut self) {
+        self.battle_command_stat_up(ATTACK)
+    }
+
+    pub(crate) fn battle_command_defense_up(&mut self) {
+        self.battle_command_stat_up(DEFENSE)
+    }
+
+    pub(crate) fn battle_command_speed_up(&mut self) {
+        self.battle_command_stat_up(SPEED)
+    }
+
+    pub(crate) fn battle_command_special_attack_up(&mut self) {
+        self.battle_command_stat_up(SP_ATTACK)
+    }
+
+    pub(crate) fn battle_command_special_defense_up(&mut self) {
+        self.battle_command_stat_up(SP_DEFENSE)
+    }
+
+    pub(crate) fn battle_command_accuracy_up(&mut self) {
+        self.battle_command_stat_up(ACCURACY)
+    }
+
+    pub(crate) fn battle_command_evasion_up(&mut self) {
+        self.battle_command_stat_up(EVASION)
+    }
+
+    pub(crate) fn battle_command_attack_up2(&mut self) {
+        self.battle_command_stat_up(0x10 | ATTACK)
+    }
+
     /// `BattleCommand_StatUp` (`BattleCommand_AttackUp` and the rest): raise the user's stat
     /// `b` (`$10 |` for two stages).
     pub(crate) fn battle_command_stat_up(&mut self, b: u8) {
@@ -1596,30 +1628,14 @@ impl Battle<'_> {
 
 
 
-    /// `ApplyPrzEffectOnSpeed` (core.asm): quarters the speed of the side whose turn it is not.
-    pub(crate) fn apply_prz_effect_on_speed(&mut self) {
-        self.unsupported("ApplyPrzEffectOnSpeed");
-    }
-
-    /// `ApplyBrnEffectOnAttack` (core.asm): halves the attack of the side whose turn it is not.
-    pub(crate) fn apply_brn_effect_on_attack(&mut self) {
-        self.unsupported("ApplyBrnEffectOnAttack");
-    }
-
-    /// `BadgeStatBoosts` (core.asm).
-    pub(crate) fn badge_stat_boosts(&mut self) {
-        self.unsupported("BadgeStatBoosts");
-    }
 
 
 
 
 
 
-    /// `ForceEnemySwitch` (core.asm).
-    pub(crate) fn force_enemy_switch(&mut self) {
-        self.unsupported("ForceEnemySwitch");
-    }
+
+
 
     /// `SwitchPlayerMon` (core.asm).
     pub(crate) fn switch_player_mon(&mut self) {

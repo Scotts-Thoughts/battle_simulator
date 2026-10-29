@@ -354,6 +354,11 @@ impl Battle<'_> {
         }
     }
 
+    /// `GetMoveEffect`: move `b`'s effect.
+    pub(crate) fn get_move_effect(&mut self, b: u8) -> u8 {
+        self.move_attr(b, MOVE_EFFECT)
+    }
+
     /// `Battle_EnemyFirst`.
     fn battle_enemy_first(&mut self) {
         let r = &self.e.ram;

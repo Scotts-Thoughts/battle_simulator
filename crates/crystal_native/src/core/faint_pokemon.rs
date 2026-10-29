@@ -72,6 +72,39 @@ impl Battle<'_> {
         a
     }
 
+    /// `GetGender`: the gender of the `wMonType` Pokémon (`wCurPartyMon` of a party, the temp mon,
+    /// or the enemy's battle struct) from its Attack and Speed DVs against its species' gender
+    /// ratio: (carry = genderless, a = 1 male / 0 female).
+    pub(crate) fn get_gender(&mut self) -> (bool, u8) {
+        let r = &self.e.ram;
+        let f = &self.e.faint;
+        let party = |base: u16| base + MON_DVS as u16 + self.r(r.wCurPartyMon) as u16 * PARTYMON_STRUCT_LENGTH as u16;
+        let dvs = match self.r(f.wMonType.addr) {
+            PARTYMON => party(r.wPartyMon1),
+            OTPARTYMON => party(r.wOTPartyMon1),
+            BOXMON => {
+                self.unsupported("GetGender of a box Pokémon");
+                return (true, 0);
+            }
+            TEMPMON => f.wTempMonDVs.addr,
+            _ => r.wEnemyMonDVs,
+        };
+        let b = (self.r(dvs) & 0xf0) | (self.r(dvs + 1) >> 4);
+        let t = self.e.romsym.BaseData;
+        let species = self.r(r.wCurPartySpecies);
+        let ratio = self.rom(t.bank, t.addr + species.wrapping_sub(1) as u16 * BASE_DATA_SIZE as u16 + BASE_GENDER as u16);
+        if ratio == GENDER_UNKNOWN as u8 {
+            return (true, 0);
+        }
+        if ratio == 0 {
+            return (false, 1);
+        }
+        if ratio == GENDER_F100 {
+            return (false, 0);
+        }
+        (false, (b < ratio) as u8)
+    }
+
     // --- base data and the temp mon -------------------------------------------------------------
 
     /// `GetBaseData`: species `wCurSpecies`'s base data into `wCurBaseData`.

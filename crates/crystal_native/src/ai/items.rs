@@ -741,24 +741,7 @@ impl Battle<'_> {
         self.r(r.wLinkMode) == 0
     }
 
-    /// `GetBaseData`: the base data of `wCurSpecies` into `wCurBaseData`, with the species in
-    /// `wBaseDexNo`.
-    pub(crate) fn get_base_data(&mut self) {
-        let s = &self.e.ai_items;
-        let species = self.r(self.e.ram.wCurSpecies);
-        if species == EGG {
-            self.unsupported("GetBaseData of an Egg");
-            return;
-        }
-        let t = self.e.romsym.BaseData;
-        let from = t.addr.wrapping_add(species.wrapping_sub(1) as u16 * BASE_DATA_SIZE as u16);
-        let to = s.wCurBaseData.addr;
-        for i in 0..BASE_DATA_SIZE as u16 {
-            let v = self.rom(t.bank, from.wrapping_add(i));
-            self.w(to + i, v);
-        }
-        self.w(s.wBaseDexNo.addr, species);
-    }
+    // (GetBaseData: core/faint_pokemon.rs.)
 
     // --- stubs of routines owned by other modules (removed at merge) ---
 
@@ -766,23 +749,7 @@ impl Battle<'_> {
 
 
 
-    /// `NewEnemyMonStatus` (`core.asm`).
-    pub(crate) fn new_enemy_mon_status(&mut self) {
-        self.unsupported("NewEnemyMonStatus");
-    }
 
-    /// `ResetEnemyStatLevels` (`core.asm`).
-    pub(crate) fn reset_enemy_stat_levels(&mut self) {
-        self.unsupported("ResetEnemyStatLevels");
-    }
 
-    /// `EnemySwitch` (`core.asm`).
-    pub(crate) fn enemy_switch(&mut self) {
-        self.unsupported("EnemySwitch");
-    }
 
-    /// `ResetBattleParticipants` (`core.asm`).
-    pub(crate) fn reset_battle_participants(&mut self) {
-        self.unsupported("ResetBattleParticipants");
-    }
 }

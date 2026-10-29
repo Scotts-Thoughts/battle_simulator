@@ -932,7 +932,7 @@ impl Battle<'_> {
 
     /// `ApplyPrzEffectOnSpeed`: a paralyzed Pokémon's Speed / 4 (at least 1); `hBattleTurn`
     /// nonzero for the player's.
-    fn apply_prz_effect_on_speed(&mut self) {
+    pub(crate) fn apply_prz_effect_on_speed(&mut self) {
         let r = &self.e.ram;
         let (status, speed) =
             if self.r(r.hBattleTurn) != 0 { (r.wBattleMonStatus, r.wBattleMonSpeed) } else { (r.wEnemyMonStatus, r.wEnemyMonSpeed) };
@@ -944,7 +944,7 @@ impl Battle<'_> {
     }
 
     /// `ApplyBrnEffectOnAttack`: a burned Pokémon's Attack / 2 (at least 1).
-    fn apply_brn_effect_on_attack(&mut self) {
+    pub(crate) fn apply_brn_effect_on_attack(&mut self) {
         let r = &self.e.ram;
         let (status, attack) =
             if self.r(r.hBattleTurn) != 0 { (r.wBattleMonStatus, r.wBattleMonAttack) } else { (r.wEnemyMonStatus, r.wEnemyMonAttack) };
@@ -1438,10 +1438,6 @@ impl Battle<'_> {
 
 // --- stubs of routines owned by other modules (removed at merge) ---
 impl Battle<'_> {
-    /// `SpikesDamage`.
-    pub(crate) fn spikes_damage(&mut self) {
-        self.unsupported("SpikesDamage");
-    }
 }
 
 

@@ -178,8 +178,14 @@ impl Battle<'_> {
 
     /// `UpdateBattleMonInParty`: level, status and HP back into the party struct.
     pub(crate) fn update_battle_mon_in_party(&mut self) {
+        let slot = self.r(self.e.ram.wCurBattleMon);
+        self.update_battle_mon(slot);
+    }
+
+    /// `UpdateBattleMon`: the battle mon's level, status and HP into party slot `a`.
+    pub(crate) fn update_battle_mon(&mut self, a: u8) {
         let r = &self.e.ram;
-        let to = r.wPartyMon1Level + self.r(r.wCurBattleMon) as u16 * PARTYMON_STRUCT_LENGTH as u16;
+        let to = r.wPartyMon1Level + a as u16 * PARTYMON_STRUCT_LENGTH as u16;
         self.copy(r.wBattleMonLevel, to, r.wBattleMonMaxHP - r.wBattleMonLevel);
     }
 

@@ -362,9 +362,12 @@ fn psych_up_fails_on_base_stages() {
     for i in 0..NUM_LEVEL_STATS as u16 {
         b.w(e.ram.wEnemyStatLevels + i, BASE_STAT_LEVEL);
     }
+    let before: Vec<u8> = (0..NUM_LEVEL_STATS as u16).map(|i| b.r(e.ram.wPlayerStatLevels + i)).collect();
     b.battle_command_psych_up();
-    // PrintButItFailed is still another module's stub.
-    assert_eq!(b.stopped(), Some(&crate::Stop::Unsupported("PrintButItFailed".into())));
+    // It fails ("But it failed!"): nothing is copied and the battle goes on.
+    assert_eq!(b.stopped(), None);
+    let after: Vec<u8> = (0..NUM_LEVEL_STATS as u16).map(|i| b.r(e.ram.wPlayerStatLevels + i)).collect();
+    assert_eq!(before, after);
 }
 
 #[test]

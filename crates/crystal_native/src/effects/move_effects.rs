@@ -1969,22 +1969,6 @@ impl Battle<'_> {
 
 
 
-    /// `BattleCommand_AttackUp2`.
-    pub(crate) fn battle_command_attack_up2(&mut self) {
-        self.unsupported("BattleCommand_AttackUp2");
-    }
-
-
-
-
-
-
-
-    /// `GetMoveEffect` (core.asm): the effect of move `b`.
-    pub(crate) fn get_move_effect(&mut self, _b: u8) -> u8 {
-        self.unsupported("GetMoveEffect");
-        0
-    }
 
 
 
@@ -1993,23 +1977,16 @@ impl Battle<'_> {
 
 
 
-    /// `EnemySwitch_SetMode` (core.asm).
-    pub(crate) fn enemy_switch_set_mode(&mut self) {
-        self.unsupported("EnemySwitch_SetMode");
-    }
-
-
-    /// `ApplyStatLevelMultiplierOnAllStats`.
-    pub(crate) fn apply_stat_level_multiplier_on_all_stats(&mut self) {
-        self.unsupported("ApplyStatLevelMultiplierOnAllStats");
-    }
 
 
 
-    /// `GetGender` (engine/pokemon/mon_stats.asm), of the `wMonType` Pokémon: (carry =
-    /// genderless, a = 1 male / 0 female).
-    pub(crate) fn get_gender(&mut self) -> (bool, u8) {
-        self.unsupported("GetGender");
-        (true, 0)
-    }
+
+
+
+
+
+
+
+
+
 }

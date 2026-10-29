@@ -1026,39 +1026,6 @@ impl Battle<'_> {
 
 // --- stubs of routines owned by other modules (removed at merge) ---
 impl Battle<'_> {
-    /// `UpdateBattleMon` (`home/battle.asm`): level, status and HP of the battle struct into
-    /// party struct `a`.
-    pub(crate) fn update_battle_mon(&mut self, _a: u8) {
-        self.unsupported("UpdateBattleMon");
-    }
-
-    pub(crate) fn battle_command_attack_up(&mut self) {
-        self.unsupported("BattleCommand_AttackUp");
-    }
-
-    pub(crate) fn battle_command_defense_up(&mut self) {
-        self.unsupported("BattleCommand_DefenseUp");
-    }
-
-    pub(crate) fn battle_command_speed_up(&mut self) {
-        self.unsupported("BattleCommand_SpeedUp");
-    }
-
-    pub(crate) fn battle_command_special_attack_up(&mut self) {
-        self.unsupported("BattleCommand_SpecialAttackUp");
-    }
-
-    pub(crate) fn battle_command_special_defense_up(&mut self) {
-        self.unsupported("BattleCommand_SpecialDefenseUp");
-    }
-
-    pub(crate) fn battle_command_accuracy_up(&mut self) {
-        self.unsupported("BattleCommand_AccuracyUp");
-    }
-
-    pub(crate) fn battle_command_evasion_up(&mut self) {
-        self.unsupported("BattleCommand_EvasionUp");
-    }
 }
 
 #[cfg(test)]

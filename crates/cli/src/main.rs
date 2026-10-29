@@ -532,11 +532,11 @@ fn print_summary(game: &Game, strat: &strategy::Strategy, records: &[RunRecord],
         s.wins + s.losses + s.draws
     );
     println!("  wins {}  losses {}  draws {}  stalled {}", s.wins, s.losses, s.draws, s.stalled);
+    let frames = if records.iter().all(|r| r.native) { "native engine: no frames".to_string() } else { format!("{:.0} frames per battle", s.mean_frames) };
     println!(
-        "  RNG mode: {:?}   {:.2} battles/s   {:.0} frames per battle   ({:.0} s)",
+        "  RNG mode: {:?}   {:.2} battles/s   {frames}   ({:.1} s)",
         mode,
         records.len() as f64 / elapsed.max(1e-9),
-        s.mean_frames,
         elapsed
     );
     if run.native {

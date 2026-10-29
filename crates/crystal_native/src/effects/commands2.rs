@@ -178,7 +178,8 @@ impl Battle<'_> {
         self.w(de, a + 1);
         self.update_opponent_in_party();
         self.emit(crate::Event::Changed);
-        if self.use_held_status_healing_item() {
+        // `jp z, OpponentCantMove`: no item cured it (UseHeldStatusHealingItem: true = nz, cured).
+        if !self.use_held_status_healing_item() {
             self.opponent_cant_move();
         }
     }
@@ -399,7 +400,8 @@ impl Battle<'_> {
         self.update_opponent_in_party();
         self.emit(crate::Event::Changed);
         self.play_opponent_battle_anim(ANIM_FRZ);
-        if !self.use_held_status_healing_item() || self.halted() {
+        // `ret nz`: an item cured it.
+        if self.use_held_status_healing_item() || self.halted() {
             return;
         }
         self.opponent_cant_move();

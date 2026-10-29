@@ -208,7 +208,7 @@ pub fn export_run(driver: &Driver, index: u64, rom_path: &Path, path: &Path) -> 
             eprintln!("  the replay plays all {} turns of the battle exactly", found.turns);
         } else {
             eprintln!(
-                "  the replay plays turns 1-{} exactly; turn {} could not be reproduced on the real game's random numbers,                  so from there it is an authentic battle with the same strategy",
+                "  the replay plays turns 1-{} exactly; turn {} could not be reproduced on the real game's random numbers, so from there it is an authentic battle with the same strategy",
                 found.turns_matched,
                 found.turns_matched + 1
             );

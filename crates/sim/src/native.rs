@@ -464,7 +464,7 @@ pub(crate) fn ignored(name: &str) -> bool {
         "wNamedObjectType", "wMenuData", "wMoreMenuData", "wCursor", "wFarCall", "wBattleMenuCursorPosition", "wNumMoves",
         "wCurHPAnim", "wCurHPBarPixels", "wLinkBattleRN", "wFieldMoveData", "wCurTrack", "wCurMusicByte", "wCurSFX",
         "wPitchSweep", "wLowHealthAlarm", "wCurChannel", "wCurEnemyItem", "wPredef", "wNewHPBarPixels",
-        "wStereo", "wNoise", "wVolume", "wMusicFade", "wLastVolume", "wSoundOutput", "wSoundInput", "wSFX", "wDanger",
+        "wUnusedNamesPointer", "wLZ", "wStereo", "wNoise", "wVolume", "wMusicFade", "wLastVolume", "wSoundOutput", "wSoundInput", "wSFX", "wDanger",
     ];
     const HRAM: &[&str] = &[
         "hROMBank", "hVBlank", "hBGMap", "hSCX", "hSCY", "hWX", "hWY", "hLCD", "hJoy", "hFrame", "hOAM", "hCGB", "hSPB",

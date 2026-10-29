@@ -5,6 +5,14 @@
 
 use super::Command;
 
+syms! {
+    /// The symbols this file uses beyond [`crate::Ram`] and [`crate::RomSyms`] (add them here:
+    /// `Name` or `field = "Name.local"`), at `self.e.commands2`. RAM symbols are used
+    /// through their `.addr`.
+    Commands2Syms: crystal::Sym, |s| s;
+}
+
+
 pub(super) fn lookup(_name: &str) -> Option<Command> {
     None
 }

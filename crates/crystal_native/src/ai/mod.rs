@@ -9,3 +9,6 @@ mod moves;
 mod redundant;
 mod scoring;
 mod switch;
+
+pub(crate) use items::AiItemSyms;
+pub(crate) use moves::AiSyms;

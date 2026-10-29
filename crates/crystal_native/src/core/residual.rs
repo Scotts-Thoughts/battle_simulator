@@ -5,6 +5,14 @@
 
 use crate::Battle;
 
+syms! {
+    /// The symbols this file uses beyond [`crate::Ram`] and [`crate::RomSyms`] (add them here:
+    /// `Name` or `field = "Name.local"`), at `self.e.residual`. RAM symbols are used
+    /// through their `.addr`.
+    ResidualSyms: crystal::Sym, |s| s;
+}
+
+
 impl Battle<'_> {
     /// `ResidualDamage`: poison, burn, Leech Seed, Nightmare, Curse on the user. True (z) when
     /// the user fainted.

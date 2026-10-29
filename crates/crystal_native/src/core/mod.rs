@@ -6,6 +6,9 @@
 mod faint;
 mod residual;
 
+pub(crate) use faint::FaintSyms;
+pub(crate) use residual::ResidualSyms;
+
 use crate::consts::*;
 use crate::home::percent;
 use crate::{Battle, Event, Stop};

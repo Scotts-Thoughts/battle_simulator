@@ -12,6 +12,9 @@ mod commands;
 mod commands2;
 mod move_effects;
 
+pub(crate) use commands2::Commands2Syms;
+pub(crate) use move_effects::MoveEffectSyms;
+
 use crate::consts::*;
 use crate::{Battle, Engine};
 use anyhow::Result;

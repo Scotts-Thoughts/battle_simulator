@@ -62,9 +62,10 @@ pub fn stream_seed(master: u64, index: u64) -> u64 {
     Rng::for_run(master, index).next_u64()
 }
 
-/// Why a native battle could not be played: the battle is handed to the emulator.
+/// Why a native battle could not be played (the battle is handed to the emulator), with the
+/// `Random` callers up to that point.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unsupported(pub String);
+pub struct Unsupported(pub String, pub Vec<&'static str>);
 
 /// Play run `index` natively. `Err` when the battle uses something the engine does not cover.
 pub fn run(native: &Native, driver: &Driver, start: &Start, index: u64) -> Result<RunRecord, Unsupported> {
@@ -86,10 +87,10 @@ pub fn run_with(
     battle.on_turn = Some(Box::new(move |b: &Battle| on_turn(b)));
     let recorder = Rc::new(RefCell::new(Recorder::new(native, driver, index)));
     let (stop, _) = battle.run(Box::new(Shared(recorder.clone())));
-    if let Stop::Unsupported(why) = &stop {
-        return Err(Unsupported(why.clone()));
-    }
     let log = battle.random_log.take().unwrap_or_default();
+    if let Stop::Unsupported(why) = &stop {
+        return Err(Unsupported(why.clone(), log));
+    }
     let recorder = Rc::try_unwrap(recorder).ok().expect("the battle gave the controller back").into_inner();
     Ok((recorder.finish(&battle, stop), log))
 }
@@ -427,6 +428,8 @@ pub struct Divergence {
 #[derive(Clone, Debug)]
 pub enum Checked {
     Same { turns: u32, calls: usize },
+    /// The engine stopped at something it does not cover; everything up to there (the memory at
+    /// the turns it began, `calls` Random calls) matched.
     Unsupported(String),
     Differs(Divergence),
 }
@@ -516,13 +519,23 @@ pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Res
         let m = b.memory();
         sink.lock().unwrap().push(TurnMemory { wram: m[0xC000..0xE000].to_vec(), hram: m[0xFF80..0xFFFF].to_vec() });
     };
-    let (nat_rec, nat_calls) = match run_with(native, driver, start, index, hook) {
-        Ok(x) => x,
-        Err(Unsupported(why)) => return Ok(Checked::Unsupported(why)),
+    let (nat_rec, nat_calls, unsupported) = match run_with(native, driver, start, index, hook) {
+        Ok((rec, calls)) => (Some(rec), calls, None),
+        Err(Unsupported(why, calls)) => (None, calls, Some(why)),
     };
     let nat_turns = native_turns.lock().unwrap().clone();
     let syms = &native.gen2.syms;
     let differ = |turn: u32, what: String| Ok(Checked::Differs(Divergence { run: index, turn, what }));
+
+    // The `Random` callers, in order (as far as the native battle got).
+    for (i, (a, b)) in emu_calls.iter().zip(nat_calls.iter()).enumerate() {
+        if routine(a) != routine(b) {
+            return differ(0, format!("Random call {} came from {a} in the game, {b} natively", i + 1));
+        }
+    }
+    if nat_calls.len() > emu_calls.len() {
+        return differ(0, format!("{} Random calls natively, {} in the game", nat_calls.len(), emu_calls.len()));
+    }
 
     // Memory at the top of each turn both reached.
     for (t, (a, b)) in emu_turns.iter().zip(nat_turns.iter()).enumerate() {
@@ -559,20 +572,10 @@ pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Res
             return differ(t as u32 + 1, format!("memory at the top of turn {}: {}", t + 1, diffs.join(", ")));
         }
     }
-
-    // The `Random` callers, in order.
-    for (i, (a, b)) in emu_calls.iter().zip(nat_calls.iter()).enumerate() {
-        if routine(a) != routine(b) {
-            return differ(0, format!("Random call {} came from {a} in the game, {b} natively", i + 1));
-        }
-    }
-    if emu_calls.len() != nat_calls.len() && emu_rec.outcome != Outcome::Stalled {
-        // The emulator plays on a little after the result is certain; only fewer native calls
-        // before that point would be a difference, and those show above as a mismatch.
-        if nat_calls.len() > emu_calls.len() {
-            return differ(0, format!("{} Random calls natively, {} in the game", nat_calls.len(), emu_calls.len()));
-        }
-    }
+    let Some(nat_rec) = nat_rec else {
+        let why = unsupported.unwrap_or_default();
+        return Ok(Checked::Unsupported(format!("{why} (after {} matching Random calls)", nat_calls.len())));
+    };
 
     // The records.
     let key = |r: &RunRecord| (r.outcome, r.turns, r.my_hp, r.foe_slot, r.foes_left);

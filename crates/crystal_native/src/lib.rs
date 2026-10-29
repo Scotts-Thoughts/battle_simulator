@@ -39,6 +39,13 @@ pub struct Engine {
     pub syms: Symbols,
     pub(crate) ram: Ram,
     pub(crate) romsym: RomSyms,
+    // Each porting module's own symbols.
+    pub(crate) ai: ai::AiSyms,
+    pub(crate) ai_items: ai::AiItemSyms,
+    pub(crate) residual: core::ResidualSyms,
+    pub(crate) faint: core::FaintSyms,
+    pub(crate) commands2: effects::Commands2Syms,
+    pub(crate) move_effects: effects::MoveEffectSyms,
     /// Battle command id (1-based, as in the scripts) -> handler, built from the ROM's own
     /// `BattleCommandPointers` by the routines' names.
     pub(crate) commands: Vec<Option<effects::Command>>,
@@ -50,7 +57,21 @@ impl Engine {
     pub fn new(rom: &[u8], syms: &Symbols) -> Result<Engine> {
         let ram = Ram::resolve(syms).context("the native engine needs a RAM symbol this build does not have")?;
         let romsym = RomSyms::resolve(syms).context("the native engine needs a ROM symbol this build does not have")?;
-        let mut e = Engine { rom: rom.to_vec(), syms: syms.clone(), ram, romsym, commands: Vec::new(), command_names: Vec::new() };
+        let need = "the native engine needs a symbol this build does not have";
+        let mut e = Engine {
+            rom: rom.to_vec(),
+            syms: syms.clone(),
+            ram,
+            romsym,
+            ai: ai::AiSyms::resolve(syms).context(need)?,
+            ai_items: ai::AiItemSyms::resolve(syms).context(need)?,
+            residual: core::ResidualSyms::resolve(syms).context(need)?,
+            faint: core::FaintSyms::resolve(syms).context(need)?,
+            commands2: effects::Commands2Syms::resolve(syms).context(need)?,
+            move_effects: effects::MoveEffectSyms::resolve(syms).context(need)?,
+            commands: Vec::new(),
+            command_names: Vec::new(),
+        };
         e.build_command_table()?;
         Ok(e)
     }

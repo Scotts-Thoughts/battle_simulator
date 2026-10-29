@@ -6,6 +6,14 @@
 
 use crate::Battle;
 
+syms! {
+    /// The symbols this file uses beyond [`crate::Ram`] and [`crate::RomSyms`] (add them here:
+    /// `Name` or `field = "Name.local"`), at `self.e.faint`. RAM symbols are used
+    /// through their `.addr`.
+    FaintSyms: crystal::Sym, |s| s;
+}
+
+
 impl Battle<'_> {
     /// `HandleEnemyMonFaint`.
     pub(crate) fn handle_enemy_mon_faint(&mut self) {

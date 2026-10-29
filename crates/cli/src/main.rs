@@ -800,7 +800,8 @@ fn real_main() -> Result<()> {
             for (i, r) in results {
                 match r {
                     sim::native::Checked::Same { .. } => same += 1,
-                    sim::native::Checked::Unsupported(why) => unsupported.entry(why).or_default().push(i),
+                    // Group by the reason, not the call count after it.
+                    sim::native::Checked::Unsupported(why) => unsupported.entry(why.split(" (after ").next().unwrap_or(&why).to_string()).or_default().push(i),
                     sim::native::Checked::Differs(d) => differs.push(d),
                 }
             }

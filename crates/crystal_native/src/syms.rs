@@ -14,6 +14,7 @@ macro_rules! syms {
         }
 
         impl $name {
+            #[allow(unused_variables)]
             pub fn resolve(s: &crystal::Symbols) -> anyhow::Result<$name> {
                 let conv: fn(crystal::Sym) -> $ty = $conv;
                 Ok($name { $($field: conv(s.require(syms!(@name $field $($label)?))?),)* })

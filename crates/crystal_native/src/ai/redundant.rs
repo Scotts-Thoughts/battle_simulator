@@ -74,10 +74,4 @@ impl Battle<'_> {
 // --- stubs of routines owned by other modules (removed at merge) ---
 
 impl Battle<'_> {
-    /// `CheckOppositeGender` (`move_effects/attract.asm`): true (carry) when the two Pokémon
-    /// out are of the same gender or one is genderless.
-    pub(crate) fn check_opposite_gender(&mut self) -> bool {
-        self.unsupported("CheckOppositeGender");
-        false
-    }
 }

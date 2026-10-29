@@ -541,23 +541,6 @@ impl Battle<'_> {
 // --- stubs of routines owned by other modules (removed at merge) ---
 
 impl Battle<'_> {
-    /// `FindAliveEnemyMons` (`ai/switch.asm`): true (carry) when the enemy has no other
-    /// Pokémon that can battle.
-    pub(crate) fn find_alive_enemy_mons(&mut self) -> bool {
-        self.unsupported("FindAliveEnemyMons");
-        false
-    }
 
-    /// `CheckPlayerMoveTypeMatchups` (`ai/switch.asm`): scores the player's moves against the
-    /// enemy into `wEnemyAISwitchScore`.
-    pub(crate) fn check_player_move_type_matchups(&mut self) {
-        self.unsupported("CheckPlayerMoveTypeMatchups");
-    }
 
-    /// `HiddenPowerDamage` (`hidden_power.asm`): Hidden Power's type into the user's move
-    /// struct; returns its power (d).
-    pub(crate) fn hidden_power_damage(&mut self) -> u8 {
-        self.unsupported("HiddenPowerDamage");
-        0
-    }
 }

@@ -204,52 +204,8 @@ fn hp_event(b: &mut Battle, on_player: bool, old: u16) {
 }
 
 impl Battle<'_> {
-    // --- helpers from effect_commands.asm only the move effects use -----------------------------
-
-    /// `ClearLastMove`.
-    pub(crate) fn clear_last_move(&mut self) {
-        self.set_var(BATTLE_VARS_LAST_COUNTER_MOVE, 0);
-        self.set_var(BATTLE_VARS_LAST_MOVE, 0);
-    }
-
-    /// `ResetActorDisable`.
-    pub(crate) fn reset_actor_disable(&mut self) {
-        let r = &self.e.ram;
-        if self.player_turn() {
-            self.w(r.wPlayerDisableCount, 0);
-            self.w(r.wDisabledMove, 0);
-        } else {
-            self.w(r.wEnemyDisableCount, 0);
-            self.w(r.wEnemyDisabledMove, 0);
-        }
-    }
-
-    /// `CheckUserMove`: true (z) when the user's battle moves include `a`.
-    pub(crate) fn check_user_move(&self, a: u8) -> bool {
-        let r = &self.e.ram;
-        let moves = self.user(r.wBattleMonMoves, r.wEnemyMonMoves);
-        (0..NUM_MOVES as u16).any(|i| self.r(moves + i) == a)
-    }
-
-    /// `ResetTurn`: run the move now in the user's move struct as if charging (no PP, no
-    /// "last move"), then end the calling move's script.
-    pub(crate) fn reset_turn(&mut self) {
-        let r = &self.e.ram;
-        let at = self.user(r.wPlayerCharging, r.wEnemyCharging);
-        self.w(at, 1);
-        self.w(r.wAlreadyDisobeyed, 0);
-        self.do_move();
-        if self.halted() {
-            return;
-        }
-        self.end_move_effect();
-    }
-
-    /// `BattleEffect_ButItFailed`.
-    pub(crate) fn battle_effect_but_it_failed(&mut self) {
-        self.animate_failed_move();
-        self.print_but_it_failed();
-    }
+    // (ClearLastMove, ResetActorDisable, CheckUserMove, ResetTurn, BattleEffect_ButItFailed:
+    // in commands2.rs, with the rest of effect_commands.asm.)
 
     // --- one-liners: splash, rage, destiny_bond, weather, mist, focus_energy, ... ----------------
 
@@ -1993,7 +1949,7 @@ impl Battle<'_> {
     }
 
     /// `BattleCommand_BeatUpFailText`.
-    fn battle_command_beat_up_fail_text(&mut self) {
+    pub(crate) fn battle_command_beat_up_fail_text(&mut self) {
         if self.r(self.e.move_effects.wBeatUpHitAtLeastOnce.addr) != 0 {
             return;
         }
@@ -2002,97 +1958,27 @@ impl Battle<'_> {
 
     // --- stubs of routines owned by other modules (removed at merge) ---------------------------
 
-    /// `FailMove` (effect_commands.asm).
-    pub(crate) fn fail_move(&mut self) {
-        self.unsupported("FailMove");
-    }
 
-    /// `PrintButItFailed`.
-    pub(crate) fn print_but_it_failed(&mut self) {
-        self.unsupported("PrintButItFailed");
-    }
 
-    /// `TryPrintButItFailed`.
-    pub(crate) fn try_print_but_it_failed(&mut self) {
-        self.unsupported("TryPrintButItFailed");
-    }
 
-    /// `PrintDidntAffect`.
-    pub(crate) fn print_didnt_affect(&mut self) {
-        self.unsupported("PrintDidntAffect");
-    }
 
-    /// `PrintDidntAffect2`.
-    pub(crate) fn print_didnt_affect2(&mut self) {
-        self.unsupported("PrintDidntAffect2");
-    }
 
-    /// `PrintNothingHappened`.
-    pub(crate) fn print_nothing_happened(&mut self) {
-        self.unsupported("PrintNothingHappened");
-    }
 
-    /// `PrintDoesntAffect`.
-    pub(crate) fn print_doesnt_affect(&mut self) {
-        self.unsupported("PrintDoesntAffect");
-    }
 
-    /// `CheckHiddenOpponent`: true (nz) when the opponent is flying or underground.
-    pub(crate) fn check_hidden_opponent(&mut self) -> bool {
-        self.unsupported("CheckHiddenOpponent");
-        false
-    }
 
-    /// `CheckOpponentWentFirst`: true (nz) when the opponent moved first this turn.
-    pub(crate) fn check_opponent_went_first(&mut self) -> bool {
-        self.unsupported("CheckOpponentWentFirst");
-        false
-    }
 
-    /// `CalcPlayerStats`.
-    pub(crate) fn calc_player_stats(&mut self) {
-        self.unsupported("CalcPlayerStats");
-    }
 
-    /// `CalcEnemyStats`.
-    pub(crate) fn calc_enemy_stats(&mut self) {
-        self.unsupported("CalcEnemyStats");
-    }
 
     /// `BattleCommand_AttackUp2`.
     pub(crate) fn battle_command_attack_up2(&mut self) {
         self.unsupported("BattleCommand_AttackUp2");
     }
 
-    /// `BattleCommand_AttackUp`.
-    pub(crate) fn battle_command_attack_up(&mut self) {
-        self.unsupported("BattleCommand_AttackUp");
-    }
 
-    /// `BattleCommand_DefenseUp`.
-    pub(crate) fn battle_command_defense_up(&mut self) {
-        self.unsupported("BattleCommand_DefenseUp");
-    }
 
-    /// `BattleCommand_StatUpMessage`.
-    pub(crate) fn battle_command_stat_up_message(&mut self) {
-        self.unsupported("BattleCommand_StatUpMessage");
-    }
 
-    /// `BattleCommand_StatDownMessage`.
-    pub(crate) fn battle_command_stat_down_message(&mut self) {
-        self.unsupported("BattleCommand_StatDownMessage");
-    }
 
-    /// `LowerStat`: stat `a` (`ATTACK`, `SPEED`, ...) of the user down one stage.
-    pub(crate) fn lower_stat(&mut self, _a: u8) {
-        self.unsupported("LowerStat");
-    }
 
-    /// `ResetMiss`.
-    pub(crate) fn reset_miss(&mut self) {
-        self.unsupported("ResetMiss");
-    }
 
     /// `GetMoveEffect` (core.asm): the effect of move `b`.
     pub(crate) fn get_move_effect(&mut self, _b: u8) -> u8 {
@@ -2100,70 +1986,25 @@ impl Battle<'_> {
         0
     }
 
-    /// `GetHalfMaxHP` (core.asm): bc.
-    pub(crate) fn get_half_max_hp(&mut self) -> u16 {
-        self.unsupported("GetHalfMaxHP");
-        0
-    }
 
-    /// `GetQuarterMaxHP`: bc.
-    pub(crate) fn get_quarter_max_hp(&mut self) -> u16 {
-        self.unsupported("GetQuarterMaxHP");
-        0
-    }
 
-    /// `CheckUserHasEnoughHP`: true (carry) when the user's HP is more than `bc`.
-    pub(crate) fn check_user_has_enough_hp(&mut self, _bc: u16) -> bool {
-        self.unsupported("CheckUserHasEnoughHP");
-        false
-    }
 
-    /// `SubtractHPFromUser`.
-    pub(crate) fn subtract_hp_from_user(&mut self, _bc: u16) {
-        self.unsupported("SubtractHPFromUser");
-    }
 
-    /// `RestoreHP`: `bc` HP back to the opponent.
-    pub(crate) fn restore_hp(&mut self, _bc: u16) {
-        self.unsupported("RestoreHP");
-    }
 
-    /// `AICheckPlayerMaxHP` (ai/scoring.asm): true (carry) when the player's HP is full.
-    pub(crate) fn ai_check_player_max_hp(&mut self) -> bool {
-        self.unsupported("AICheckPlayerMaxHP");
-        false
-    }
 
-    /// `AICheckEnemyMaxHP`.
-    pub(crate) fn ai_check_enemy_max_hp(&mut self) -> bool {
-        self.unsupported("AICheckEnemyMaxHP");
-        false
-    }
 
     /// `EnemySwitch_SetMode` (core.asm).
     pub(crate) fn enemy_switch_set_mode(&mut self) {
         self.unsupported("EnemySwitch_SetMode");
     }
 
-    /// `ResetBattleParticipants`.
-    pub(crate) fn reset_battle_participants(&mut self) {
-        self.unsupported("ResetBattleParticipants");
-    }
 
     /// `ApplyStatLevelMultiplierOnAllStats`.
     pub(crate) fn apply_stat_level_multiplier_on_all_stats(&mut self) {
         self.unsupported("ApplyStatLevelMultiplierOnAllStats");
     }
 
-    /// `SpikesDamage`.
-    pub(crate) fn spikes_damage(&mut self) {
-        self.unsupported("SpikesDamage");
-    }
 
-    /// `GetBaseData` (home/pokemon.asm): species `wCurSpecies` into `wCurBaseData`.
-    pub(crate) fn get_base_data(&mut self) {
-        self.unsupported("GetBaseData");
-    }
 
     /// `GetGender` (engine/pokemon/mon_stats.asm), of the `wMonType` Pokémon: (carry =
     /// genderless, a = 1 male / 0 female).

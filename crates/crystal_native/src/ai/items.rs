@@ -762,30 +762,9 @@ impl Battle<'_> {
 
     // --- stubs of routines owned by other modules (removed at merge) ---
 
-    /// `AICheckEnemyHalfHP` (`ai/scoring.asm`): true (carry) when the enemy has more than half
-    /// its HP.
-    pub(crate) fn ai_check_enemy_half_hp(&mut self) -> bool {
-        self.unsupported("AICheckEnemyHalfHP");
-        false
-    }
 
-    /// `AICheckEnemyQuarterHP` (`ai/scoring.asm`): true (carry) when the enemy has more than a
-    /// quarter of its HP.
-    pub(crate) fn ai_check_enemy_quarter_hp(&mut self) -> bool {
-        self.unsupported("AICheckEnemyQuarterHP");
-        false
-    }
 
-    /// `RaiseStat` (`effect_commands.asm`): raise the user's stat `b`.
-    pub(crate) fn raise_stat(&mut self, _b: u8) {
-        self.unsupported("RaiseStat");
-    }
 
-    /// `PursuitSwitch` (`core.asm`): true (carry) when Pursuit made the enemy faint.
-    pub(crate) fn pursuit_switch(&mut self) -> bool {
-        self.unsupported("PursuitSwitch");
-        false
-    }
 
     /// `NewEnemyMonStatus` (`core.asm`).
     pub(crate) fn new_enemy_mon_status(&mut self) {

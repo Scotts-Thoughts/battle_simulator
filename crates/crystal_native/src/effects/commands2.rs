@@ -813,7 +813,7 @@ impl Battle<'_> {
                 return self.unsupported("Roar or Whirlwind in a wild battle");
             }
             // .trainer
-            if self.find_alive_enemy_mons() || self.halted() {
+            if self.find_alive_enemy_mons().is_none() || self.halted() {
                 return self.battle_command_force_switch_fail();
             }
             if self.r(r.wEnemyGoesFirst) == 0 {
@@ -1594,16 +1594,7 @@ impl Battle<'_> {
 
     // --- stubs of routines owned by other modules (removed at merge) ---
 
-    /// `UseHeldStatusHealingItem` (core.asm): true (z) when no item was used.
-    pub(crate) fn use_held_status_healing_item(&mut self) -> bool {
-        self.unsupported("UseHeldStatusHealingItem");
-        true
-    }
 
-    /// `UseConfusionHealingItem` (core.asm).
-    pub(crate) fn use_confusion_healing_item(&mut self) {
-        self.unsupported("UseConfusionHealingItem");
-    }
 
     /// `ApplyPrzEffectOnSpeed` (core.asm): quarters the speed of the side whose turn it is not.
     pub(crate) fn apply_prz_effect_on_speed(&mut self) {
@@ -1620,35 +1611,10 @@ impl Battle<'_> {
         self.unsupported("BadgeStatBoosts");
     }
 
-    /// `GetMaxHP` (core.asm): bc.
-    pub(crate) fn get_max_hp(&mut self) -> u16 {
-        self.unsupported("GetMaxHP");
-        0
-    }
 
-    /// `GetHalfMaxHP` (core.asm): bc.
-    pub(crate) fn get_half_max_hp(&mut self) -> u16 {
-        self.unsupported("GetHalfMaxHP");
-        0
-    }
 
-    /// `GetQuarterMaxHP` (core.asm): bc.
-    pub(crate) fn get_quarter_max_hp(&mut self) -> u16 {
-        self.unsupported("GetQuarterMaxHP");
-        0
-    }
 
-    /// `GetEighthMaxHP` (core.asm): bc.
-    pub(crate) fn get_eighth_max_hp(&mut self) -> u16 {
-        self.unsupported("GetEighthMaxHP");
-        0
-    }
 
-    /// `RestoreHP` (core.asm): bc HP to the side whose turn it is not.
-    pub(crate) fn restore_hp(&mut self, bc: u16) {
-        let _ = bc;
-        self.unsupported("RestoreHP");
-    }
 
     /// `ForceEnemySwitch` (core.asm).
     pub(crate) fn force_enemy_switch(&mut self) {
@@ -1660,19 +1626,6 @@ impl Battle<'_> {
         self.unsupported("SwitchPlayerMon");
     }
 
-    /// `SpikesDamage` (core.asm).
-    pub(crate) fn spikes_damage(&mut self) {
-        self.unsupported("SpikesDamage");
-    }
 
-    /// `FindAliveEnemyMons` (ai/switch.asm): true (carry) when no other enemy can come in.
-    pub(crate) fn find_alive_enemy_mons(&mut self) -> bool {
-        self.unsupported("FindAliveEnemyMons");
-        true
-    }
 
-    /// `BattleCommand_BeatUpFailText` (move_effects/beat_up.asm).
-    pub(crate) fn battle_command_beat_up_fail_text(&mut self) {
-        self.unsupported("BattleCommand_BeatUpFailText");
-    }
 }

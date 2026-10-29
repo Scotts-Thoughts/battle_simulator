@@ -208,7 +208,7 @@ impl Battle<'_> {
 
     /// `AI_Smart_Selfdestruct`: Selfdestruct, Explosion.
     fn ai_smart_selfdestruct(&mut self, at: u16) {
-        let last = self.find_alive_enemy_mons();
+        let last = self.find_alive_enemy_mons().is_none();
         if self.halted() {
             return;
         }
@@ -1082,7 +1082,7 @@ impl Battle<'_> {
         if self.bit(r.wPlayerSubStatus1, SUBSTATUS_CURSE) {
             return self.ai_discourage_move(at);
         }
-        let last_enemy = self.find_alive_enemy_mons();
+        let last_enemy = self.find_alive_enemy_mons().is_none();
         if self.halted() {
             return;
         }
@@ -1181,7 +1181,7 @@ impl Battle<'_> {
     /// `AI_Smart_PerishSong`.
     fn ai_smart_perish_song(&mut self, at: u16) {
         let r = &self.e.ram;
-        let last = self.find_alive_enemy_mons();
+        let last = self.find_alive_enemy_mons().is_none();
         if self.halted() {
             return;
         }
@@ -1394,7 +1394,9 @@ impl Battle<'_> {
     fn ai_smart_hidden_power(&mut self, at: u16) {
         let r = &self.e.ram;
         self.set_enemy_turn();
-        let d = self.hidden_power_damage();
+        // HiddenPowerDamage keeps the power in d.
+        self.hidden_power_damage();
+        let d = self.regs.d;
         if self.halted() {
             return;
         }

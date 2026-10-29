@@ -1032,14 +1032,6 @@ impl Battle<'_> {
         self.unsupported("UpdateBattleMon");
     }
 
-    pub(crate) fn calc_player_stats(&mut self) {
-        self.unsupported("CalcPlayerStats");
-    }
-
-    pub(crate) fn calc_enemy_stats(&mut self) {
-        self.unsupported("CalcEnemyStats");
-    }
-
     pub(crate) fn battle_command_attack_up(&mut self) {
         self.unsupported("BattleCommand_AttackUp");
     }
@@ -1066,10 +1058,6 @@ impl Battle<'_> {
 
     pub(crate) fn battle_command_evasion_up(&mut self) {
         self.unsupported("BattleCommand_EvasionUp");
-    }
-
-    pub(crate) fn battle_command_stat_up_message(&mut self) {
-        self.unsupported("BattleCommand_StatUpMessage");
     }
 }
 

@@ -402,7 +402,13 @@ impl App {
             ci: prefs.ci,
             threads: prefs.threads.max(1),
             seed: prefs.seed,
-            mode: if prefs.ideal { RngMode::Ideal } else { RngMode::Authentic },
+            mode: if prefs.native {
+                RngMode::Parity
+            } else if prefs.ideal {
+                RngMode::Ideal
+            } else {
+                RngMode::Authentic
+            },
             turbo: prefs.turbo,
             accurate_time: prefs.accurate_time,
             reset_time: None,
@@ -542,6 +548,7 @@ impl App {
         self.prefs.use_ci = self.use_ci;
         self.prefs.ci = self.ci;
         self.prefs.ideal = self.mode == RngMode::Ideal;
+        self.prefs.native = self.mode == RngMode::Parity;
         self.prefs.turbo = self.turbo;
         self.prefs.fast = self.fast;
         self.prefs.accurate_time = self.accurate_time;
@@ -836,6 +843,7 @@ impl App {
             use_ci: self.use_ci,
             ci: self.ci,
             ideal: self.mode == RngMode::Ideal,
+            native: self.mode == RngMode::Parity,
             seed: self.seed,
             turbo: self.turbo,
             threads: self.threads,
@@ -1694,7 +1702,7 @@ impl App {
                         if b.clicked() {
                             queue = true;
                         }
-                        let summary = format!("⚙  {} · {}", self.runs_text(), if self.mode == RngMode::Ideal { "ideal" } else { "authentic" });
+                        let summary = format!("⚙  {} · {}", self.runs_text(), crate::library::mode_name(self.mode));
                         ui.menu_button(egui::RichText::new(summary).size(13.0), |ui| {
                             ui.set_min_width(460.0);
                             ui.label(egui::RichText::new("Run settings").strong());
@@ -1775,9 +1783,22 @@ impl App {
             ui.end_row();
             ui.label("RNG");
             ui.horizontal(|ui| {
-                let items = [("authentic".to_string(), self.mode == RngMode::Authentic), ("ideal".to_string(), self.mode == RngMode::Ideal)];
+                // Crystal also has the native engine: much faster, with ideal mode's statistics.
+                let crystal = self.game.as_ref().is_some_and(|g| g.generation() == 2);
+                if !crystal && self.mode == RngMode::Parity {
+                    self.mode = RngMode::Ideal;
+                }
+                let mut items = vec![("authentic".to_string(), self.mode == RngMode::Authentic), ("ideal".to_string(), self.mode == RngMode::Ideal)];
+                if crystal {
+                    items.push(("native".to_string(), self.mode == RngMode::Parity));
+                }
                 if let Some(i) = theme::segmented(ui, &items, 28.0) {
-                    self.mode = if i == 0 { RngMode::Authentic } else { RngMode::Ideal };
+                    self.mode = [RngMode::Authentic, RngMode::Ideal, RngMode::Parity][i];
+                }
+                if self.mode == RngMode::Parity {
+                    ui.label(egui::RichText::new("native engine, ideal-mode odds").weak()).on_hover_text(
+                        "Battles are played by the native Crystal engine instead of the emulator: hundreds of times faster.                          Its random numbers are fair dice, so the odds are ideal mode's. A battle it does not cover yet                          is played on the emulator, the same battle. Watching or exporting a battle uses the emulator.",
+                    );
                 }
             });
             ui.end_row();

@@ -163,6 +163,8 @@ impl<'a> Recorder<'a> {
                 struggled: None,
                 level_ups: vec![],
                 inputs: None,
+                handover: None,
+                native: true,
             },
             keep_log: driver.config.keep_log,
             struggle: game.data.find_move("Struggle").map_or(STRUGGLE, |m| m.id),

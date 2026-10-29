@@ -13,6 +13,8 @@ pub struct Prefs {
     pub use_ci: bool,
     pub ci: f64,
     pub ideal: bool,
+    /// Crystal battles on the native engine.
+    pub native: bool,
     pub turbo: bool,
     pub fast: bool,
     /// Time battles as played and show the expected time to win (see `RunConfig::accurate_time`).
@@ -49,6 +51,7 @@ impl Default for Prefs {
             use_ci: false,
             ci: 1.0,
             ideal: false,
+            native: false,
             turbo: false,
             fast: true,
             accurate_time: false,
@@ -100,6 +103,7 @@ impl Prefs {
                 "use_ci" => p.use_ci = v == "1",
                 "ci" => p.ci = v.parse().unwrap_or(p.ci),
                 "ideal" => p.ideal = v == "1",
+                "native" => p.native = v == "1",
                 "turbo" => p.turbo = v == "1",
                 "fast" => p.fast = v != "0",
                 "accurate_time" => p.accurate_time = v == "1",
@@ -137,7 +141,7 @@ impl Prefs {
         }
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\n",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\nnative={}\n",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -160,7 +164,8 @@ impl Prefs {
             self.compare_cap,
             self.levels_runs,
             self.route,
-            self.route_runs
+            self.route_runs,
+            b(self.native)
         );
         let _ = std::fs::write(path, text);
     }

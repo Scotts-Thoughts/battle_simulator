@@ -51,8 +51,11 @@ impl Runner<'_> {
         let started = Instant::now();
         let last_report = Mutex::new(Instant::now());
 
+        // The native engine (Crystal): set up once, shared by the workers. A run it does not cover
+        // is played on the emulator, which a worker then makes when it first needs one.
+        let native = self.native_setup();
         pool.broadcast(|_| {
-            let mut emu = self.driver.emulator();
+            let mut emu: Option<Box<dyn emu::Machine>> = if native.is_some() { None } else { Some(self.driver.emulator()) };
             loop {
                 if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                     break;
@@ -65,7 +68,17 @@ impl Runner<'_> {
                 // A user cancel abandons battles in flight; an early stop on the interval lets them
                 // finish so the kept runs have no gaps.
                 let mut check = |_: &dyn emu::Machine, _: &crate::driver::RunProgress| !cancel.load(Ordering::Relaxed);
-                let rec = self.driver.run(emu.as_mut(), i, Some(&mut check));
+                let rec = match native.as_ref().map(|(n, start)| crate::native::run(n, self.driver, start, i)) {
+                    Some(Ok(rec)) => rec,
+                    handed => {
+                        let emu = emu.get_or_insert_with(|| self.driver.emulator());
+                        let mut rec = self.driver.run(emu.as_mut(), i, Some(&mut check));
+                        if let Some(Err(crate::native::Unsupported(why, _))) = handed {
+                            rec.handover = Some(why);
+                        }
+                        rec
+                    }
+                };
                 if rec.stall_reason.as_deref() == Some(crate::driver::CANCELLED) {
                     break;
                 }
@@ -125,5 +138,25 @@ impl Runner<'_> {
             elapsed_s: started.elapsed().as_secs_f64(),
         });
         records
+    }
+
+    /// The native engine and the snapshot's RAM, when this driver plays natively.
+    fn native_setup(&self) -> Option<(crate::native::Native, crate::native::Start)> {
+        let d = self.driver;
+        if !d.config.native || d.config.accurate_time || d.game.generation() != 2 {
+            return None;
+        }
+        if d.config.rng != crate::driver::RngMode::Parity {
+            // A battle handed to the emulator must be the same battle: that needs parity mode.
+            eprintln!("the native engine needs the parity RNG mode; playing on the emulator");
+            return None;
+        }
+        match crate::native::Native::load(d.game) {
+            Ok(n) => Some((n, crate::native::Start::of(d))),
+            Err(e) => {
+                eprintln!("native engine unavailable ({e:#}); playing on the emulator");
+                None
+            }
+        }
     }
 }

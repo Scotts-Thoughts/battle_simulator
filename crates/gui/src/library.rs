@@ -26,6 +26,8 @@ pub struct TestSpec {
     pub use_ci: bool,
     pub ci: f64,
     pub ideal: bool,
+    /// Crystal: the native engine (parity RNG mode; see `RunConfig::native`).
+    pub native: bool,
     pub seed: u64,
     pub turbo: bool,
     pub threads: usize,
@@ -42,7 +44,13 @@ pub struct TestSpec {
 
 impl TestSpec {
     pub fn mode(&self) -> RngMode {
-        if self.ideal { RngMode::Ideal } else { RngMode::Authentic }
+        if self.native {
+            RngMode::Parity
+        } else if self.ideal {
+            RngMode::Ideal
+        } else {
+            RngMode::Authentic
+        }
     }
 
     /// Instant text and no animations: never with accurate time accounting, which plays the
@@ -58,6 +66,7 @@ impl TestSpec {
             keep_log: true,
             turbo: self.turbo && !self.accurate_time && game.backend.turbo_supported(),
             accurate_time: self.accurate_time,
+            native: self.native && !self.accurate_time && game.generation() == 2,
             ..Default::default()
         }
     }
@@ -72,7 +81,16 @@ impl TestSpec {
         } else {
             ""
         };
-        format!("{n} · {} · seed {}{extra}", if self.ideal { "ideal" } else { "authentic" }, self.seed)
+        format!("{n} · {} · seed {}{extra}", mode_name(self.mode()), self.seed)
+    }
+}
+
+/// How a run mode is named in the app: "native" is the native engine (parity mode).
+pub fn mode_name(mode: RngMode) -> &'static str {
+    match mode {
+        RngMode::Authentic => "authentic",
+        RngMode::Ideal => "ideal",
+        RngMode::Parity => "native",
     }
 }
 

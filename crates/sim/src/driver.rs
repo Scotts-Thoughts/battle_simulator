@@ -54,6 +54,11 @@ pub struct RunConfig {
     /// (The opening is played at the game's own text speed and animations too: see
     /// [`crate::prepare::SetupOptions::fast`].)
     pub accurate_time: bool,
+    /// Crystal: play each battle on the native engine (`crystal_native`), in parity mode; a
+    /// battle the engine does not cover yet is played on the emulator from the same random stream
+    /// (the same battle), so the results do not depend on which played it. Not with accurate time
+    /// accounting, which needs frames.
+    pub native: bool,
 }
 
 impl Default for RunConfig {
@@ -67,6 +72,7 @@ impl Default for RunConfig {
             turbo: false,
             keep_inputs: false,
             accurate_time: false,
+            native: false,
         }
     }
 }
@@ -187,6 +193,13 @@ pub struct RunRecord {
     /// The button mask held on each frame, in order (only with `keep_inputs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<u32>>,
+    /// With the native engine: why this battle was played on the emulator instead (what the
+    /// engine does not cover yet). `None` for a native battle, or with the emulator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<String>,
+    /// Played on the native engine (its `frames` is then an estimate, see `sim::native`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
 }
 
 impl RunRecord {
@@ -322,6 +335,8 @@ impl Driver<'_> {
             struggled: None,
             level_ups: vec![],
             inputs: self.config.keep_inputs.then(Vec::new),
+            handover: None,
+            native: false,
         };
         let struggle = game.data.find_move("Struggle").map_or(STRUGGLE, |m| m.id);
         // The first turn the game chose Struggle for me, until it is seen used (a KO first and it

@@ -305,7 +305,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
         }
         let verdict = route_verdict(&rows);
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
-        let settings = format!("{} · {} · seed {}", until.text(), if spec0.ideal { "ideal" } else { "authentic" }, spec0.seed);
+        let settings = format!("{} · {} · seed {}", until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
         let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict };
         return Ok(Finished { comparison, results: Vec::new() });
     }
@@ -314,7 +314,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
         let first = entries.first().map(|e| e.id).unwrap_or(0);
         let last = entries.last().map(|e| e.id).unwrap_or(0);
-        let settings = format!("{} · levels {first}–{last} · {} · {} · seed {}", spec0.name, until.text(), if spec0.ideal { "ideal" } else { "authentic" }, spec0.seed);
+        let settings = format!("{} · levels {first}–{last} · {} · {} · seed {}", spec0.name, until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
         let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict };
         return Ok(Finished { comparison, results: Vec::new() });
     }
@@ -333,7 +333,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
         (None, None) => "Nothing to compare.".into(),
     };
     let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
-    let settings = format!("{} · {} · seed {}", until.text(), if spec0.ideal { "ideal" } else { "authentic" }, spec0.seed);
+    let settings = format!("{} · {} · seed {}", until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
     let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: winner.map(|w| entries[w].id), verdict };
     Ok(Finished { comparison, results })
 }

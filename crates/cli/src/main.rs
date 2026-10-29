@@ -109,6 +109,11 @@ struct RunArgs {
     /// state saved in battle; a state in front of the trainer has it measured.
     #[arg(long)]
     reset_seconds: Option<f64>,
+    /// Crystal: play battles on the native engine instead of the emulator (much faster; parity
+    /// RNG mode, which is ideal mode's statistics). Battles it does not cover yet are played on
+    /// the emulator, the same battles.
+    #[arg(long)]
+    native: bool,
 }
 
 #[derive(Subcommand)]
@@ -428,6 +433,7 @@ fn print_battle(game: &Game, info: &BattleInfo) {
 fn run_config(r: &RunArgs, keep_log: bool) -> RunConfig {
     RunConfig {
         rng: match r.mode {
+            _ if r.native => RngMode::Parity,
             Mode::Authentic => RngMode::Authentic,
             Mode::Ideal => RngMode::Ideal,
             Mode::Parity => RngMode::Parity,
@@ -439,6 +445,7 @@ fn run_config(r: &RunArgs, keep_log: bool) -> RunConfig {
         max_delay: r.max_delay,
         keep_inputs: false,
         accurate_time: r.accurate_time,
+        native: r.native,
     }
 }
 
@@ -532,6 +539,21 @@ fn print_summary(game: &Game, strat: &strategy::Strategy, records: &[RunRecord],
         s.mean_frames,
         elapsed
     );
+    if run.native {
+        let native = records.iter().filter(|r| r.native).count();
+        let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+        for r in records {
+            if let Some(h) = &r.handover {
+                *why.entry(h.as_str()).or_default() += 1;
+            }
+        }
+        println!("  native engine: {native} of {} battles; the rest on the emulator (the same battles)", records.len());
+        let mut why: Vec<_> = why.into_iter().collect();
+        why.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (w, n) in why.iter().take(5) {
+            println!("    {n:>6}  not covered yet: {w}");
+        }
+    }
     if !s.losses_by_foe.is_empty() {
         println!("\nLosses by enemy Pokémon:");
         for c in &s.losses_by_foe {
@@ -1169,6 +1191,7 @@ Running {runs} battles in {other_label} mode to compare...");
                     max_delay: None,
                     accurate_time: false,
                     reset_seconds: None,
+                    native: false,
                 };
                 let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, false), master_seed: seed };
                 let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));

@@ -502,6 +502,8 @@ mod tests {
             struggled: None,
             level_ups: Vec::new(),
             inputs: None,
+            handover: None,
+            native: false,
         }
     }
 

@@ -7,6 +7,7 @@ pub mod backend;
 pub mod calibrate;
 pub mod driver;
 pub mod edit;
+pub mod export;
 pub mod from_replay;
 pub mod game;
 mod gb_mon;

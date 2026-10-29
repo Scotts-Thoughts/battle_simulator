@@ -437,7 +437,19 @@ pub enum Checked {
 }
 
 /// Memory the comparison skips: what only the screen, sound, menus and statistics use.
-fn ignored(name: &str) -> bool {
+/// Whether the byte at (bank, addr) is skipped: every name it has is one of [`ignored`]'s.
+pub(crate) fn ignored_at(syms: &crystal::Symbols, bank: u8, addr: u16) -> bool {
+    // Battle scratch that is rewritten before every use (the AI's scores are set afresh each
+    // turn; in between, the HP bar and HUD code leave leftovers in the bytes they share).
+    const SCRATCH: &[(&str, u16)] = &[("wEnemyAIMoveScores", 4)];
+    if SCRATCH.iter().any(|&(n, len)| syms.get(n).is_some_and(|s| s.bank == bank && (s.addr..s.addr + len).contains(&addr))) {
+        return true;
+    }
+    let names = syms.names_at(bank, addr);
+    !names.is_empty() && names.iter().all(|n| ignored(n))
+}
+
+pub(crate) fn ignored(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "wTilemap", "wAttrmap", "wTempTilemap", "wShadowOAM", "wVirtualOAM", "wStack", "wMusic", "wChannel", "wSFX", "wSound",
         "wCry", "wBattleAnim", "wLYOverrides", "wMenu", "w2DMenu", "wStringBuffer", "wStats", "wMoveGrammar", "wTextbox",
@@ -447,7 +459,7 @@ fn ignored(name: &str) -> bool {
         "wDisplayedMove", "wCurIcon", "wPartyMenu", "wOptions", "wTextDelay", "wGameTime", "wSpriteAnim", "wDexList",
         "wDecompress", "wScrolling", "wPlayerStepVector", "wDayOfWeek", "wTimeOfDay", "wCurTimeOfDay", "wRTC", "wStart",
         "wPalette", "wMobile", "wLinkBattleRNs", "wRedrawRowOrColumn", "wTempMon", "wBuffer", "wScratch", "wDudeMonster",
-        "wNamedObjectIndex", "wCurSpecies", "wPokemonData", "wPlayerMinimized", "wEnemyMinimized",
+        "wNamedObjectIndex", "wCurSpecies", "wPokemonData", "wPlayerMinimized", "wEnemyMinimized", "wRestartClock", "wPredefHL",
     ];
     const HRAM: &[&str] = &[
         "hROMBank", "hVBlank", "hBGMap", "hSCX", "hSCY", "hWX", "hWY", "hLCD", "hJoy", "hFrame", "hOAM", "hCGB", "hSPB",
@@ -457,6 +469,105 @@ fn ignored(name: &str) -> bool {
         "hBuffer", "hMoney", "hConnect", "hDivide", "hStartRow", "hBattleTurn", "hDMA", "hSystemBooted", "hMG", "hFFC",
     ];
     PREFIXES.iter().any(|p| name.starts_with(p)) || HRAM.iter().any(|p| name.starts_with(p))
+}
+
+/// Which bytes of battle memory the checks compare: not those whose every name is display or
+/// scratch ([`ignored`]), and not those that differ between two plays of the same parity battle
+/// with different waits at the menus (they depend on timing, not on the battle).
+#[derive(Clone)]
+pub struct Mask {
+    /// Indices into `C000-DFFF` (bank 0, then bank 1) and `FF80-FFFE`.
+    pub wram: Vec<u16>,
+    pub hram: Vec<u8>,
+}
+
+impl Mask {
+    pub fn new(syms: &crystal::Symbols, noise: &[bool]) -> Mask {
+        let wram = (0..0x2000u16)
+            .filter(|&i| {
+                let (bank, addr) = if i < 0x1000 { (0u8, 0xC000 + i) } else { (1u8, 0xD000 + (i - 0x1000)) };
+                !noise.get(i as usize).copied().unwrap_or(false) && !ignored_at(syms, bank, addr)
+            })
+            .collect();
+        let hram = (0..0x7fu8)
+            .filter(|&i| !noise.get(0x2000 + i as usize).copied().unwrap_or(false) && !ignored_at(syms, 0, 0xFF80 + i as u16))
+            .collect();
+        Mask { wram, hram }
+    }
+
+    /// The compared bytes that differ, named (at most `max`), as (first/second).
+    pub fn diffs(&self, syms: &crystal::Symbols, a_wram: &[u8], a_hram: &[u8], b_wram: &[u8], b_hram: &[u8], max: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        for &i in &self.wram {
+            let i = i as usize;
+            if a_wram[i] == b_wram[i] {
+                continue;
+            }
+            if out.len() >= max {
+                break;
+            }
+            let (bank, addr) = if i < 0x1000 { (0u8, 0xC000 + i as u16) } else { (1u8, 0xD000 + (i - 0x1000) as u16) };
+            let names = syms.names_at(bank, addr);
+            let base = names.first().and_then(|n| syms.get(n)).map_or(addr, |s| s.addr);
+            out.push(format!("{}+{} ({:02x}/{:02x})", names.join("/"), addr - base, a_wram[i], b_wram[i]));
+        }
+        for &i in &self.hram {
+            let i = i as usize;
+            if a_hram.get(i) == b_hram.get(i) || out.len() >= max {
+                continue;
+            }
+            let (a, b) = (a_hram.get(i).copied().unwrap_or(0), b_hram.get(i).copied().unwrap_or(0));
+            out.push(format!("{} ({a:02x}/{b:02x})", syms.names_at(0, 0xFF80 + i as u16).join("/")));
+        }
+        out
+    }
+
+    pub fn same(&self, a_wram: &[u8], a_hram: &[u8], b_wram: &[u8], b_hram: &[u8]) -> bool {
+        self.wram.iter().all(|&i| a_wram[i as usize] == b_wram[i as usize])
+            && self.hram.iter().all(|&i| a_hram.get(i as usize) == b_hram.get(i as usize))
+    }
+}
+
+/// The bytes that depend on timing: play parity runs `runs` with no waits and with random waits
+/// at the menus (the same battles) with `breakpoints`, and mark every byte that differs at a
+/// checkpoint. Index `0x2000 + i` is HRAM byte `i`.
+pub fn timing_noise(driver: &Driver, breakpoints: &[emu::Breakpoint], runs: &[u64]) -> Result<Vec<bool>> {
+    let mut noise = vec![false; 0x2000 + 0x7f];
+    for &i in runs {
+        let mut plays = Vec::new();
+        for delay in [None, Some(120), Some(37)] {
+            let d = Driver { config: crate::driver::RunConfig { max_delay: delay, keep_log: false, ..driver.config.clone() }, ..*driver };
+            let mut m = d.emulator();
+            m.as_any_mut().downcast_mut::<emu::Emulator>().expect("a Game Boy machine").set_breakpoints(breakpoints.to_vec(), 0x1d);
+            d.run(m.as_mut(), i, None);
+            plays.push(m.as_any_mut().downcast_mut::<emu::Emulator>().expect("a Game Boy machine").take_hits());
+        }
+        for other in &plays[1..] {
+            for ((ka, a), (kb, b)) in plays[0].iter().zip(other.iter()) {
+                if ka != kb {
+                    break;
+                }
+                for j in 0..0x2000 {
+                    if a.wram[j] != b.wram[j] {
+                        noise[j] = true;
+                    }
+                }
+                for j in 0..0x7f.min(a.hram.len()).min(b.hram.len()) {
+                    if a.hram[j] != b.hram[j] {
+                        noise[0x2000 + j] = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok(noise)
+}
+
+/// The mask `native-check` compares with: names, and timing noise measured at turn starts.
+pub fn check_mask(native: &Native, driver: &Driver, runs: &[u64]) -> Result<Mask> {
+    let bt = native.gen2.addrs.BattleTurn;
+    let noise = timing_noise(driver, &[emu::Breakpoint { bank: bt.bank, addr: bt.addr }], runs)?;
+    Ok(Mask::new(&native.gen2.syms, &noise))
 }
 
 /// The memory of one turn's start, as the emulator or the engine had it.
@@ -513,7 +624,7 @@ pub fn attribute(syms: &crystal::Symbols, c: &emu::RandomCall) -> String {
 }
 
 /// Compare run `index` played both ways.
-pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Result<Checked> {
+pub fn check(native: &Native, driver: &Driver, start: &Start, mask: &Mask, index: u64) -> Result<Checked> {
     let (emu_rec, emu_turns, emu_calls) = emulator_run(native, driver, index)?;
     let native_turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::<TurnMemory>::new()));
     let sink = native_turns.clone();
@@ -541,37 +652,9 @@ pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Res
 
     // Memory at the top of each turn both reached.
     for (t, (a, b)) in emu_turns.iter().zip(nat_turns.iter()).enumerate() {
-        let mut diffs: Vec<String> = Vec::new();
-        for i in 0..0x2000usize {
-            if a.wram[i] == b.wram[i] {
-                continue;
-            }
-            let (bank, addr) = if i < 0x1000 { (0u8, 0xC000 + i as u16) } else { (1u8, 0xD000 + (i - 0x1000) as u16) };
-            let name = syms.name_at(bank, addr).unwrap_or("?");
-            if ignored(name) {
-                continue;
-            }
-            let base = syms.get(name).map_or(addr, |s| s.addr);
-            let entry = format!("{name}+{} (game {:02x}, native {:02x})", addr - base, a.wram[i], b.wram[i]);
-            if diffs.len() < 12 {
-                diffs.push(entry);
-            }
-        }
-        for i in 0..0x7f.min(a.hram.len()).min(b.hram.len()) {
-            if a.hram[i] == b.hram[i] {
-                continue;
-            }
-            let addr = 0xFF80 + i as u16;
-            let name = syms.name_at(0, addr).unwrap_or("?");
-            if ignored(name) {
-                continue;
-            }
-            if diffs.len() < 12 {
-                diffs.push(format!("{name} (game {:02x}, native {:02x})", a.hram[i], b.hram[i]));
-            }
-        }
+        let diffs = mask.diffs(syms, &a.wram, &a.hram, &b.wram, &b.hram, 12);
         if !diffs.is_empty() {
-            return differ(t as u32 + 1, format!("memory at the top of turn {}: {}", t + 1, diffs.join(", ")));
+            return differ(t as u32 + 1, format!("memory at the top of turn {} (game/native): {}", t + 1, diffs.join(", ")));
         }
     }
     let Some(nat_rec) = nat_rec else {
@@ -610,10 +693,11 @@ pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Res
 pub fn check_many(native: &Native, driver: &Driver, start: &Start, range: std::ops::Range<u64>, threads: usize) -> Result<Vec<(u64, Checked)>> {
     use rayon::prelude::*;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build()?;
+    let mask = check_mask(native, driver, &[range.start, range.start + 1])?;
     Ok(pool.install(|| {
         range
             .into_par_iter()
-            .map(|i| (i, check(native, driver, start, i).unwrap_or_else(|e| Checked::Unsupported(format!("error: {e:#}")))))
+            .map(|i| (i, check(native, driver, start, &mask, i).unwrap_or_else(|e| Checked::Unsupported(format!("error: {e:#}")))))
             .collect()
     }))
 }

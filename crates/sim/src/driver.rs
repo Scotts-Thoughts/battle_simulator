@@ -304,11 +304,24 @@ impl Driver<'_> {
     }
 
     /// Play run `index` on `emu` (from [`Driver::emulator`]).
-    pub fn run(&self, emu: &mut dyn Machine, index: u64, mut hook: Option<FrameHook>) -> RunRecord {
+    pub fn run(&self, emu: &mut dyn Machine, index: u64, hook: Option<FrameHook>) -> RunRecord {
+        self.run_from(emu, index, None, hook)
+    }
+
+    /// [`Driver::run`], or, with `state`, from that state (a battle under way, at a battle menu)
+    /// instead of the seeded snapshot: the strategy then starts afresh there, and run `index`'s
+    /// generator only times the menus.
+    pub fn run_from(&self, emu: &mut dyn Machine, index: u64, state: Option<&[u8]>, mut hook: Option<FrameHook>) -> RunRecord {
         let game = self.game;
         let backend = &*game.backend;
         let counting = backend.turn_counting();
-        let mut rng = self.begin(emu, index);
+        let mut rng = match state {
+            None => self.begin(emu, index),
+            Some(st) => {
+                emu.restore(st);
+                Rng::for_run(self.master_seed, index)
+            }
+        };
 
         let start_frames = emu.frames();
         // At the snapshot (the top of turn 1) the counter has not yet been bumped for turn 1.

@@ -81,6 +81,14 @@ impl Symbols {
         self.sorted[..i].iter().rev().find(|(s, _)| s.bank == bank || s.addr < 0x4000).map(|(_, n)| n.as_str())
     }
 
+    /// Every name of the nearest symbol at or before (bank, addr): a union's members share an
+    /// address.
+    pub fn names_at(&self, bank: u8, addr: u16) -> Vec<&str> {
+        let i = self.sorted.partition_point(|(s, _)| (s.bank, s.addr) <= (bank, addr));
+        let Some((at, _)) = self.sorted[..i].iter().rev().find(|(s, _)| s.bank == bank || s.addr < 0x4000) else { return Vec::new() };
+        self.sorted[..i].iter().rev().take_while(|(s, _)| s == at).map(|(_, n)| n.as_str()).collect()
+    }
+
     pub fn len(&self) -> usize {
         self.by_name.len()
     }

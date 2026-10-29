@@ -913,6 +913,7 @@ fn real_main() -> Result<()> {
                 cmd.args([
                     "--mode",
                     match run.mode {
+                        _ if run.native => "parity",
                         Mode::Ideal => "ideal",
                         Mode::Parity => "parity",
                         Mode::Authentic => "authentic",

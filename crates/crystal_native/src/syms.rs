@@ -101,5 +101,5 @@ syms! {
     TypeMatchups, CriticalHitChances, CriticalHitMoves, StatLevelMultipliers, StatLevelMultipliers_Applied,
     TypeBoostItems, AccuracyLevelMultipliers, FlailReversalPower, WeatherTypeModifiers, WeatherMoveModifiers,
     BadgeTypeBoosts, MoveEffectPriorities,
-    BattleTurn, BattleCommand_CheckTurn, Random,
+    BattleTurn, BattleCommand_CheckTurn, Random, DoMove,
 }

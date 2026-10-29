@@ -29,15 +29,16 @@ fn handler(name: &str) -> Option<Command> {
 impl Engine {
     pub(crate) fn build_command_table(&mut self) -> Result<()> {
         let table = self.romsym.BattleCommandPointers;
-        // The handlers run in the bank DoMove runs in: the one the pointer table is in.
-        let bank = table.bank;
+        // The pointers are read from the table's bank, but the handlers run in the bank `DoMove`
+        // runs in (`jp hl` without a bank switch), so they are named there.
+        let bank = self.romsym.DoMove.bank;
         self.commands = vec![None; 256];
         self.command_names = vec![String::new(); 256];
         // The table runs to the next symbol (`NUM_EFFECT_COMMANDS` entries).
         let end = self.syms.next_after(table).map_or(table.addr + 2 * 0xaf, |s| s.addr);
         let count = ((end - table.addr) / 2).min(255) as usize;
         for id in 1..=count {
-            let ptr = self.rom_word(bank, table.addr + 2 * (id as u16 - 1));
+            let ptr = self.rom_word(table.bank, table.addr + 2 * (id as u16 - 1));
             let name = self.syms.name_at(bank, ptr).unwrap_or("?").to_string();
             self.commands[id] = handler(&name);
             self.command_names[id] = name;

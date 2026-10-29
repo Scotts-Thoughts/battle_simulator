@@ -87,6 +87,7 @@ impl Battle<'_> {
             if self.halted() || self.r(self.e.ram.wBattleEnded) != 0 {
                 return;
             }
+
         }
     }
 
@@ -158,8 +159,31 @@ impl Battle<'_> {
                 self.r(r.wBattleMonMoves + slot as u16)
             };
             self.w(r.wCurPlayerMove, mv);
+            self.move_info_box(slot);
         }
+        // UpdateBattleHuds, after the menu.
+        self.update_battle_huds_state();
         self.parse_player_action_encored();
+    }
+
+    /// What `MoveSelectionScreen`'s move info box leaves in memory once the cursor rests on
+    /// `slot`: `GetMaxPPOfMove` for the battle mon (`wCurPartyMon`, `wMonType`) and the move's
+    /// max PP in `wTempPP` (which shares its byte with `wTypeMatchup`).
+    fn move_info_box(&mut self, slot: u8) {
+        let r = &self.e.ram;
+        let cur = self.r(r.wCurBattleMon);
+        self.w(r.wCurPartyMon, cur);
+        self.w(self.e.faint.wMonType.addr, WILDMON);
+        let mv = self.r(r.wBattleMonMoves + slot as u16);
+        let base = self.move_attr(mv, MOVE_PP);
+        let pp = self.r(r.wBattleMonPP + slot as u16);
+        // ComputeMaxPP: each PP Up adds a fifth of the base PP, at most 7.
+        let mut b = (pp & PP_UP_MASK) | base;
+        let fifth = (base / 5).min(7);
+        for _ in 0..pp >> 6 {
+            b = b.wrapping_add(fifth);
+        }
+        self.w(self.e.faint.wTempPP.addr, b & PP_MASK);
     }
 
     /// `ParsePlayerAction.encored` and on.
@@ -386,6 +410,7 @@ impl Battle<'_> {
         if self.residual_damage() {
             return self.handle_enemy_mon_faint();
         }
+        self.update_battle_huds_state();
         self.flush();
         if self.halted() {
             return;
@@ -405,6 +430,7 @@ impl Battle<'_> {
         if self.residual_damage() {
             return self.handle_player_mon_faint();
         }
+        self.update_battle_huds_state();
         self.w(r.wBattlePlayerAction, 0);
     }
 
@@ -432,6 +458,7 @@ impl Battle<'_> {
         if self.residual_damage() {
             return self.handle_player_mon_faint();
         }
+        self.update_battle_huds_state();
         self.flush();
         if self.halted() {
             return;
@@ -454,6 +481,7 @@ impl Battle<'_> {
         if self.residual_damage() {
             return self.handle_enemy_mon_faint();
         }
+        self.update_battle_huds_state();
         self.w(r.wBattlePlayerAction, 0);
     }
 

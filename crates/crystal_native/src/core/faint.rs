@@ -35,7 +35,7 @@ syms! {
     wBattleMonNickname, wEnemyMonNickname, wEnemySwitchMonIndex, wBattleHUDTiles, wPlaceBallsX,
     wPlaceBallsDirection, wTextDecimalByte, wBattleReward, wAmuletCoin, wEnemyMonHappiness,
     // RAM: parties, Pokémon data, names
-    wMonType, wCurPartyLevel, wTempLevel, wTempSpecies, wEvolvableFlags, wCurBaseData, wBaseDexNo,
+    wMonType, wTempPP, wCurPartyLevel, wTempLevel, wTempSpecies, wEvolvableFlags, wCurBaseData, wBaseDexNo,
     wBaseStats, wBaseType1, wBaseType2, wBaseCatchRate, wBaseExp, wBaseGrowthRate, wPartyMonNicknames,
     wOTPartyMonNicknames, wStringBuffer1, wMonOrItemNameBuffer, wNamedObjectType, wUnusedNamesPointer,
     wPredefID, wPredefAddress, wPartyMon1CaughtLocation, wPartyMon1Happiness, wPartyMon1Exp,
@@ -1308,6 +1308,12 @@ impl Battle<'_> {
     }
 
     // --- what the display routines leave -------------------------------------------------------
+
+    /// `UpdateBattleHuds` (and `RefreshBattleHuds`): what both HUDs leave in memory.
+    pub(crate) fn update_battle_huds_state(&mut self) {
+        self.update_player_hud_state();
+        self.update_enemy_hud_state();
+    }
 
     /// `UpdatePlayerHUD` (`DrawPlayerHUD`): `PrintPlayerHUD`, then `wMonType` PARTYMON for the HP
     /// and experience bars.

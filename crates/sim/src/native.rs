@@ -460,6 +460,11 @@ pub(crate) fn ignored(name: &str) -> bool {
         "wDecompress", "wScrolling", "wPlayerStepVector", "wDayOfWeek", "wTimeOfDay", "wCurTimeOfDay", "wRTC", "wStart",
         "wPalette", "wMobile", "wLinkBattleRNs", "wRedrawRowOrColumn", "wTempMon", "wBuffer", "wScratch", "wDudeMonster",
         "wNamedObjectIndex", "wCurSpecies", "wPokemonData", "wPlayerMinimized", "wEnemyMinimized", "wRestartClock", "wPredefHL",
+        // Menus, cursors, far calls, the HP bar's animation, sound, and overworld unions.
+        "wNamedObjectType", "wMenuData", "wMoreMenuData", "wCursor", "wFarCall", "wBattleMenuCursorPosition", "wNumMoves",
+        "wCurHPAnim", "wCurHPBarPixels", "wLinkBattleRN", "wFieldMoveData", "wCurTrack", "wCurMusicByte", "wCurSFX",
+        "wPitchSweep", "wLowHealthAlarm", "wCurChannel", "wCurEnemyItem", "wPredef", "wNewHPBarPixels",
+        "wStereo", "wNoise", "wVolume", "wMusicFade", "wLastVolume", "wSoundOutput", "wSoundInput", "wSFX", "wDanger",
     ];
     const HRAM: &[&str] = &[
         "hROMBank", "hVBlank", "hBGMap", "hSCX", "hSCY", "hWX", "hWY", "hLCD", "hJoy", "hFrame", "hOAM", "hCGB", "hSPB",
@@ -467,8 +472,11 @@ pub(crate) fn ignored(name: &str) -> bool {
         "hProduct", "hDividend", "hDivisor", "hQuotient", "hRemainder", "hMathBuffer", "hPrintNum", "hSerial", "hClock",
         "hSeconds", "hMinutes", "hHours", "hDelay", "hUsed", "hMapAnims", "hTileAnim", "hLYOverride", "hWRAMBank", "hSRAM",
         "hBuffer", "hMoney", "hConnect", "hDivide", "hStartRow", "hBattleTurn", "hDMA", "hSystemBooted", "hMG", "hFFC",
+        "hMapObjectIndex", "hTempBank", "hFarByte",
     ];
-    PREFIXES.iter().any(|p| name.starts_with(p)) || HRAM.iter().any(|p| name.starts_with(p))
+    // Unnamed labels (`wd1f3`) say nothing about a byte.
+    let anonymous = name.len() == 5 && name.starts_with('w') && name[1..].chars().all(|c| c.is_ascii_hexdigit());
+    anonymous || PREFIXES.iter().any(|p| name.starts_with(p)) || HRAM.iter().any(|p| name.starts_with(p))
 }
 
 /// Which bytes of battle memory the checks compare: not those whose every name is display or

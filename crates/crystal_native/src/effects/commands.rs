@@ -1625,7 +1625,7 @@ impl Battle<'_> {
         let r = &self.e.ram;
         let dmg = self.r16(r.wCurDamage);
         if dmg == 0 {
-            return;
+            return self.update_battle_huds_state();
         }
         if !ignore_sub && self.bit(r.wEnemySubStatus4, SUBSTATUS_SUBSTITUTE) {
             return self.do_substitute_damage();
@@ -1648,6 +1648,7 @@ impl Battle<'_> {
         self.w(r.wHPBuffer3, new as u8);
         self.w(r.wWhichHPBar, 0);
         self.damage_event(false, hp - new);
+        self.update_battle_huds_state();
     }
 
     /// `DoPlayerDamage`.
@@ -1655,7 +1656,7 @@ impl Battle<'_> {
         let r = &self.e.ram;
         let dmg = self.r16(r.wCurDamage);
         if dmg == 0 {
-            return;
+            return self.update_battle_huds_state();
         }
         if !ignore_sub && self.bit(r.wPlayerSubStatus4, SUBSTATUS_SUBSTITUTE) {
             return self.do_substitute_damage();
@@ -1677,6 +1678,7 @@ impl Battle<'_> {
         self.w(r.wHPBuffer1, max as u8);
         self.w(r.wWhichHPBar, 1);
         self.damage_event(true, hp - new);
+        self.update_battle_huds_state();
     }
 
     /// A [`crate::Event::Damage`]: by the current move when the damage is the attack's

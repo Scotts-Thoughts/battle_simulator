@@ -336,7 +336,7 @@ impl Backend for Gen1 {
 
     fn configure(&self, m: &mut dyn Machine, rng: RngMode, turbo: bool) -> Result<()> {
         let emu = gb_mut(m);
-        if rng == RngMode::Ideal {
+        if matches!(rng, RngMode::Ideal | RngMode::Parity) {
             emu.set_div_override(Some(self.random_range()));
         }
         if turbo {
@@ -363,7 +363,7 @@ impl Backend for Gen1 {
                     emu.set_div_counter((d & 0x000f) | phase);
                 }
             }
-            RngMode::Ideal => emu.seed_div_override(rng.next_u64()),
+            RngMode::Ideal | RngMode::Parity => emu.seed_div_override(rng.next_u64()),
         }
     }
 

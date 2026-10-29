@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/emu", "crates/crystal", "crates/gen1", "crates/gen3", "crates/gen4", "crates/strategy", "crates/sim", "crates/route", "crates/cli", "crates/gui"]
+members = ["crates/emu", "crates/crystal", "crates/crystal_native", "crates/gen1", "crates/gen3", "crates/gen4", "crates/strategy", "crates/sim", "crates/route", "crates/cli", "crates/gui"]
 
 [workspace.package]
 version = "0.1.1"
@@ -19,6 +19,7 @@ clap = { version = "4", features = ["derive"] }
 
 emu = { path = "crates/emu" }
 crystal = { path = "crates/crystal" }
+crystal_native = { path = "crates/crystal_native" }
 gen1 = { path = "crates/gen1" }
 gen3 = { path = "crates/gen3" }
 gen4 = { path = "crates/gen4" }

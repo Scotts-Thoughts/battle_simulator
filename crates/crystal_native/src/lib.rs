@@ -1,0 +1,300 @@
+//! Pokémon Crystal's battle engine in Rust, ported routine by routine from the pokecrystal
+//! assembly the stp builds are made from (PLAN-native-gen2.md).
+//!
+//! The battle lives in a byte image of the game's own memory: work RAM banks 0 and 1 at
+//! `C000-DFFF` and high RAM at `FF80-FFFE`, at the addresses the build's `.sym` file gives. A
+//! battle starts from the RAM of the emulator's snapshot (the top of turn 1), so everything the
+//! game set up (parties, badge boosts, the trainer's AI) comes with it, and two battles can be
+//! compared with the emulator's byte for byte. Data (moves, types, move scripts, the AI's tables)
+//! is read from the ROM.
+//!
+//! Randomness: every call of the game's `Random` takes the next value of the "parity" stream
+//! ([`emu::parity_draw`]), as the emulator's parity mode makes the real game do. A battle that
+//! calls `Random` in the same places, in the same order, as the game is the same battle roll for
+//! roll; `native-check` in the simulator checks exactly that.
+//!
+//! What the engine does not do: draw anything, play sound, wait for frames, or run the menus. The
+//! player's choices come from a [`Controller`]; anything the port does not cover yet stops the
+//! battle with [`Stop::Unsupported`], and the simulator plays that battle on the emulator instead.
+
+// Routines are ported a file at a time; helpers wait for their callers.
+#![allow(dead_code)]
+
+pub mod consts;
+#[macro_use]
+mod syms;
+mod ai;
+mod core;
+mod effects;
+mod home;
+mod items;
+
+use anyhow::{Context, Result};
+use crystal::Symbols;
+pub use syms::{Ram, RomSyms};
+
+/// The engine for one ROM build: its ROM, its symbols resolved, and the battle command table.
+pub struct Engine {
+    pub rom: Vec<u8>,
+    pub syms: Symbols,
+    pub(crate) ram: Ram,
+    pub(crate) romsym: RomSyms,
+    /// Battle command id (1-based, as in the scripts) -> handler, built from the ROM's own
+    /// `BattleCommandPointers` by the routines' names.
+    pub(crate) commands: Vec<Option<effects::Command>>,
+    /// The names of commands with no handler yet, by id (for the `Unsupported` reason).
+    pub(crate) command_names: Vec<String>,
+}
+
+impl Engine {
+    pub fn new(rom: &[u8], syms: &Symbols) -> Result<Engine> {
+        let ram = Ram::resolve(syms).context("the native engine needs a RAM symbol this build does not have")?;
+        let romsym = RomSyms::resolve(syms).context("the native engine needs a ROM symbol this build does not have")?;
+        let mut e = Engine { rom: rom.to_vec(), syms: syms.clone(), ram, romsym, commands: Vec::new(), command_names: Vec::new() };
+        e.build_command_table()?;
+        Ok(e)
+    }
+
+    /// A byte of the ROM at a bank and address (`0000-3FFF` is bank 0 whatever `bank` says).
+    #[inline]
+    pub(crate) fn rom_byte(&self, bank: u8, addr: u16) -> u8 {
+        let off = if addr < 0x4000 { addr as usize } else { bank as usize * 0x4000 + (addr as usize - 0x4000) };
+        self.rom.get(off).copied().unwrap_or(0xff)
+    }
+
+    #[inline]
+    pub(crate) fn rom_word(&self, bank: u8, addr: u16) -> u16 {
+        u16::from_le_bytes([self.rom_byte(bank, addr), self.rom_byte(bank, addr.wrapping_add(1))])
+    }
+}
+
+/// Why a battle stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The game set `wBattleEnded` (the last enemy fainted, or the battle ended otherwise).
+    Ended,
+    /// The controller said stop (the simulator has its result: a knockout, a `lose when` rule).
+    Controller,
+    /// Something the port does not cover yet.
+    Unsupported(String),
+    /// The turn cap.
+    TurnCap,
+}
+
+/// Something that happened, for the simulator's record of the battle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A new turn began (the turn counter went up): the battle is at the top of `BattleTurn`.
+    TurnStart,
+    /// The enemy AI picked its move for the turn.
+    FoeChose { move_id: u8 },
+    /// HP went down. `by_move` is the move that did it as an attack (0 for anything else:
+    /// poison, recoil, weather, Curse, confusion), with `crit`.
+    Damage { on_player: bool, amount: u16, hp_after: u16, by_move: u8, crit: bool },
+    /// HP went up (healing, drain, items, Rest).
+    Heal { on_player: bool, hp_after: u16 },
+    /// An enemy Pokémon came out (party slot).
+    FoeSentOut { slot: u8 },
+    /// The player's Pokémon reached a new level.
+    LevelUp { level: u8 },
+    /// Something else changed that a `lose when` rule may look at (status, stat stages, ...).
+    Changed,
+}
+
+/// The choices a battle needs from outside.
+pub trait Controller {
+    /// The battle menu is up (`BattleMenu`): the move slot (0-3) to use, or `None` to stop the
+    /// battle here. `copy` is Mimic's target when the move needs one.
+    fn choose_move(&mut self, battle: &Battle) -> Option<Choice>;
+    /// A level-up offers `new_move` with every slot full: the slot to forget for it, or `None`
+    /// to not learn it.
+    fn learn_move(&mut self, battle: &Battle, new_move: u8) -> Option<u8>;
+    /// Something happened; return false to stop the battle now.
+    fn event(&mut self, battle: &Battle, event: &Event) -> bool;
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub slot: u8,
+}
+
+/// Registers some routines leave for the next (`DoMove` keeps BC across battle commands, and
+/// `BattleCommand_DamageStats` hands power, level, attack and defense to
+/// `BattleCommand_DamageCalc` in D, E, B and C).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Regs {
+    pub b: u8,
+    pub c: u8,
+    pub d: u8,
+    pub e: u8,
+}
+
+/// One battle in progress.
+pub struct Battle<'e> {
+    pub(crate) e: &'e Engine,
+    /// `0000-FFFF`; only `C000-DFFF` (WRAM bank 0, then bank 1) and `FF80-FFFE` are used.
+    pub(crate) m: Box<[u8; 0x10000]>,
+    pub(crate) regs: Regs,
+    /// The parity stream's state.
+    rng: u64,
+    /// `Random` calls so far.
+    pub random_calls: u64,
+    /// Where each `Random` call came from (with [`Battle::log_random`]).
+    pub random_log: Option<Vec<&'static str>>,
+    pub(crate) stop: Option<Stop>,
+    pub(crate) events: Vec<Event>,
+    ctl: Option<Box<dyn Controller + 'e>>,
+    /// Turns begun (the top of `BattleTurn` reached).
+    pub turns: u32,
+    pub max_turns: u32,
+    /// Called at the top of every turn with the battle's memory (for `native-check`).
+    pub on_turn: Option<Box<dyn FnMut(&Battle) + 'e>>,
+}
+
+impl<'e> Battle<'e> {
+    /// A battle from the emulator's RAM at the top of turn 1 (`BattleTurn`): all of work RAM
+    /// (32 KiB, bank 0 first) and high RAM, and the parity stream's seed (what the emulator's
+    /// parity mode was seeded with).
+    pub fn new(e: &'e Engine, wram: &[u8], hram: &[u8], seed: u64) -> Battle<'e> {
+        let mut m = Box::new([0u8; 0x10000]);
+        let n = wram.len().min(0x2000);
+        m[0xC000..0xC000 + n].copy_from_slice(&wram[..n]);
+        let h = hram.len().min(0x7f);
+        m[0xFF80..0xFF80 + h].copy_from_slice(&hram[..h]);
+        Battle {
+            e,
+            m,
+            regs: Regs::default(),
+            rng: seed,
+            random_calls: 0,
+            random_log: None,
+            stop: None,
+            events: Vec::new(),
+            ctl: None,
+            turns: 0,
+            max_turns: 300,
+            on_turn: None,
+        }
+    }
+
+    /// Keep the caller of every `Random` call in [`Battle::random_log`].
+    pub fn log_random(&mut self) {
+        self.random_log = Some(Vec::new());
+    }
+
+    pub fn engine(&self) -> &'e Engine {
+        self.e
+    }
+
+    pub fn stopped(&self) -> Option<&Stop> {
+        self.stop.as_ref()
+    }
+
+    /// The battle's memory: `C000-DFFF` and `FF80-FFFE` as the game has them.
+    pub fn memory(&self) -> &[u8; 0x10000] {
+        &self.m
+    }
+
+    /// Play until the battle ends or stops; the controller comes back with the reason.
+    pub fn run(&mut self, ctl: Box<dyn Controller + 'e>) -> (Stop, Box<dyn Controller + 'e>) {
+        self.ctl = Some(ctl);
+        self.battle_turn();
+        self.flush();
+        let ctl = self.ctl.take().expect("the controller");
+        (self.stop.clone().unwrap_or(Stop::Ended), ctl)
+    }
+
+    /// Stop with "not supported yet" (the first reason is kept).
+    pub(crate) fn unsupported(&mut self, what: impl Into<String>) {
+        if self.stop.is_none() {
+            self.stop = Some(Stop::Unsupported(what.into()));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn halted(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    pub(crate) fn emit(&mut self, ev: Event) {
+        self.events.push(ev);
+    }
+
+    /// Hand the events so far to the controller; it may stop the battle.
+    pub(crate) fn flush(&mut self) {
+        if self.events.is_empty() {
+            return;
+        }
+        let Some(mut ctl) = self.ctl.take() else { return };
+        let events = std::mem::take(&mut self.events);
+        for ev in &events {
+            if !ctl.event(self, ev) && self.stop.is_none() {
+                self.stop = Some(Stop::Controller);
+            }
+        }
+        self.ctl = Some(ctl);
+    }
+
+    /// Ask the controller for the move to use (the battle menu).
+    pub(crate) fn ask_move(&mut self) -> Option<Choice> {
+        self.flush();
+        let mut ctl = self.ctl.take()?;
+        let c = ctl.choose_move(self);
+        self.ctl = Some(ctl);
+        c
+    }
+
+    /// Ask the controller which move to forget for `new_move` (`None`: do not learn it).
+    pub(crate) fn ask_learn(&mut self, new_move: u8) -> Option<u8> {
+        self.flush();
+        let mut ctl = self.ctl.take()?;
+        let c = ctl.learn_move(self, new_move);
+        self.ctl = Some(ctl);
+        c
+    }
+
+    /// The game's `Random` (parity mode): the next value of the stream in `hRandomSub` (returned)
+    /// and `hRandomAdd`. `from` names the routine that called it, for `native-check`.
+    pub(crate) fn random(&mut self, from: &'static str) -> u8 {
+        let (sub, add) = emu::parity_draw(&mut self.rng);
+        let r = &self.e.ram;
+        self.m[r.hRandomAdd as usize] = add;
+        self.m[r.hRandomSub as usize] = sub;
+        self.random_calls += 1;
+        if let Some(log) = self.random_log.as_mut() {
+            log.push(from);
+        }
+        sub
+    }
+
+    /// `BattleRandom`: `Random` outside link battles, with the value also left in
+    /// `wPredefHL + 1`.
+    pub(crate) fn battle_random(&mut self, from: &'static str) -> u8 {
+        let a = self.random(from);
+        let p = self.e.ram.wPredefHL + 1;
+        self.w(p, a);
+        a
+    }
+
+    /// `RandomRange`: a random number in `0..c`, from `hRandomAdd` with the values that would
+    /// bias it rejected.
+    pub(crate) fn random_range(&mut self, c: u8, from: &'static str) -> u8 {
+        let b = (256u16 % c as u16) as u8;
+        loop {
+            self.random(from);
+            let v = self.r(self.e.ram.hRandomAdd);
+            if v.checked_add(b).is_some() {
+                return v % c;
+            }
+        }
+    }
+}
+
+impl emu::Mem for Battle<'_> {
+    fn read(&self, bank: u8, addr: u16) -> u8 {
+        match addr {
+            0x0000..=0x7FFF => self.e.rom_byte(bank, addr),
+            _ => self.m[addr as usize],
+        }
+    }
+}

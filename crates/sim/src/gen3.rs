@@ -370,7 +370,7 @@ impl Backend for Gen3 {
         if turbo {
             bail!("turbo mode is only available for Game Boy games");
         }
-        if rng == RngMode::Ideal {
+        if matches!(rng, RngMode::Ideal | RngMode::Parity) {
             // Every call of the game's Random gets a fresh, independent value.
             gba_mut(m).add_hook(self.addrs.Random, HookKind::Reseed(self.addrs.gRngValue))?;
         }
@@ -410,7 +410,7 @@ impl Backend for Gen3 {
         let g = gba_mut(m);
         match mode {
             RngMode::Authentic => g.write_u32(a.gRngValue, (rng.next_u64() >> 32) as u32),
-            RngMode::Ideal => g.seed_hooks(rng.next_u64()),
+            RngMode::Ideal | RngMode::Parity => g.seed_hooks(rng.next_u64()),
         }
         // Quick Claw's roll for the turn, drawn when the turn began (before the snapshot).
         g.write_u16(a.gRandomTurnNumber, (rng.next_u64() >> 48) as u16);

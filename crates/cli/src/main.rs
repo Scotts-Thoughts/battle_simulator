@@ -71,6 +71,9 @@ struct SetupArgs {
 enum Mode {
     Authentic,
     Ideal,
+    /// Crystal: every `Random` call returns the next value of a host stream (what the native
+    /// engine is checked against; otherwise the same as ideal).
+    Parity,
 }
 
 #[derive(Args, Clone)]
@@ -161,6 +164,19 @@ enum Cmd {
         /// Write the battle as a Super Shuckie replay file (authentic RNG, turbo off).
         #[arg(long)]
         export_shuckie: Option<PathBuf>,
+    },
+    /// Crystal: play battles both on the emulator (parity mode) and on the native engine from the
+    /// same random stream, and report where they differ (PLAN-native-gen2.md).
+    NativeCheck {
+        #[command(flatten)]
+        run: RunArgs,
+        #[arg(long, default_value_t = 100)]
+        runs: u64,
+        /// The first run index.
+        #[arg(long, default_value_t = 0)]
+        first: u64,
+        #[arg(long)]
+        threads: Option<usize>,
     },
     /// Check the damage calculator against the game hit by hit, and the RNG modes statistically.
     Calibrate {
@@ -414,6 +430,7 @@ fn run_config(r: &RunArgs, keep_log: bool) -> RunConfig {
         rng: match r.mode {
             Mode::Authentic => RngMode::Authentic,
             Mode::Ideal => RngMode::Ideal,
+            Mode::Parity => RngMode::Parity,
         },
         max_frames: r.max_frames,
         max_turns: r.max_turns,
@@ -661,7 +678,7 @@ fn write_csv(game: &Game, path: &PathBuf, records: &[RunRecord]) -> Result<()> {
 fn state_of(cmd: &Cmd) -> Option<&PathBuf> {
     match cmd {
         Cmd::Inspect { setup } | Cmd::Check { setup, .. } | Cmd::Route { setup, .. } => Some(&setup.state),
-        Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } => Some(&run.setup.state),
+        Cmd::Run { run, .. } | Cmd::Replay { run, .. } | Cmd::Calibrate { run, .. } | Cmd::NativeCheck { run, .. } => Some(&run.setup.state),
         Cmd::Fixture { .. } | Cmd::Trainers { .. } | Cmd::Battles { .. } | Cmd::FromReplay { .. } | Cmd::Syms { .. } | Cmd::Roms | Cmd::AddHack { .. } | Cmd::Fingerprints => None,
     }
 }
@@ -766,6 +783,40 @@ fn real_main() -> Result<()> {
             let s = load_strategy(&game, &p.info, &strategy)?;
             println!("{}: OK ({} sections)", strategy.display(), s.sections.len());
         }
+        Cmd::NativeCheck { mut run, runs, first, threads } => {
+            run.mode = Mode::Parity;
+            let p = load_prepared(&game, &run.setup)?;
+            let s = load_strategy(&game, &p.info, &run.strategy)?;
+            let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, true), master_seed: run.seed };
+            let native = sim::native::Native::load(&game)?;
+            let start = sim::native::Start::of(&driver);
+            let threads = threads.unwrap_or(4);
+            println!("Comparing {runs} battles (seed {}, from run {first}) on {threads} threads...", run.seed);
+            let t = std::time::Instant::now();
+            let results = sim::native::check_many(&native, &driver, &start, first..first + runs, threads)?;
+            let mut same = 0;
+            let mut unsupported: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+            let mut differs = Vec::new();
+            for (i, r) in results {
+                match r {
+                    sim::native::Checked::Same { .. } => same += 1,
+                    sim::native::Checked::Unsupported(why) => unsupported.entry(why).or_default().push(i),
+                    sim::native::Checked::Differs(d) => differs.push(d),
+                }
+            }
+            println!("{same} the same, {} handed to the emulator, {} different ({:.1} s)", unsupported.values().map(|v| v.len()).sum::<usize>(), differs.len(), t.elapsed().as_secs_f64());
+            let mut u: Vec<_> = unsupported.into_iter().collect();
+            u.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+            for (why, v) in u {
+                println!("  unsupported ({}x, e.g. run {}): {why}", v.len(), v[0]);
+            }
+            for d in differs.iter().take(20) {
+                println!("  run {} differs: {}", d.run, d.what);
+            }
+            if !differs.is_empty() {
+                std::process::exit(1);
+            }
+        }
         Cmd::Run { mut run, runs, until_ci, threads, json, csv, logs } => {
             // Accurate time accounting plays the opening at the game's own speed too.
             run.setup.no_fast |= run.accurate_time;
@@ -840,6 +891,7 @@ fn real_main() -> Result<()> {
                     "--mode",
                     match run.mode {
                         Mode::Ideal => "ideal",
+                        Mode::Parity => "parity",
                         Mode::Authentic => "authentic",
                     },
                 ]);

@@ -165,18 +165,69 @@ pub struct Breakpoint {
     pub addr: u16,
 }
 
+/// Makes the game's `Random` return values from a host stream instead of the divider: the
+/// "parity" RNG mode, which a native battle engine drawing from the same stream can follow call
+/// for call. When the CPU reaches `ret` (the routine's last instruction, in ROM bank 0), A and the
+/// two RNG bytes are replaced with the next [`parity_draw`].
+#[derive(Clone, Debug)]
+pub struct RandomOverride {
+    pub ret: u16,
+    /// HRAM offsets of `hRandomAdd` and `hRandomSub`.
+    pub hram_add: usize,
+    pub hram_sub: usize,
+    /// Keep a [`RandomCall`] for every call (for `native-check`).
+    pub log: bool,
+}
+
+/// One call of the game's `Random` in parity mode.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RandomCall {
+    /// Where it returns to, and the ROM bank mapped then: the caller.
+    pub caller: u16,
+    pub bank: u8,
+    /// The two words below the return address on the stack (a wrapper's saved bank and its own
+    /// caller, as for Crystal's `BattleRandom`).
+    pub deeper: [u16; 2],
+    pub value: u8,
+    /// Frames emulated before the call.
+    pub frame: u64,
+}
+
+/// The next value of the parity stream: (`hRandomSub`, which `Random` returns in A,
+/// `hRandomAdd`). The stream is SplitMix64 from the run's seed.
+pub fn parity_draw(state: &mut u64) -> (u8, u8) {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 56) as u8, (z >> 48) as u8)
+}
+
+/// Instructions executed, by ROM offset (`0000-3FFF` as is, `4000-7FFF` by the bank mapped then),
+/// and after the ROM, `8000-FFFF` (code run from RAM).
+pub type Profile = Vec<u32>;
+
+/// Size of a [`Profile`] for a ROM of `rom_len` bytes.
+pub fn profile_len(rom_len: usize) -> usize {
+    rom_len.max(0x8000) + 0x8000
+}
+
 struct Shared {
     frames: AtomicU64,
     vblank: AtomicBool,
     rng_state: AtomicU64,
     div_overrides: AtomicU64,
     hits: std::sync::Mutex<Vec<(usize, RamCopy)>>,
+    random_calls: std::sync::Mutex<Vec<RandomCall>>,
 }
 
 struct Callbacks {
     shared: Arc<Shared>,
     div_override: Option<DivOverride>,
+    random_override: Option<RandomOverride>,
     breakpoints: Vec<Breakpoint>,
+    profile: Option<Arc<std::sync::Mutex<Profile>>>,
     /// HRAM offset of the game's current-ROM-bank variable.
     rom_bank_hram: usize,
 }
@@ -188,6 +239,54 @@ impl GameboyCallbacks for Callbacks {
     }
 
     fn executing_instruction(&mut self, instance: &mut RunningGameboy, address: u16, _opcode: u8) {
+        if let Some(p) = &self.profile {
+            let i = match address {
+                0x0000..=0x3FFF => address as usize,
+                0x4000..=0x7FFF => {
+                    let bank = instance.direct_access(DirectAccessRegion::HRAM).data.get(self.rom_bank_hram).copied().unwrap_or(1);
+                    bank as usize * 0x4000 + (address as usize - 0x4000)
+                }
+                _ => usize::MAX,
+            };
+            let mut p = p.lock().unwrap();
+            let len = p.len();
+            let i = if i == usize::MAX { len - 0x8000 + (address as usize - 0x8000) } else { i };
+            if let Some(c) = p.get_mut(i) {
+                *c += 1;
+            }
+        }
+        if let Some(ro) = &self.random_override
+            && address == ro.ret
+        {
+            let mut state = self.shared.rng_state.load(Ordering::Relaxed);
+            let (sub, add) = parity_draw(&mut state);
+            self.shared.rng_state.store(state, Ordering::Relaxed);
+            let mut r = instance.get_registers();
+            r.af = (sub as u16) << 8 | (r.af & 0xff);
+            instance.set_registers(&r);
+            let hram = instance.direct_access_mut(DirectAccessRegion::HRAM).data;
+            let bank = hram.get(self.rom_bank_hram).copied().unwrap_or(0);
+            hram[ro.hram_add] = add;
+            hram[ro.hram_sub] = sub;
+            self.shared.div_overrides.fetch_add(1, Ordering::Relaxed);
+            if ro.log {
+                // The return address is on top of the stack (in WRAM bank 0 for every game here).
+                let sp = r.sp as usize;
+                let ram = instance.direct_access(DirectAccessRegion::RAM).data;
+                let word = |at: usize| match at {
+                    0xC000..=0xCFFE => u16::from_le_bytes([ram[at - 0xC000], ram[at - 0xC000 + 1]]),
+                    _ => 0,
+                };
+                let call = RandomCall {
+                    caller: word(sp),
+                    bank,
+                    deeper: [word(sp + 2), word(sp + 4)],
+                    value: sub,
+                    frame: self.shared.frames.load(Ordering::Relaxed),
+                };
+                self.shared.random_calls.lock().unwrap().push(call);
+            }
+        }
         for (i, bp) in self.breakpoints.iter().enumerate() {
             if bp.addr != address {
                 continue;
@@ -245,7 +344,9 @@ pub struct Emulator {
     buttons: Buttons,
     rendering: bool,
     div_override: Option<DivOverride>,
+    random_override: Option<RandomOverride>,
     breakpoints: Vec<Breakpoint>,
+    profile: Option<Arc<std::sync::Mutex<Profile>>>,
     rom_bank_hram: usize,
 }
 
@@ -275,6 +376,7 @@ impl Emulator {
             rng_state: AtomicU64::new(0),
             div_overrides: AtomicU64::new(0),
             hits: std::sync::Mutex::new(Vec::new()),
+            random_calls: std::sync::Mutex::new(Vec::new()),
         });
         let mut emu = Emulator {
             gb,
@@ -283,7 +385,9 @@ impl Emulator {
             buttons: Buttons::NONE,
             rendering: false,
             div_override: None,
+            random_override: None,
             breakpoints: Vec::new(),
+            profile: None,
             rom_bank_hram: 0x1d,
         };
         emu.install_callbacks();
@@ -294,11 +398,34 @@ impl Emulator {
         let callbacks = Callbacks {
             shared: self.shared.clone(),
             div_override: self.div_override.clone(),
+            random_override: self.random_override.clone(),
             breakpoints: self.breakpoints.clone(),
+            profile: self.profile.clone(),
             rom_bank_hram: self.rom_bank_hram,
         };
         self.gb.set_callbacks(Some(Box::new(callbacks)));
-        self.gb.set_memory_callbacks_enabled(self.div_override.is_some() || !self.breakpoints.is_empty());
+        let any = self.div_override.is_some() || self.random_override.is_some() || !self.breakpoints.is_empty() || self.profile.is_some();
+        self.gb.set_memory_callbacks_enabled(any);
+    }
+
+    /// Turn the "parity" RNG mode on (see [`RandomOverride`]) or off. Seed it with
+    /// [`Emulator::seed_div_override`] (the two modes share the host PRNG state).
+    pub fn set_random_override(&mut self, random_override: Option<RandomOverride>) {
+        self.random_override = random_override;
+        self.install_callbacks();
+    }
+
+    /// The `Random` calls logged since the last call (parity mode with `log`).
+    pub fn take_random_calls(&mut self) -> Vec<RandomCall> {
+        std::mem::take(&mut *self.shared.random_calls.lock().unwrap())
+    }
+
+    /// Count instructions by address from now on (`None` stops counting). `rom_bank_hram` is
+    /// the HRAM offset of the game's current-ROM-bank variable.
+    pub fn set_profile(&mut self, profile: Option<Arc<std::sync::Mutex<Profile>>>, rom_bank_hram: usize) {
+        self.profile = profile;
+        self.rom_bank_hram = rom_bank_hram;
+        self.install_callbacks();
     }
 
     /// Set the breakpoints (empty turns them off). `rom_bank_hram` is the HRAM offset of the

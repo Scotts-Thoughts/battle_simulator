@@ -25,6 +25,11 @@ pub enum RngMode {
     /// `rDIV` read inside `Random` returns a host random byte; on the Game Boy Advance the RNG
     /// state is replaced with a host random value every frame.
     Ideal,
+    /// Ideal mode with a different injection, on Crystal: each call of `Random` returns the next
+    /// value of a host stream (see `emu::RandomOverride`), so the native battle engine, drawing
+    /// from the same stream, plays the same battle roll for roll. The other games treat it as
+    /// ideal mode (Generation 4 as authentic: its battle RNG is already a seeded stream).
+    Parity,
 }
 
 #[derive(Clone, Debug)]
@@ -593,6 +598,9 @@ impl Driver<'_> {
                         delay_left = match self.config.rng {
                             RngMode::Authentic => rng.below(self.config.max_delay.unwrap_or(backend.default_max_delay()) as u64 + 1),
                             RngMode::Ideal => 0,
+                            // Parity battles do not depend on timing; waits only when asked for (to
+                            // check exactly that).
+                            RngMode::Parity => self.config.max_delay.map_or(0, |d| rng.below(d as u64 + 1)),
                         };
                     }
                     menu_visits += 1;

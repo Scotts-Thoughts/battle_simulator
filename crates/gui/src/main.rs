@@ -63,6 +63,7 @@ fn launch(args: &[String], renderer: eframe::Renderer) -> eframe::Result {
         let index = arg(args, "--index").and_then(|s| s.parse().ok()).unwrap_or(0);
         let mode = match arg(args, "--mode").as_deref() {
             Some("ideal") => RngMode::Ideal,
+            Some("parity") => RngMode::Parity,
             _ => RngMode::Authentic,
         };
         let turbo = args.iter().any(|a| a == "--turbo");

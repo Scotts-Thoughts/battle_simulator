@@ -14,6 +14,7 @@ pub mod gen1;
 pub mod gen2;
 pub mod gen3;
 pub mod gen4;
+pub mod native;
 pub mod order;
 pub mod prepare;
 pub mod replay;

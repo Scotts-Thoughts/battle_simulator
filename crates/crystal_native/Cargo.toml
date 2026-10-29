@@ -1,0 +1,11 @@
+[package]
+name = "crystal_native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pokémon Crystal's battle engine in Rust, checked against the game call for call"
+
+[dependencies]
+crystal.workspace = true
+emu.workspace = true
+anyhow.workspace = true

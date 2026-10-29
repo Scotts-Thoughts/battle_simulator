@@ -8,6 +8,7 @@ description = "Battle driver, entropy, parallel runner, statistics, run logs"
 [dependencies]
 emu.workspace = true
 crystal.workspace = true
+crystal_native.workspace = true
 gen1.workspace = true
 gen3.workspace = true
 gen4.workspace = true

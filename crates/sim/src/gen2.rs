@@ -106,6 +106,17 @@ impl Gen2 {
         emu::DivOverride { pc_start: self.addrs.Random.addr, pc_end: self.addrs.Random_end.addr, bank: None }
     }
 
+    /// The game's `Random` for the "parity" RNG mode: its final `ret`, and the RNG bytes.
+    pub fn random_override(&self, log: bool) -> Result<emu::RandomOverride> {
+        let a = &self.addrs;
+        let ret = self.addrs.Random_end.offset(0xffff);
+        if self.rom.get(ret.rom_offset()) != Some(&0xc9) || ret.addr >= 0x4000 {
+            bail!("expected `Random` in ROM bank 0 to end in `ret`; parity mode cannot hook this ROM");
+        }
+        let hram = |s: crystal::Sym| s.addr as usize - 0xff80;
+        Ok(emu::RandomOverride { ret: ret.addr, hram_add: hram(a.hRandomAdd), hram_sub: hram(a.hRandomSub), log })
+    }
+
     fn mon_info(&self, m: &PartyMon) -> MonInfo {
         MonInfo {
             species: m.species as u16,
@@ -231,6 +242,27 @@ impl Gen2 {
             let at = a.wPartyMon1.offset(i * PARTYMON_STRUCT_LENGTH + 34);
             emu.read(a.wPartySpecies.bank, a.wPartySpecies.addr.wrapping_add(i)) != EGG && emu.read_bytes(at.bank, at.addr, 2) != [0, 0]
         })
+    }
+
+    /// The battle as the strategy sees it, from any memory holding the game's RAM (the
+    /// emulator's, or the native engine's).
+    pub fn state_of(&self, mem: &impl Mem) -> BattleState {
+        let st = crystal::BattleState::read(mem, &self.addrs);
+        BattleState {
+            me: self.side_state(&st.me, true),
+            foe: self.side_state(&st.foe, false),
+            weather: match st.weather_byte() {
+                1 => WeatherKind::Rain,
+                2 => WeatherKind::Sun,
+                3 => WeatherKind::Sand,
+                _ => WeatherKind::None,
+            },
+            weather_turns: if st.weather_byte() == 0 { 0 } else { st.weather_count },
+            foe_slot: st.foe_slot,
+            foe_party_hp: st.foe_party_hp.clone(),
+            foe_party_species: st.foe_party_species.iter().map(|&s| s as u16).collect(),
+            raw: Arc::new(st),
+        }
     }
 
     fn at_battle_turn(&self, emu: &Emulator) -> bool {
@@ -360,8 +392,10 @@ impl Backend for Gen2 {
 
     fn configure(&self, m: &mut dyn Machine, rng: RngMode, turbo: bool) -> Result<()> {
         let emu = gb_mut(m);
-        if rng == RngMode::Ideal {
-            emu.set_div_override(Some(self.random_range()));
+        match rng {
+            RngMode::Ideal => emu.set_div_override(Some(self.random_range())),
+            RngMode::Parity => emu.set_random_override(Some(self.random_override(false)?)),
+            RngMode::Authentic => {}
         }
         if turbo {
             self.patch_turbo(emu)?;
@@ -378,7 +412,7 @@ impl Backend for Gen2 {
                 emu.write(a.hRandomAdd.bank, a.hRandomAdd.addr, &[rng.byte()]);
                 emu.write(a.hRandomSub.bank, a.hRandomSub.addr, &[rng.byte()]);
             }
-            RngMode::Ideal => emu.seed_div_override(rng.next_u64()),
+            RngMode::Ideal | RngMode::Parity => emu.seed_div_override(rng.next_u64()),
         }
     }
 
@@ -460,22 +494,7 @@ impl Backend for Gen2 {
     }
 
     fn state(&self, m: &dyn Machine) -> BattleState {
-        let st = crystal::BattleState::read(&gb(m).view(), &self.addrs);
-        BattleState {
-            me: self.side_state(&st.me, true),
-            foe: self.side_state(&st.foe, false),
-            weather: match st.weather_byte() {
-                1 => WeatherKind::Rain,
-                2 => WeatherKind::Sun,
-                3 => WeatherKind::Sand,
-                _ => WeatherKind::None,
-            },
-            weather_turns: if st.weather_byte() == 0 { 0 } else { st.weather_count },
-            foe_slot: st.foe_slot,
-            foe_party_hp: st.foe_party_hp.clone(),
-            foe_party_species: st.foe_party_species.iter().map(|&s| s as u16).collect(),
-            raw: Arc::new(st),
-        }
+        self.state_of(&gb(m).view())
     }
 
     fn battle_menu_press(&self, cursor: u8) -> Buttons {

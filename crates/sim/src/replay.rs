@@ -192,28 +192,28 @@ pub fn export_problem(rng: RngMode, turbo: bool) -> Option<&'static str> {
     }
 }
 
-/// Simulate run `index` and write it as a Super Shuckie replay. A parity-mode (native engine)
-/// battle is found as an authentic one by its input timing (`crate::export`).
-pub fn export_run(driver: &Driver, index: u64, rom_path: &Path, path: &Path) -> Result<()> {
+/// Simulate run `index` and write it as a Super Shuckie replay; what was written, in a sentence
+/// or two. A parity-mode (native engine) battle is found as an authentic one by its input timing
+/// (`crate::export`), which takes minutes.
+pub fn export_run(driver: &Driver, index: u64, rom_path: &Path, path: &Path) -> Result<String> {
     if driver.config.rng == RngMode::Parity {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
         let found = crate::export::export(driver, index, rom_path, path, threads, &|turns, tried| {
             eprint!("\r  searching the input timing: {turns} turns matched, {tried} timings tried   ");
         })?;
         eprintln!();
-        if found.turns_matched >= found.turns {
+        return Ok(if found.turns_matched >= found.turns {
             if !crate::export::verify(driver, index, &found)? {
                 bail!("the replay found does not play back as the battle (a bug in the export search)");
             }
-            eprintln!("  the replay plays all {} turns of the battle exactly", found.turns);
+            format!("The replay plays all {} turns of the battle exactly.", found.turns)
         } else {
-            eprintln!(
-                "  the replay plays turns 1-{} exactly; turn {} could not be reproduced on the real game's random numbers, so from there it is an authentic battle with the same strategy",
+            format!(
+                "The replay plays turns 1-{} exactly. Turn {} cannot happen on the real game's random numbers                  (drawn close together, they are tied by the timer), so from there it is an authentic battle with the same strategy.",
                 found.turns_matched,
                 found.turns_matched + 1
-            );
-        }
-        return Ok(());
+            )
+        });
     }
     if let Some(why) = export_problem(driver.config.rng, driver.config.turbo) {
         bail!("{why}");
@@ -223,7 +223,8 @@ pub fn export_run(driver: &Driver, index: u64, rom_path: &Path, path: &Path) -> 
     let start = driver.start_state(emu.as_mut(), index);
     let rec = driver.run(emu.as_mut(), index, None);
     let inputs = rec.inputs.as_deref().unwrap_or_default();
-    write_shuckie_replay(path, driver.game, driver.machine, rom_path, &start, inputs)
+    write_shuckie_replay(path, driver.game, driver.machine, rom_path, &start, inputs)?;
+    Ok(String::new())
 }
 
 /// Where Super Shuckie looks for replays of this ROM, if `state_path` is inside its data folder

@@ -898,8 +898,11 @@ fn real_main() -> Result<()> {
                     config: run_config(&run, false),
                     master_seed: run.seed,
                 };
-                sim::replay::export_run(&driver, index, &game.paths.rom, out)?;
+                let note = sim::replay::export_run(&driver, index, &game.paths.rom, out)?;
                 println!("Wrote {}", out.display());
+                if !note.is_empty() {
+                    println!("{note}");
+                }
                 println!("Put it in Super Shuckie's <UserData>/<rom file name>-data/replays folder, then use Replays > Play replay.");
                 if !watch {
                     return Ok(());

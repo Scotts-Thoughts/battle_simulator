@@ -1386,12 +1386,17 @@ impl App {
                 master_seed: seed,
             };
             let msg = match sim::replay::export_run(&driver, index, &rom_path, &path) {
-                Ok(()) => format!("Wrote {}", path.display()),
+                Ok(note) if note.is_empty() => format!("Wrote {}", path.display()),
+                Ok(note) => format!("Wrote {}. {note}", path.display()),
                 Err(e) => format!("Could not write the replay: {e:#}"),
             };
             *d2.lock().unwrap() = Some(msg);
         });
-        self.say(format!("Exporting run {index}…"));
+        if mode == RngMode::Parity {
+            self.say(format!("Exporting run {index}: finding the input timing that plays it on the real game (a few minutes)…"));
+        } else {
+            self.say(format!("Exporting run {index}…"));
+        }
         self.export = Some(done);
     }
 

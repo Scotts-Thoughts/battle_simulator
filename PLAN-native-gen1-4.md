@@ -624,8 +624,7 @@ below. The boundary streams make half of all `Random()` values one of 50 edges (
   copies the whole 288 KB of EWRAM and IWRAM (room for an optimisation: skip the waits' empty
   steps, copy only the touched pages).
 
-**Open.** The app's *native* choice is still Crystal's only (`gui/library.rs`); the command line
-plays Generation 3 natively. Double battles, the player's party menu and bag, catching, link,
+**Open.** Double battles, the player's party menu and bag, catching, link,
 Frontier, and FireRed's tutorial, Old Man and Pokédude battles hand over. `replay --native
 --export-shuckie` on Generation 3 was not tried. A cartridge battery save (the Shift style) was
 not tried: the fixtures come from new games, and the engine answers the Shift-style "switch?"

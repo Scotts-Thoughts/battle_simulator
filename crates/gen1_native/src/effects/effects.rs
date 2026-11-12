@@ -1,9 +1,8 @@
 //! `engine/battle/effects.asm`: the effect routines in the battle bank, and the small helpers they
 //! share (`CheckTargetSubstitute`, `ClearHyperBeam`, the animation calls).
 //!
-//! Text, sound, delays and the animations themselves do nothing here; what they leave in memory
-//! that the battle reads later is kept (the animation id and type, `wChargeMoveNum`, the
-//! "minimized" flag).
+//! Text, sound, delays and the animations do nothing here (as in the core, the animation id and
+//! type are not kept); what the battle reads later is (`wChargeMoveNum`, the "minimized" flag).
 
 use crate::Battle;
 use crate::consts::*;
@@ -14,10 +13,6 @@ pub(crate) const GROUND: u8 = 0x04;
 pub(crate) const FIRE: u8 = 0x14;
 pub(crate) const GRASS: u8 = 0x16;
 pub(crate) const ELECTRIC: u8 = 0x17;
-
-/// `ANIMATIONTYPE_SHAKE_SCREEN_HORIZONTALLY_SLOW` and `_SLOW_2`.
-const ANIM_TYPE_SLOW: u8 = 3;
-const ANIM_TYPE_SLOW_2: u8 = 6;
 
 impl Battle<'_> {
     // --- helpers ------------------------------------------------------------------------------
@@ -48,39 +43,16 @@ impl Battle<'_> {
         self.r(self.user(r.wPlayerMoveEffect, r.wEnemyMoveEffect))
     }
 
-    /// `PlayCurrentMoveAnimation`: `wAnimationType` 0, and the move's animation unless the move
-    /// number is 0.
-    pub(crate) fn play_current_move_animation(&mut self) {
-        let r = &self.e.ram;
-        self.w(r.wAnimationType, 0);
-        let mv = self.user_move_num();
-        if mv != 0 {
-            self.w(r.wAnimationID, mv);
-        }
-    }
+    /// `PlayCurrentMoveAnimation`, `PlayCurrentMoveAnimation2`, `PlayBattleAnimation(2)`: they
+    /// only set the animation id and type (`wAnimationID`, `wAnimationType`, display bytes the
+    /// core does not keep either) and draw.
+    pub(crate) fn play_current_move_animation(&mut self) {}
 
-    /// `PlayCurrentMoveAnimation2`: the move's animation (unless the move number is 0) with the
-    /// "shake slowly" type.
-    pub(crate) fn play_current_move_animation2(&mut self) {
-        let mv = self.user_move_num();
-        if mv != 0 {
-            self.play_battle_animation2(mv);
-        }
-    }
+    pub(crate) fn play_current_move_animation2(&mut self) {}
 
-    /// `PlayBattleAnimation2`.
-    fn play_battle_animation2(&mut self, id: u8) {
-        let r = &self.e.ram;
-        self.w(r.wAnimationID, id);
-        let t = if self.player_turn() { ANIM_TYPE_SLOW_2 } else { ANIM_TYPE_SLOW };
-        self.w(r.wAnimationType, t);
-    }
+    fn play_battle_animation2(&mut self, _id: u8) {}
 
-    /// `PlayBattleAnimation`.
-    fn play_battle_animation(&mut self, id: u8) {
-        let r = &self.e.ram;
-        self.w(r.wAnimationID, id);
-    }
+    fn play_battle_animation(&mut self, _id: u8) {}
 
     /// Yellow's `wUnknownSerialFlag_d499`, read where the game reads it (0 when the build has no
     /// such byte; only the Yellow engine reads it).
@@ -205,7 +177,6 @@ impl Battle<'_> {
     /// `FreezeBurnParalyzeEffect`: the 10% and 30% burn, freeze and paralysis side effects.
     pub(crate) fn freeze_burn_paralyze_effect(&mut self) {
         let r = &self.e.ram;
-        self.w(r.wAnimationType, 0);
         if self.check_target_substitute() {
             return;
         }
@@ -540,7 +511,6 @@ impl Battle<'_> {
         if mv == self.e.ids.DIG {
             self.set(s1, INVULNERABLE);
         }
-        self.w(r.wAnimationType, 0);
         self.play_battle_animation(0);
         self.w(self.e.effects_syms.wChargeMoveNum.addr, mv);
         self.note_status_change();

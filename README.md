@@ -11,7 +11,7 @@ why. Built for solo-challenge planning against your patched builds:
 | Pokémon Crystal | `2-Crystal v2.2.1.gbc` | Game Boy Color, SameBoy |
 | Pokémon Emerald, FireRed | `3-Emerald v1.6.0.gba`, `3-FireRed v1.6.0.gba` | Game Boy Advance, mGBA |
 | Pokémon Platinum, HeartGold | `4-Platinum v6.nds`, `4-HeartGold v6.nds` | Nintendo DS, melonDS |
-| Pokémon Emerald, FireRed, SoulSilver, Platinum (original cartridges) | `originals/3-Emerald.gba`, `originals/3-FireRed.gba`, `originals/4-SoulSilver.nds`, `originals/4-Platinum.nds` | the same; symbols from the pret decomps' builds |
+| Pokémon Crystal, Emerald, FireRed, SoulSilver, Platinum (original cartridges) | `originals/2-Crystal.gbc`, `originals/3-Emerald.gba`, `originals/3-FireRed.gba`, `originals/4-SoulSilver.nds`, `originals/4-Platinum.nds` | the same; symbols from the pret decomps' builds |
 
 See `PLAN.md` for the design (written for Crystal; the other games follow it) and `PLAN-gen4.md`
 for Generation 4.
@@ -740,7 +740,9 @@ the ROM. It does not draw, play sound or wait for frames.
   (the emulator: 6 a second on all 24 cores).
 - **Odds:** ideal mode's. The real game's damage roll leans high (see *Randomness*); fair dice do
   not. Nidorino vs Red: native 25.1% over 20,000 battles; ideal 25.2%; authentic 22.9–24.9%.
-- **What it covers:** trainer battles on Crystal v2.2.1 and builds with the same battle code. A
+- **What it covers:** trainer battles on Crystal v2.2.1 and builds with the same battle code, and
+  on the original cartridge (the stp builds' battle-code changes are read from the ROM: the AI
+  seeing one Pokémon in your party, the turn counter, two extra growth rates). A
   battle that reaches something it does not cover (wild, link or Battle Tower battles, the
   player's Pokémon switching, disobedience, Berserk Gene, a forced switch, evolving) is played on
   the emulator in parity mode: the same battle, so results do not depend on which played it, and

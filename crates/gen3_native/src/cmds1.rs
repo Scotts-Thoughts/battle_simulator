@@ -472,8 +472,9 @@ impl<'e> Battle<'e> {
             }
 
             let ratios = self.sym_addr("sAccuracyStageRatios");
-            let dividend = self.r8(ratios + buff as u8 as u32 * 2);
-            let divisor = self.r8(ratios + buff as u8 as u32 * 2 + 1);
+            // `struct StatFractions` is padded to 4 bytes (agbcc).
+            let dividend = self.r8(ratios + buff as u8 as u32 * 4);
+            let divisor = self.r8(ratios + buff as u8 as u32 * 4 + 1);
             calc = (dividend as i32 * move_acc as i32) as u16;
             if divisor == 0 {
                 self.unsupported("division by zero in Cmd_accuracycheck");
@@ -504,6 +505,7 @@ impl<'e> Battle<'e> {
             }
 
             // final calculation
+            if self.trace { eprintln!("[native]   accuracy: move {move_} acc {move_acc} buff {buff} calc {calc} atk {} tgt {}", self.atk(), self.tgt()); }
             if (self.random("Cmd_accuracycheck") as i32 % 100 + 1) > calc as i32 {
                 self.mrf_or(MOVE_RESULT_MISSED);
                 let target = self.get(self.battle_moves(move_ as usize).target()) as u32;

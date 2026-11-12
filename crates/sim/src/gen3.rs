@@ -260,6 +260,38 @@ impl Gen3 {
         merged
     }
 
+    /// The battle as the strategy sees it, from any memory (the emulator's, or a native battle's).
+    pub fn state_at(&self, mem: &impl GbaMem) -> BattleState {
+        let st = gen3::BattleState::read(mem, &self.addrs);
+        let w = st.weather;
+        let weather = if w & weather::RAIN != 0 {
+            WeatherKind::Rain
+        } else if w & weather::SUN != 0 {
+            WeatherKind::Sun
+        } else if w & weather::SANDSTORM != 0 {
+            WeatherKind::Sand
+        } else if w & weather::HAIL != 0 {
+            WeatherKind::Hail
+        } else {
+            WeatherKind::None
+        };
+        let weather_turns = match weather {
+            WeatherKind::None => 0,
+            _ if w & weather::PERMANENT != 0 => WEATHER_FOREVER,
+            _ => st.weather_duration,
+        };
+        BattleState {
+            me: self.side_state(&st, &st.me, 0),
+            foe: self.side_state(&st, &st.foe, 1),
+            weather,
+            weather_turns,
+            foe_slot: st.foe.party_index,
+            foe_party_hp: st.foe_party_hp.clone(),
+            foe_party_species: st.foe_party_species.clone(),
+            raw: Arc::new(st),
+        }
+    }
+
     /// The name of the function at `addr` (for logs): the closest symbol at or below it.
     pub fn function_at(&self, addr: u32) -> String {
         self.syms.function_at(addr).map_or_else(|| format!("{addr:08X}"), |(n, off)| if off == 0 { n.to_string() } else { format!("{n}+{off:#x}") })
@@ -508,34 +540,7 @@ impl Backend for Gen3 {
     }
 
     fn state(&self, m: &dyn Machine) -> BattleState {
-        let st = gen3::BattleState::read(&gba(m).view(), &self.addrs);
-        let w = st.weather;
-        let weather = if w & weather::RAIN != 0 {
-            WeatherKind::Rain
-        } else if w & weather::SUN != 0 {
-            WeatherKind::Sun
-        } else if w & weather::SANDSTORM != 0 {
-            WeatherKind::Sand
-        } else if w & weather::HAIL != 0 {
-            WeatherKind::Hail
-        } else {
-            WeatherKind::None
-        };
-        let weather_turns = match weather {
-            WeatherKind::None => 0,
-            _ if w & weather::PERMANENT != 0 => WEATHER_FOREVER,
-            _ => st.weather_duration,
-        };
-        BattleState {
-            me: self.side_state(&st, &st.me, 0),
-            foe: self.side_state(&st, &st.foe, 1),
-            weather,
-            weather_turns,
-            foe_slot: st.foe.party_index,
-            foe_party_hp: st.foe_party_hp.clone(),
-            foe_party_species: st.foe_party_species.clone(),
-            raw: Arc::new(st),
-        }
+        self.state_at(&gba(m).view())
     }
 
     fn battle_menu_press(&self, cursor: u8) -> Buttons {

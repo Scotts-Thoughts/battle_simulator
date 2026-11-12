@@ -707,7 +707,31 @@ impl<'e> Battle<'e> {
     /// `u8 RecordedBattle_BufferNewBattlerData(u8 *dst)` (recorded_battle.c:230)
     #[allow(unused_variables)]
     pub fn recorded_battle_buffer_new_battler_data(&mut self, dst: u32 /* u8 *dst (an address) */) -> u8 {
-        self.unsupported("RecordedBattle_BufferNewBattlerData (link battles)")
+        let records = self.sym_addr_in("sBattleRecords", "recorded_battle.o");
+        let sizes = self.sym_addr_in("sBattlerRecordSizes", "recorded_battle.o");
+        let prev = self.sym_addr_in("sBattlerPrevRecordSizes", "recorded_battle.o");
+        let mut idx: u8 = 0;
+        for i in 0..MAX_BATTLERS_COUNT {
+            let size = self.r16(sizes + 2 * i);
+            let p = self.r16(prev + 2 * i);
+            if size != p {
+                self.w8(dst + idx as u32, i as u8);
+                idx = idx.wrapping_add(1);
+                // `u8 j` against an int difference
+                let n = size as i32 - p as i32;
+                self.w8(dst + idx as u32, n as u8);
+                idx = idx.wrapping_add(1);
+                let mut j: u8 = 0;
+                while (j as i32) < n {
+                    let v = self.r8(records + i * 664 + p as u32 + j as u32);
+                    self.w8(dst + idx as u32, v);
+                    idx = idx.wrapping_add(1);
+                    j = j.wrapping_add(1);
+                }
+                self.w16(prev + 2 * i, size);
+            }
+        }
+        idx
     }
 
     /// `void RecordedBattle_RecordAllBattlerData(u8 *src)` (recorded_battle.c:252)
@@ -822,8 +846,14 @@ impl<'e> Battle<'e> {
                         }
                     }
                 } else {
-                    // B_RECORD_MODE_PLAYBACK
-                    self.unsupported("RecordedBattle_CheckMovesetChanges in playback (recorded battles)");
+                    // B_RECORD_MODE_PLAYBACK (HandleTurnActionSelectionState asks for it in every
+                    // battle): only a recorded ACTION_MOVE_CHANGE does anything.
+                    let records = self.sym_addr_in("sBattleRecords", "recorded_battle.o");
+                    let sizes = self.sym_addr_in("sBattlerRecordSizes", "recorded_battle.o");
+                    let size = self.r16(sizes + 2 * battler_id) as u32;
+                    if self.r8(records + battler_id * 664 + size) == ACTION_MOVE_CHANGE {
+                        self.unsupported("RecordedBattle_CheckMovesetChanges replaying a move change (recorded battles)");
+                    }
                 }
             }
             battler_id += 1;

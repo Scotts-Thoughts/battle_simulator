@@ -10,6 +10,7 @@
 
 pub mod gen1;
 pub mod gen2;
+pub mod gen3;
 pub mod gen4;
 
 pub use gen2::{Mask, timing_noise};
@@ -80,6 +81,7 @@ pub trait Host<B> {
 pub enum Native {
     Gen1(gen1::Native),
     Gen2(gen2::Native),
+    Gen3(gen3::Native),
     Gen4(gen4::Native),
 }
 
@@ -87,6 +89,8 @@ pub enum Native {
 pub enum Start {
     Gen1(gen1::Start),
     Gen2(gen2::Start),
+    /// Or why the snapshot cannot be played natively (a double battle).
+    Gen3(Result<gen3::Start, String>),
     /// Or why the snapshot cannot be played natively (a double battle).
     Gen4(Result<gen4::Start, String>),
 }
@@ -97,6 +101,7 @@ impl Native {
         match game.generation() {
             1 => Ok(Native::Gen1(gen1::Native::load(game)?)),
             2 => Ok(Native::Gen2(gen2::Native::load(game)?)),
+            3 => Ok(Native::Gen3(gen3::Native::load(game)?)),
             4 => Ok(Native::Gen4(gen4::Native::load(game)?)),
             _ => bail!("{} has no native engine yet", game.kind.title()),
         }
@@ -104,13 +109,14 @@ impl Native {
 
     /// Whether `game` has a native engine (it may still refuse the ROM when loading).
     pub fn supports(game: &Game) -> bool {
-        matches!(game.generation(), 1 | 2 | 4)
+        matches!(game.generation(), 1 | 2 | 3 | 4)
     }
 
     pub fn start(&self, driver: &Driver) -> Start {
         match self {
             Native::Gen1(_) => Start::Gen1(gen1::Start::of(driver)),
             Native::Gen2(_) => Start::Gen2(gen2::Start::of(driver)),
+            Native::Gen3(n) => Start::Gen3(gen3::Start::of(n, driver).map_err(|e| format!("{e:#}"))),
             Native::Gen4(n) => Start::Gen4(gen4::Start::of(n, driver).map_err(|e| format!("{e:#}"))),
         }
     }
@@ -120,6 +126,8 @@ impl Native {
         match (self, start) {
             (Native::Gen1(n), Start::Gen1(s)) => gen1::run(n, driver, s, index),
             (Native::Gen2(n), Start::Gen2(s)) => gen2::run(n, driver, s, index),
+            (Native::Gen3(n), Start::Gen3(Ok(s))) => gen3::run(n, driver, s, index),
+            (Native::Gen3(_), Start::Gen3(Err(e))) => Err(Unsupported(e.clone(), Vec::new())),
             (Native::Gen4(n), Start::Gen4(Ok(s))) => gen4::run(n, driver, s, index),
             (Native::Gen4(_), Start::Gen4(Err(e))) => Err(Unsupported(e.clone(), Vec::new())),
             _ => Err(Unsupported("the start state is another game's".into(), Vec::new())),
@@ -131,6 +139,8 @@ impl Native {
         match (self, start) {
             (Native::Gen1(n), Start::Gen1(s)) => gen1::check_many(n, driver, s, range, threads),
             (Native::Gen2(n), Start::Gen2(s)) => gen2::check_many(n, driver, s, range, threads),
+            (Native::Gen3(n), Start::Gen3(Ok(s))) => gen3::check_many(n, driver, s, range, threads),
+            (Native::Gen3(_), Start::Gen3(Err(e))) => bail!("{e}"),
             (Native::Gen4(n), Start::Gen4(Ok(s))) => gen4::check_many(n, driver, s, range, threads),
             (Native::Gen4(_), Start::Gen4(Err(e))) => bail!("{e}"),
             _ => bail!("the start state is another game's"),
@@ -438,12 +448,13 @@ impl<B> Recorder<'_, B> {
                     l.hits.push(hit);
                 }
             }
-            // Generation 1 picks the enemy's move after the player's: log it then (as the driver
-            // does when the turn counter moves), if it is one of the enemy's moves.
+            // Generation 1 picks the enemy's move after the player's: log it then, as the driver
+            // does when the turn counter moves (0 when it is not one of the enemy's moves: it
+            // cannot move). Crystal picks first, and the menu logs it again.
             Event::FoeChose { .. } => {
                 let mv = self.host.foe_move(b);
                 let turn = self.host.turns(b);
-                if let Some(l) = self.record.log.last_mut().filter(|l| l.turn == turn && mv != 0) {
+                if let Some(l) = self.record.log.last_mut().filter(|l| l.turn == turn) {
                     l.foe_move = mv;
                 }
             }

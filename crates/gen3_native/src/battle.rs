@@ -85,6 +85,8 @@ pub struct Battle<'e> {
     seen: Option<(u16, u16, u16)>,
     seen_foe_move: u16,
     verdict_seen: bool,
+    /// `GEN3_NATIVE_TRACE` is set: log every step, command and draw.
+    pub trace: bool,
 }
 
 impl<'e> Battle<'e> {
@@ -109,6 +111,7 @@ impl<'e> Battle<'e> {
             seen: None,
             seen_foe_move: 0,
             verdict_seen: false,
+            trace: std::env::var_os("GEN3_NATIVE_TRACE").is_some(),
         }
     }
 
@@ -304,6 +307,9 @@ impl<'e> Battle<'e> {
         let c = self.ib(0) as usize;
         let Some((f, name)) = self.e.cmds.get(c) else { self.unsupported(format!("battle script command {c:#x} is not in the table")) };
         crate::COVERAGE[c].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.trace {
+            eprintln!("[native]   {} at {:08X}", name, self.instr());
+        }
         match f {
             Some(f) => f(self),
             None => self.unsupported(format!("{name} is not ported")),
@@ -364,6 +370,9 @@ impl<'e> Battle<'e> {
         let s = v.wrapping_mul(1_103_515_245).wrapping_add(24_691);
         self.mem.w32(self.g.rng_value, s);
         self.draws += 1;
+        if self.trace {
+            eprintln!("[native]   Random() = {:#06x} in {caller}", s >> 16);
+        }
         if let Some(log) = &mut self.random_log {
             log.push(caller);
         }

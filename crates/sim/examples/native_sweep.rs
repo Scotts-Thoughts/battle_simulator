@@ -6,7 +6,11 @@
 //! cargo run --release -p sim --example native_sweep -- [FIRST] [COUNT] [THREADS] [RUNS] [MON]
 //!
 //! MON is SPECIES:MOVE,MOVE,MOVE,MOVE:ITEM (the level is set per trainer); default
-//! NIDOKING:EARTHQUAKE,ICE BEAM,THUNDERBOLT,TOXIC:LEFTOVERS.
+//! NIDOKING:EARTHQUAKE,ICE BEAM,THUNDERBOLT,TOXIC:LEFTOVERS. Several, joined with `+`, make a
+//! party (each at the trainer's level).
+//!
+//! BATTLESIM_SWEEP_ROM=PATH sweeps another Crystal ROM (for example the cartridge,
+//! `originals/2-Crystal.gbc`) instead of the default build.
 
 use rayon::prelude::*;
 use sim::backend::FixtureSpec;
@@ -21,8 +25,16 @@ fn main() -> anyhow::Result<()> {
     let arg = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let (first, count, threads, runs) = (arg(1, 0), arg(2, 10_000), arg(3, 4), arg(4, 3) as u64);
     let mon = args.get(5).cloned().unwrap_or_else(|| "NIDOKING:EARTHQUAKE,ICE BEAM,THUNDERBOLT,TOXIC:LEFTOVERS".into());
-    let (species, rest) = mon.split_once(':').expect("SPECIES:MOVES:ITEM");
-    let game = Game::load(&GamePaths::for_game(GameKind::Crystal))?;
+    let party: Vec<(String, String)> = mon
+        .split('+')
+        .map(|m| m.split_once(':').map(|(s, r)| (s.to_string(), r.to_string())).expect("SPECIES:MOVES:ITEM"))
+        .collect();
+    let paths = match std::env::var_os("BATTLESIM_SWEEP_ROM") {
+        Some(rom) => GamePaths::resolve(Some(GameKind::Crystal), Some(rom.into()), None, None, None)?,
+        None => GamePaths::for_game(GameKind::Crystal),
+    };
+    let game = Game::load(&paths)?;
+    eprintln!("{}", paths.rom.display());
     let native = Native::load(&game)?;
     let base = game.backend.new_game(game.default_machine_kind())?;
     // BATTLESIM_SWEEP_ONLY=CLASS:ID,CLASS:ID picks trainers instead of FIRST/COUNT.
@@ -31,7 +43,7 @@ fn main() -> anyhow::Result<()> {
         Some(o) => native.gen2.data.trainers.iter().filter(|t| o.contains(&format!("{}:{}", t.class, t.id))).cloned().collect(),
         None => native.gen2.data.trainers.iter().skip(first).take(count).cloned().collect(),
     };
-    eprintln!("{} trainers, {runs} battles each, {threads} threads, {species} with {rest}", trainers.len());
+    eprintln!("{} trainers, {runs} battles each, {threads} threads, party {mon}", trainers.len());
 
     let strategy_text = "default: best";
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
@@ -41,7 +53,7 @@ fn main() -> anyhow::Result<()> {
             .map(|t| {
                 let name = format!("{}:{} {} {}", t.class, t.id, native.gen2.data.trainer_class_name(t.class), t.name);
                 let level = t.party.iter().map(|m| m.level).max().unwrap_or(10).saturating_add(3).min(100);
-                let spec = FixtureSpec { mons: vec![format!("{species}:{level}:{rest}")], trainer: Some(format!("{}:{}", t.class, t.id)), badges: true };
+                let spec = FixtureSpec { mons: party.iter().map(|(species, rest)| format!("{species}:{level}:{rest}")).collect(), trainer: Some(format!("{}:{}", t.class, t.id)), badges: true };
                 let res = (|| -> anyhow::Result<Vec<Checked>> {
                     let state = game.backend.fixture(&base, &spec)?;
                     let p = sim::prepare(&game, &state, &Default::default())?;

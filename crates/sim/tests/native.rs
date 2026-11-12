@@ -10,7 +10,23 @@ use sim::native::Checked;
 use sim::native::gen2::{Native, Start};
 
 fn game() -> Option<Game> {
-    match Game::load(&GamePaths::for_game(GameKind::Crystal)) {
+    load(GamePaths::for_game(GameKind::Crystal))
+}
+
+/// The cartridge (pret's Crystal 1.0), where the stp builds' battle code differs (the AI's view
+/// of the player's party, no turn counter, no extra growth rates).
+fn original() -> Option<Game> {
+    let k = sim::game::KNOWN_ROMS.iter().find(|k| k.game == GameKind::Crystal && k.version == "original")?;
+    let paths = GamePaths::for_known(k);
+    if !paths.rom.is_file() {
+        eprintln!("skipping: no {}", paths.rom.display());
+        return None;
+    }
+    load(paths)
+}
+
+fn load(paths: GamePaths) -> Option<Game> {
+    match Game::load(&paths) {
         Ok(g) => Some(g),
         Err(e) => {
             eprintln!("skipping: {e:#}");
@@ -20,7 +36,11 @@ fn game() -> Option<Game> {
 }
 
 fn check(game: &Game, native: &Native, base: &[u8], mon: &str, trainer: &str, strategy: &str, runs: u64) {
-    let spec = FixtureSpec { mons: vec![mon.into()], trainer: Some(trainer.into()), badges: true };
+    check_party(game, native, base, &[mon], trainer, strategy, runs)
+}
+
+fn check_party(game: &Game, native: &Native, base: &[u8], mons: &[&str], trainer: &str, strategy: &str, runs: u64) {
+    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true };
     let state = game.backend.fixture(base, &spec).expect("fixture");
     let p = sim::prepare(game, &state, &Default::default()).expect("prepare");
     let (s, _) = sim::load_strategy(strategy, game, &p.info).expect("strategy");
@@ -43,4 +63,23 @@ fn native_battles_are_the_game_s() {
     let base = game.backend.new_game(game.default_machine_kind()).expect("new game");
     check(&game, &native, &base, "NIDOKING:20:EARTHQUAKE,ICE BEAM,THUNDERBOLT,TOXIC:LEFTOVERS", "FALKNER", "default: best", 3);
     check(&game, &native, &base, "JIGGLYPUFF:78:CURSE,RETURN,REST,ATTRACT:LEFTOVERS", "RED", "default: Return", 3);
+}
+
+#[test]
+fn native_battles_are_the_cartridge_s() {
+    let Some(game) = original() else { return };
+    let native = Native::load(&game).expect("native engine");
+    let base = game.backend.new_game(game.default_machine_kind()).expect("new game");
+    check(&game, &native, &base, "JIGGLYPUFF:78:CURSE,RETURN,REST,ATTRACT:LEFTOVERS", "RED", "default: Return", 3);
+    // Morty's ghosts know Mean Look and Curse: with two Pokémon in the party, the cartridge's AI
+    // (which counts the whole party in AICheckLastPlayerMon) scores them differently from stp's.
+    check_party(
+        &game,
+        &native,
+        &base,
+        &["NIDOKING:28:EARTHQUAKE,ICE BEAM,THUNDERBOLT,TOXIC:LEFTOVERS", "MACHOKE:26:KARATE CHOP,LEER,FOCUS ENERGY,SEISMIC TOSS"],
+        "MORTY",
+        "default: best",
+        3,
+    );
 }

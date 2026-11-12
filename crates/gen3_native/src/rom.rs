@@ -97,10 +97,21 @@ impl Engine {
         let global_addr = |n: &str| syms.get(n).and_then(|v| v.iter().find(|s| s.file.is_none()).or_else(|| v.first())).map(|s| s.addr);
         let g = Globals::resolve(global_addr);
         let mut funcs = HashMap::new();
-        for &(name, file, f) in crate::registry::FUNCS {
+        let fr: &[&[(&str, Option<&str>, Func)]] = if game == Game::FireRed {
+            &[crate::registry_fr_main::FUNCS, crate::registry_fr_cmds::FUNCS, crate::registry_fr_ai::FUNCS, crate::registry_fr_ctrl::FUNCS]
+        } else {
+            &[]
+        };
+        // FireRed's own entries first: they win for an address both name.
+        for &(name, file, f) in fr.iter().flat_map(|t| t.iter()).chain(crate::registry::FUNCS.iter()) {
             if let Some(v) = syms.get(name) {
-                for s in v.iter().filter(|s| s.function && (file.is_none() || s.file.as_deref() == file || s.file.is_none())) {
-                    funcs.insert(s.start(), f);
+                let matching: Vec<&Sym> = v.iter().filter(|s| s.function && (file.is_none() || s.file.as_deref() == file || s.file.is_none())).collect();
+                // The games keep some statics in other files (FireRed's HandleAction_* are in
+                // battle_main.o): a name with one function only is that function.
+                let fns: Vec<&Sym> = v.iter().filter(|s| s.function).collect();
+                let pick = if matching.is_empty() && fns.len() == 1 { fns } else { matching };
+                for s in pick {
+                    funcs.entry(s.start()).or_insert(f);
                 }
             }
         }

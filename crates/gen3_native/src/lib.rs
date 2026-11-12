@@ -19,6 +19,10 @@ pub mod ctrl;
 pub mod layout;
 pub mod mem;
 pub mod registry;
+pub mod registry_fr_ai;
+pub mod registry_fr_cmds;
+pub mod registry_fr_ctrl;
+pub mod registry_fr_main;
 pub mod rom;
 
 pub mod ai;

@@ -790,7 +790,9 @@ simply the emulator's run of the same seed.
 - **Checked against the game:** at every turn start the battle context, the battle LCG and the
   rest of the `BattleSystem` fields, and both parties (decrypted) must be the emulator's, and each
   turn's moves and hits the same. Every single trainer in Platinum, two battles each: 1,795 of
-  1,798 the same, 3 handed over, none different. Thunder: 69.9% (69.3–70.5) over 20,000 battles,
+  1,798 the same, 3 handed over, none different (with eight other parties in turn: 1,755 the same,
+  43 handed over, none different); every single trainer in HeartGold: 1,417 of 1,424 the same
+  and, after one fix, none different. Thunder: 69.9% (69.3–70.5) over 20,000 battles,
   the game's 70.0%. Monferno against Roark, 2,000 battles with the same seed on the emulator in
   authentic mode and natively: all 2,000 the same (66.5%). `cargo test --release --workspace
   --test native_gen4` checks a few battles.

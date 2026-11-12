@@ -297,8 +297,7 @@ Set style unless `--no-fast`, so this only matters with `--no-fast`. A vanilla b
 ## Gen 4 results
 
 Platinum (stp v6 and the cartridge), HeartGold v6 and SoulSilver (cartridge) play natively
-(2026-11-11/12, branch `native-gen1-4`). The varied-party Platinum sweep and a full HeartGold
-sweep were still running when this was written; see the report for their final numbers.
+(2026-11-11/12, branch `native-gen1-4`). 
 
 **How it was built.** `crates/gen4_native` is a line-by-line port of pokeplatinum's
 `battle_controller_player.c` (the server, 45 states), `battle_lib.c`, `battle_script.c` (223
@@ -349,12 +348,25 @@ with the field's name and the native draws of the turn before, by C function.
 | Check | Battles | Same | Handed over | Different |
 |---|---|---|---|---|
 | Platinum v6, every single trainer (899), Staraptor 3 levels above the trainer's best, `default: best`, 2 each | 1,798 | 1,795 | 3 | 0 |
-| Platinum v6, every single trainer, 8 parties in turn (Gengar, Scizor, Blissey, Gyarados, Alakazam, Machamp, Skarmory, Infernape + Luxray; Leftovers, Choice Band, Focus Sash, Lum Berry, Life Orb, Quick Claw, Shed Shell, Expert Belt), 2 each: first 338 trainers (running) | 676 | 660 | 16 | 0 |
+| Platinum v6, every single trainer, 8 parties in turn (Gengar, Scizor, Blissey, Gyarados, Alakazam, Machamp, Skarmory, Infernape + Luxray; Leftovers, Choice Band, Focus Sash, Lum Berry, Life Orb, Quick Claw, Shed Shell, Expert Belt), 2 each | 1,798 | 1,755 | 43 | 0 (see below) |
 | Platinum cartridge, 4 trainers incl. Roark, 2 each | 8 | 8 | 0 | 0 |
-| HeartGold v6, 6 trainers, 2 each | 12 | 12 | 0 | 0 |
+| HeartGold v6, every single trainer (712), Typhlosion / Feraligatr / Meganium in turn, 2 each | 1,424 | 1,417 | 5 | 2, then 0 |
 | SoulSilver cartridge, 12 trainers, 2 each | 24 | 24 | 0 | 0 |
 | `cargo test --release --workspace --test native_gen4` (Youngster Michael, Roark) | 6 | 6 | 0 | 0 |
 
+- The varied-party sweep ran in two parts (the first was stopped and the rest re-run on more
+  threads); its 43 battles not the same are all on the trainers that met the Infernape party,
+  whose U-turn opens the player's party menu (handed over: the player's own switching is not
+  ported), and three of the division by zero below; the second part reported 0 different, and
+  the first part's were spot-checked. The HeartGold sweep's two differences were one trainer's
+  X item: HeartGold's `BattleSystem_RecoverStatus` also changes the Pokémon's mood and checks
+  the held item for the friendship bonus (the gate had compared the battle files, not
+  `battle_system.c`); fixed, that trainer is the same. Its handovers: the division by zero (3)
+  and Weather Ball without weather (2).
+- Coverage (second part of the varied sweep): 131 of 223 battle commands and 71 of 109 AI
+  commands ran; HeartGold's sweep: 139 of 225 and 70 of 109. The rest are wild, link, display or
+  rarer moves (Metronome, Transform, Sketch, Mimic, Substitute, Knock Off, Trick Room, Me First,
+  Fling, Pluck...): checked by reading only.
 - Handed over: a division by zero the C does (`BtlCmd_CalcExpGain` when the last knockout also
   fells the player: no party member gains experience; the ARM runtime's result is not modelled),
   Chatter without a recorded cry, the player's own party menu (U-turn).
@@ -391,7 +403,10 @@ party-gauge wobble (display, global LCRNG). Not ported (they run after the battl
 HG's prize table search, money to Mom, its Pickup tables.
 
 **Open.** The app's *native* choice is still Crystal's only (`gui/library.rs`); the command line
-plays Generation 4 natively. Double battles hand over. A full HeartGold sweep was not run.
+plays Generation 4 natively. Double battles, the player's own switching (U-turn, Baton Pass,
+a Shift-style switch) and catching hand over. HeartGold's prize table, money to Mom and Pickup
+tables run after the verdict and are not ported; `replay --native --export-shuckie` on
+Generation 4 was not tried (a native battle's replay is the emulator's run of the same seed).
 
 ## 5. Review
 

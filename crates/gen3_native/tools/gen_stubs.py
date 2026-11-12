@@ -87,6 +87,7 @@ def param(p):
 def functions(path):
     text = open(path, encoding='latin-1').read()
     lines = text.split('\n')
+    lines = [re.sub(r'\s*//.*$', '', l) for l in lines]
     out = []
     i = 0
     while i < len(lines):

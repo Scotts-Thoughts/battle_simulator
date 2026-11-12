@@ -96,7 +96,7 @@ impl<'e> Battle<'e> {
     }
 
     /// `gBitTable[i]` (ROM).
-    fn bit_table(&self, i: u32) -> u32 {
+    fn c1_bit_table(&self, i: u32) -> u32 {
         let a = self.sym_addr("gBitTable");
         self.r32(a + i * 4)
     }
@@ -114,7 +114,7 @@ impl<'e> Battle<'e> {
     }
 
     /// `IS_BATTLER_OF_TYPE(battler, type)`.
-    fn is_battler_of_type(&self, b: u8, t: u32) -> bool {
+    fn c1_is_battler_of_type(&self, b: u8, t: u32) -> bool {
         let m = self.battle_mons(b as usize);
         self.get(m.type1()) as u32 == t || self.get(m.type2()) as u32 == t
     }
@@ -307,7 +307,7 @@ impl<'e> Battle<'e> {
             let (t, ab) = (self.tgt(), self.get(self.last_used_ability()));
             self.record_ability_battle(t, ab);
         } else if self.defender_is_protected()
-            && (self.cur_move() as u32 != MOVE_CURSE || self.is_battler_of_type(self.atk(), TYPE_GHOST))
+            && (self.cur_move() as u32 != MOVE_CURSE || self.c1_is_battler_of_type(self.atk(), TYPE_GHOST))
             && ({
                 let m = self.cur_move();
                 !self.is_two_turns_move(m)
@@ -576,7 +576,7 @@ impl<'e> Battle<'e> {
 
             // MOVE_IS_PERMANENT(gBattlerAttacker, gCurrMovePos)
             if self.get(self.battle_mons(a).status2()) & STATUS2_TRANSFORMED == 0
-                && self.get(self.disable_structs(a).mimicked_moves()) & self.bit_table(pos as u32) == 0
+                && self.get(self.disable_structs(a).mimicked_moves()) & self.c1_bit_table(pos as u32) == 0
             {
                 self.set(self.active_battler(), a as u8);
                 let p = self.battle_mons(a).pp(pos).addr;
@@ -760,7 +760,7 @@ impl<'e> Battle<'e> {
         let move_type = self.get_move_type(self.cur_move());
 
         // check stab
-        if self.is_battler_of_type(self.atk(), move_type as u32) {
+        if self.c1_is_battler_of_type(self.atk(), move_type as u32) {
             self.set_dmg(self.dmg().wrapping_mul(15));
             self.set_dmg(self.dmg() / 10);
         }
@@ -946,7 +946,7 @@ impl<'e> Battle<'e> {
         let move_type = self.get(self.battle_moves(move_ as usize).type_());
 
         // check stab
-        if self.is_battler_of_type(attacker, move_type as u32) {
+        if self.c1_is_battler_of_type(attacker, move_type as u32) {
             self.set_dmg(self.dmg().wrapping_mul(15));
             self.set_dmg(self.dmg() / 10);
         }
@@ -1652,7 +1652,7 @@ impl<'e> Battle<'e> {
                         self.ability_prevents_status_msg();
                         reset_return!();
                     }
-                    if (self.is_battler_of_type(self.eff(), TYPE_POISON) || self.is_battler_of_type(self.eff(), TYPE_STEEL))
+                    if (self.c1_is_battler_of_type(self.eff(), TYPE_POISON) || self.c1_is_battler_of_type(self.eff(), TYPE_STEEL))
                         && self.hm() & HITMARKER_IGNORE_SAFEGUARD != 0
                         && sure
                     {
@@ -1662,10 +1662,10 @@ impl<'e> Battle<'e> {
                         self.set(self.bcomm(MULTISTRING_CHOOSER), B_MSG_STATUS_HAD_NO_EFFECT as u8);
                         reset_return!();
                     }
-                    if self.is_battler_of_type(self.eff(), TYPE_POISON) {
+                    if self.c1_is_battler_of_type(self.eff(), TYPE_POISON) {
                         break 'c;
                     }
-                    if self.is_battler_of_type(self.eff(), TYPE_STEEL) {
+                    if self.c1_is_battler_of_type(self.eff(), TYPE_STEEL) {
                         break 'c;
                     }
                     if self.get(m.status1()) != 0 {
@@ -1688,14 +1688,14 @@ impl<'e> Battle<'e> {
                         self.ability_prevents_status_msg();
                         reset_return!();
                     }
-                    if self.is_battler_of_type(self.eff(), TYPE_FIRE) && self.hm() & HITMARKER_IGNORE_SAFEGUARD != 0 && sure {
+                    if self.c1_is_battler_of_type(self.eff(), TYPE_FIRE) && self.hm() & HITMARKER_IGNORE_SAFEGUARD != 0 && sure {
                         self.push_next();
                         self.goto_script("BattleScript_BRNPrevention");
 
                         self.set(self.bcomm(MULTISTRING_CHOOSER), B_MSG_STATUS_HAD_NO_EFFECT as u8);
                         reset_return!();
                     }
-                    if self.is_battler_of_type(self.eff(), TYPE_FIRE) {
+                    if self.c1_is_battler_of_type(self.eff(), TYPE_FIRE) {
                         break 'c;
                     }
                     if ability(self) == ABILITY_WATER_VEIL {
@@ -1711,7 +1711,7 @@ impl<'e> Battle<'e> {
                     if self.weather_has_effect() && self.get(self.battle_weather()) as u32 & B_WEATHER_SUN != 0 {
                         no_sun_can_freeze = false;
                     }
-                    if self.is_battler_of_type(self.eff(), TYPE_ICE) {
+                    if self.c1_is_battler_of_type(self.eff(), TYPE_ICE) {
                         break 'c;
                     }
                     if self.get(m.status1()) != 0 {
@@ -1762,7 +1762,7 @@ impl<'e> Battle<'e> {
                         self.ability_prevents_status_msg();
                         reset_return!();
                     }
-                    if (self.is_battler_of_type(self.eff(), TYPE_POISON) || self.is_battler_of_type(self.eff(), TYPE_STEEL))
+                    if (self.c1_is_battler_of_type(self.eff(), TYPE_POISON) || self.c1_is_battler_of_type(self.eff(), TYPE_STEEL))
                         && self.hm() & HITMARKER_IGNORE_SAFEGUARD != 0
                         && sure
                     {
@@ -1775,7 +1775,7 @@ impl<'e> Battle<'e> {
                     if self.get(m.status1()) != 0 {
                         break 'c;
                     }
-                    if !self.is_battler_of_type(self.eff(), TYPE_POISON) && !self.is_battler_of_type(self.eff(), TYPE_STEEL) {
+                    if !self.c1_is_battler_of_type(self.eff(), TYPE_POISON) && !self.c1_is_battler_of_type(self.eff(), TYPE_STEEL) {
                         if ability(self) == ABILITY_IMMUNITY {
                             break 'c;
                         }
@@ -2004,7 +2004,7 @@ impl<'e> Battle<'e> {
                             self.adv(1);
                         } else if self.get(self.battle_type_flags()) & excluded == 0
                             && (self.get(self.wish_future_knock().knocked_off_mons(side as usize)) as u32
-                                & self.bit_table(self.get(self.battler_party_indexes(self.atk() as usize)) as u32))
+                                & self.c1_bit_table(self.get(self.battler_party_indexes(self.atk() as usize)) as u32))
                                 != 0
                         {
                             self.adv(1);
@@ -2136,7 +2136,7 @@ impl<'e> Battle<'e> {
 
                             self.set(self.last_used_item(), self.get(m.item()));
                             self.set(m.item(), ITEM_NONE as u16);
-                            let bit = self.bit_table(self.get(self.battler_party_indexes(self.eff() as usize)) as u32);
+                            let bit = self.c1_bit_table(self.get(self.battler_party_indexes(self.eff() as usize)) as u32);
                             self.update(self.wish_future_knock().knocked_off_mons(side as usize), |k| (k as u32 | bit) as u8);
 
                             self.push_next();
@@ -2260,7 +2260,7 @@ impl<'e> Battle<'e> {
             let b = self.get_battler_for_battle_script(self.ib(1));
             self.set(self.active_battler(), b);
             // HITMARKER_FAINTED(gActiveBattler)
-            if self.hm() & (self.bit_table(self.act() as u32) << 28) != 0 {
+            if self.hm() & (self.c1_bit_table(self.act() as u32) << 28) != 0 {
                 bs_ptr = self.iw(3);
 
                 self.battle_script_pop();
@@ -2284,8 +2284,8 @@ impl<'e> Battle<'e> {
                 bs_ptr = self.sym_addr("BattleScript_FaintTarget");
             }
             let ab = self.act();
-            if self.get(self.absent_battler_flags()) as u32 & self.bit_table(ab as u32) == 0 && self.get(self.battle_mons(ab as usize).hp()) == 0 {
-                let f = self.bit_table(ab as u32) << 28;
+            if self.get(self.absent_battler_flags()) as u32 & self.c1_bit_table(ab as u32) == 0 && self.get(self.battle_mons(ab as usize).hp()) == 0 {
+                let f = self.c1_bit_table(ab as u32) << 28;
                 self.hm_or(f);
                 let p = self.instr().wrapping_add(7);
                 self.battle_script_push(p);
@@ -2534,7 +2534,7 @@ impl<'e> Battle<'e> {
         let type_ = self.ib(2);
         let jump_ptr = self.iw(3);
 
-        if self.is_battler_of_type(b, type_ as u32) {
+        if self.c1_is_battler_of_type(b, type_ as u32) {
             self.set_instr(jump_ptr);
         } else {
             self.adv(7);
@@ -2594,7 +2594,7 @@ impl<'e> Battle<'e> {
                 self.set(state, 6); // goto last case
             } else {
                 self.update(state, |v| v.wrapping_add(1));
-                let bit = self.bit_table(self.get(self.battler_party_indexes(self.get(self.battler_fainted()) as usize)) as u32);
+                let bit = self.c1_bit_table(self.get(self.battler_party_indexes(self.get(self.battler_fainted()) as usize)) as u32);
                 self.update(bst.given_exp_mons(), |g| (g as u32 | bit) as u8);
             }
             return;
@@ -2609,7 +2609,7 @@ impl<'e> Battle<'e> {
                     i += 1;
                     continue;
                 }
-                if self.bit_table(i as u32) as i32 & sent_in != 0 {
+                if self.c1_bit_table(i as u32) as i32 & sent_in != 0 {
                     via_sent_in += 1;
                 }
 
@@ -2723,10 +2723,10 @@ impl<'e> Battle<'e> {
                             // get exp getter battlerId
                             if self.get(self.battle_type_flags()) & BATTLE_TYPE_DOUBLE != 0 {
                                 if self.get(self.battler_party_indexes(2)) as usize == getter(self)
-                                    && self.get(self.absent_battler_flags()) as u32 & self.bit_table(2) == 0
+                                    && self.get(self.absent_battler_flags()) as u32 & self.c1_bit_table(2) == 0
                                 {
                                     self.set(bst.exp_getter_battler_id(), 2);
-                                } else if self.get(self.absent_battler_flags()) as u32 & self.bit_table(0) == 0 {
+                                } else if self.get(self.absent_battler_flags()) as u32 & self.c1_bit_table(0) == 0 {
                                     self.set(bst.exp_getter_battler_id(), 0);
                                 } else {
                                     self.set(bst.exp_getter_battler_id(), 2);
@@ -2804,7 +2804,7 @@ impl<'e> Battle<'e> {
                         let _ = self.get_mon_data(mon, MON_DATA_LEVEL);
 
                         self.battle_script_push_cursor();
-                        let bit = self.bit_table(getter(self) as u32);
+                        let bit = self.c1_bit_table(getter(self) as u32);
                         self.update(self.leveled_up_in_battle(), |v| (v as u32 | bit) as u8);
                         self.goto_script("BattleScript_LevelUp");
                         let ab = self.act() as usize;
@@ -2930,7 +2930,7 @@ impl<'e> Battle<'e> {
                 if self.get_mon_data(mon, MON_DATA_SPECIES) != 0
                     && self.get_mon_data(mon, MON_DATA_IS_EGG) == 0
                     && (btf(self) & em::BATTLE_TYPE_ARENA == 0
-                        || self.get(self.battle_struct().arena_lost_player_mons()) as u32 & self.bit_table(i as u32) == 0)
+                        || self.get(self.battle_struct().arena_lost_player_mons()) as u32 & self.c1_bit_table(i as u32) == 0)
                 {
                     hp_count = hp_count.wrapping_add(self.get_mon_data(mon, MON_DATA_HP) as u16);
                 }
@@ -2949,7 +2949,7 @@ impl<'e> Battle<'e> {
             if self.get_mon_data(mon, MON_DATA_SPECIES) != 0
                 && self.get_mon_data(mon, MON_DATA_IS_EGG) == 0
                 && (btf(self) & em::BATTLE_TYPE_ARENA == 0
-                    || self.get(self.battle_struct().arena_lost_opponent_mons()) as u32 & self.bit_table(i as u32) == 0)
+                    || self.get(self.battle_struct().arena_lost_opponent_mons()) as u32 & self.c1_bit_table(i as u32) == 0)
             {
                 hp_count = hp_count.wrapping_add(self.get_mon_data(mon, MON_DATA_HP) as u16);
             }

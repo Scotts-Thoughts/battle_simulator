@@ -77,11 +77,6 @@ impl<'e> Battle<'e> {
 
     // --- Helpers the two controllers share --------------------------------------------------------
 
-    /// `gBitTable[i]` (a ROM table).
-    pub(crate) fn bit_table(&self, i: u32) -> u32 {
-        let t = self.sym_addr("gBitTable");
-        self.r32(t + 4 * i)
-    }
 
     /// `gActiveBattler`.
     pub(crate) fn ab(&self) -> usize {

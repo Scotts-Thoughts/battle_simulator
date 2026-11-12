@@ -121,9 +121,9 @@ impl Engine {
         e.cmds = e.table("gBattleScriptingCommandsTable", None)?;
         e.ai_cmds = e.table("sBattleAICmdTable", Some("battle_ai_script_commands.o"))?;
         e.stp = e.syms.contains_key("Cmd_stpvarinc");
-        // SPECIES_EGG is the last entry of the species names (NUM_SPECIES = SPECIES_EGG + 1).
+        // The species names run up to SPECIES_EGG (NUM_SPECIES == SPECIES_EGG in these builds).
         if let Some(names) = e.sym("gSpeciesNames") {
-            e.species_egg = (names.size / 11).saturating_sub(1) as u16;
+            e.species_egg = (names.size / 11) as u16;
         }
         // The layout's sizes against the symbols'.
         for (global, elem) in [("gBattleMons", l.battle_pokemon.sizeof), ("gDisableStructs", l.disable_struct.sizeof), ("gProtectStructs", l.protect_struct.sizeof), ("gSpecialStatuses", l.special_status.sizeof), ("gSideTimers", l.side_timer.sizeof)] {

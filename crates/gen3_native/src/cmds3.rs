@@ -2884,4 +2884,9 @@ impl<'e> Battle<'e> {
         self.w32(a, v.wrapping_add(1));
         self.adv(3);
     }
+    /// `static void Cmd_handleballthrow(void)`: catching (a wild battle) is not ported.
+    pub fn cmd_handleballthrow(&mut self) {
+        self.unsupported("Cmd_handleballthrow (catching) is not ported")
+    }
+
 }

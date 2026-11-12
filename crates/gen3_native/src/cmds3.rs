@@ -1174,8 +1174,8 @@ impl<'e> Battle<'e> {
 
     /// `static u8 AttacksThisTurn(u8 battlerId, u16 move)` (battle_script_commands.c:8149): 1 on
     /// a charging turn, otherwise 2. The stub generator missed it (a comment after its
-    /// signature); `Cmd_typecalc`, `Cmd_typecalc2`, `AI_TypeCalc` and `Cmd_jumpifnopursuitswitchdmg`'s
-    /// file neighbours in the other parts call it.
+    /// signature). `Cmd_typecalc`, `CheckWonderGuardAndLevitate`, `TypeCalc` (cmds1) and
+    /// `Cmd_typecalc2` (cmds2) call it.
     pub fn attacks_this_turn(&mut self, battler_id: u8, move_: u16) -> u8 {
         let _ = battler_id; // unused, as in the C
         let e = self.get(self.battle_moves(move_ as usize).effect()) as u32;

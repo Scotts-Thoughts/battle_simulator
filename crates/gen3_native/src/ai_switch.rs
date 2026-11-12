@@ -1,5 +1,10 @@
 //! The AI's switching and item use: `battle_ai_switch_items.c`, ported from the decomp. stp's
 //! file has no behaviour change from pret's (`BUGFIX` is not defined in either build).
+//!
+//! FireRed's file runs only for the enemy side (`OpponentHandleChooseMove`): it always scans
+//! `gEnemyParty[0..6]`, takes the opposing battler at `B_POSITION_PLAYER_LEFT` (and its partner),
+//! and keeps `AI_monToSwitchIntoId` (2 entries) by `GetBattlerPosition(battler) >> 1`. For the
+//! enemy side these are Emerald's choices; the switch slot is not.
 
 #![allow(clippy::all)]
 
@@ -9,9 +14,17 @@ use crate::prelude::*;
 impl<'e> Battle<'e> {
     // --- Helpers ---------------------------------------------------------------------------------
 
-    /// `*(gBattleStruct->AI_monToSwitchIntoId + battler) = v`.
+    /// `gBattleStruct->AI_monToSwitchIntoId + battler` (Emerald); FireRed's array has 2 entries,
+    /// `+ (GetBattlerPosition(battler) >> 1)`.
+    pub(crate) fn ai_mon_to_switch_into_slot(&mut self, battler: u8) -> F<u8> {
+        let i = if self.firered() { (self.get_battler_position(battler) >> 1) as usize } else { battler as usize };
+        self.battle_struct().ai_mon_to_switch_into_id(i)
+    }
+
+    /// `*(gBattleStruct->AI_monToSwitchIntoId + battler) = v` (FireRed: by position `>> 1`).
     fn set_ai_mon_to_switch_into(&mut self, battler: u8, v: u8) {
-        self.set(self.battle_struct().ai_mon_to_switch_into_id(battler as usize), v);
+        let at = self.ai_mon_to_switch_into_slot(battler);
+        self.set(at, v);
     }
 
     /// `*(gBattleStruct->monToSwitchIntoId + battler)`.
@@ -20,8 +33,12 @@ impl<'e> Battle<'e> {
     }
 
     /// The `firstId, lastId` of the party a battler picks from (`BATTLE_TYPE_TWO_OPPONENTS` and
-    /// `BATTLE_TYPE_TOWER_LINK_MULTI` split it in halves by flank).
+    /// `BATTLE_TYPE_TOWER_LINK_MULTI` split it in halves by flank; FireRed has neither: always the
+    /// whole party).
     fn ai_party_range(&self, battler: u8) -> (i32, i32) {
+        if self.firered() {
+            return (0, PARTY_SIZE as i32);
+        }
         if self.get(self.battle_type_flags()) & (em::BATTLE_TYPE_TWO_OPPONENTS | em::BATTLE_TYPE_TOWER_LINK_MULTI) != 0 {
             if (battler as u32 & BIT_FLANK) == B_FLANK_LEFT {
                 (0, PARTY_SIZE as i32 / 2)
@@ -51,8 +68,12 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `GetBattlerSide(gActiveBattler) == B_SIDE_PLAYER` (the party is `gPlayerParty`).
+    /// `GetBattlerSide(gActiveBattler) == B_SIDE_PLAYER` (the party is `gPlayerParty`). FireRed's
+    /// file always uses `gEnemyParty`.
     fn active_party_is_player(&mut self) -> bool {
+        if self.firered() {
+            return false;
+        }
         let active = self.get(self.active_battler());
         self.get_battler_side(active) as u32 == B_SIDE_PLAYER
     }
@@ -67,6 +88,15 @@ impl<'e> Battle<'e> {
     }
 
     // --- The switching checks --------------------------------------------------------------------
+
+    /// The position of the battler the switching checks look at: `BATTLE_OPPOSITE(position)`
+    /// (Emerald), `B_POSITION_PLAYER_LEFT` (FireRed).
+    fn ai_opposing_position(&mut self, active: u8) -> u8 {
+        if self.firered() {
+            return B_POSITION_PLAYER_LEFT as u8;
+        }
+        self.get_battler_position(active) ^ BIT_SIDE as u8
+    }
 
     /// `static bool8 ShouldSwitchIfPerishSong(void)` (battle_ai_switch_items.c:20)
     pub fn should_switch_if_perish_song(&mut self) -> bool {
@@ -87,7 +117,7 @@ impl<'e> Battle<'e> {
         }
 
         let active = self.get(self.active_battler());
-        let opposing_position = self.get_battler_position(active) ^ BIT_SIDE as u8;
+        let opposing_position = self.ai_opposing_position(active);
 
         let ob = self.get_battler_at_position(opposing_position);
         if self.get(self.battle_mons(ob as usize).ability()) as u32 != ABILITY_WONDER_GUARD {
@@ -303,7 +333,7 @@ impl<'e> Battle<'e> {
     /// `static bool8 HasSuperEffectiveMoveAgainstOpponents(bool8 noRng)` (battle_ai_switch_items.c:258)
     pub fn has_super_effective_move_against_opponents(&mut self, no_rng: bool) -> bool {
         let active = self.get(self.active_battler());
-        let opposing_position = self.get_battler_position(active) ^ BIT_SIDE as u8;
+        let opposing_position = self.ai_opposing_position(active);
         let mut opposing_battler = self.get_battler_at_position(opposing_position);
 
         if self.get(self.absent_battler_flags()) as u32 & self.bit_table(opposing_battler as u32) == 0 {
@@ -360,7 +390,7 @@ impl<'e> Battle<'e> {
 
         let (mut battler_in1, battler_in2) = self.ai_battlers_in();
 
-        let (first_id, last_id) = if self.get(self.battle_type_flags()) & (em::BATTLE_TYPE_TWO_OPPONENTS | em::BATTLE_TYPE_TOWER_LINK_MULTI) != 0 {
+        let (first_id, last_id) = if self.emerald() && self.get(self.battle_type_flags()) & (em::BATTLE_TYPE_TWO_OPPONENTS | em::BATTLE_TYPE_TOWER_LINK_MULTI) != 0 {
             if (active as u32 & BIT_FLANK) == 0 {
                 (0, PARTY_SIZE as i32 / 2)
             } else {
@@ -453,7 +483,7 @@ impl<'e> Battle<'e> {
                 return false;
             }
         }
-        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA != 0 {
+        if self.emerald() && self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA != 0 {
             return false;
         }
 
@@ -522,11 +552,9 @@ impl<'e> Battle<'e> {
         false
     }
 
-    /// `void AI_TrySwitchOrUseItem(void)` (battle_ai_switch_items.c:528)
+    /// `void AI_TrySwitchOrUseItem(void)` (battle_ai_switch_items.c:528; FireRed :358, the same
+    /// with FireRed's switch slot, `gEnemyParty` and the battlers at the opponent's positions)
     pub fn ai_try_switch_or_use_item(&mut self) {
-        if !self.emerald() {
-            self.unsupported("AI_TrySwitchOrUseItem: only Emerald's is ported");
-        }
         let active = self.get(self.active_battler());
         let battler_identity = self.get_battler_position(active);
 
@@ -535,16 +563,23 @@ impl<'e> Battle<'e> {
         if self.get(self.battle_type_flags()) & BATTLE_TYPE_TRAINER != 0 {
             if self.should_switch() {
                 let active = self.get(self.active_battler());
-                if self.get(self.battle_struct().ai_mon_to_switch_into_id(active as usize)) as u32 == PARTY_SIZE {
+                let slot = self.ai_mon_to_switch_into_slot(active);
+                if self.get(slot) as u32 == PARTY_SIZE {
                     let mut mon_to_switch_id = self.get_most_suitable_mon_to_switch_into() as i32;
                     if mon_to_switch_id == PARTY_SIZE as i32 {
                         let (battler_in1, battler_in2);
+                        // FireRed: the battlers at B_POSITION_OPPONENT_LEFT (and _RIGHT).
+                        let (p1, p2) = if self.firered() {
+                            (B_POSITION_OPPONENT_LEFT as u8, B_POSITION_OPPONENT_RIGHT as u8)
+                        } else {
+                            (battler_identity, battler_identity ^ BIT_FLANK as u8)
+                        };
                         if self.get(self.battle_type_flags()) & BATTLE_TYPE_DOUBLE == 0 {
-                            battler_in1 = self.get_battler_at_position(battler_identity);
+                            battler_in1 = self.get_battler_at_position(p1);
                             battler_in2 = battler_in1;
                         } else {
-                            battler_in1 = self.get_battler_at_position(battler_identity);
-                            battler_in2 = self.get_battler_at_position(battler_identity ^ BIT_FLANK as u8);
+                            battler_in1 = self.get_battler_at_position(p1);
+                            battler_in2 = self.get_battler_at_position(p2);
                         }
 
                         let active = self.get(self.active_battler());
@@ -572,7 +607,8 @@ impl<'e> Battle<'e> {
                 }
 
                 let active = self.get(self.active_battler());
-                let v = self.get(self.battle_struct().ai_mon_to_switch_into_id(active as usize));
+                let slot = self.ai_mon_to_switch_into_slot(active);
+                let v = self.get(slot);
                 self.set(self.battle_struct().mon_to_switch_into_id(active as usize), v);
                 return;
             } else if self.should_use_item() {
@@ -611,16 +647,14 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `u8 GetMostSuitableMonToSwitchInto(void)` (battle_ai_switch_items.c:629)
+    /// `u8 GetMostSuitableMonToSwitchInto(void)` (battle_ai_switch_items.c:629; FireRed :428, the
+    /// same without the Arena case, with `gEnemyParty` and the battler at `B_POSITION_PLAYER_LEFT`)
     pub fn get_most_suitable_mon_to_switch_into(&mut self) -> u8 {
-        if !self.emerald() {
-            self.unsupported("GetMostSuitableMonToSwitchInto: only Emerald's is ported");
-        }
         let active = self.get(self.active_battler());
         if self.mon_to_switch_into(active) as u32 != PARTY_SIZE {
             return self.mon_to_switch_into(active);
         }
-        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA != 0 {
+        if self.emerald() && self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA != 0 {
             return (self.get(self.battler_party_indexes(active as usize)) as i32 + 1) as u8;
         }
 
@@ -638,7 +672,7 @@ impl<'e> Battle<'e> {
             }
             opposing_battler = ob;
         } else {
-            let p = self.get_battler_position(active) ^ BIT_SIDE as u8;
+            let p = self.ai_opposing_position(active);
             opposing_battler = self.get_battler_at_position(p);
             battler_in1 = active;
             battler_in2 = active;
@@ -783,13 +817,15 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `static bool8 ShouldUseItem(void)` (battle_ai_switch_items.c:808)
+    /// `static bool8 ShouldUseItem(void)` (battle_ai_switch_items.c:808; FireRed :562, the same
+    /// without the in-game partner case, with `gEnemyParty`; its `AI_itemFlags` literals are
+    /// Emerald's bits)
     pub fn should_use_item(&mut self) -> bool {
         let mut valid_mons: u8 = 0;
         let mut should_use = false;
 
         let active = self.get(self.active_battler());
-        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_INGAME_PARTNER != 0 && self.get_battler_position(active) as u32 == B_POSITION_PLAYER_RIGHT {
+        if self.emerald() && self.get(self.battle_type_flags()) & em::BATTLE_TYPE_INGAME_PARTNER != 0 && self.get_battler_position(active) as u32 == B_POSITION_PLAYER_RIGHT {
             return false;
         }
 

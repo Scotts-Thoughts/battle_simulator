@@ -4,10 +4,16 @@
 //! The AI scripts are read from ROM (`gBattleAI_ScriptsTable`); `gAIScriptPtr` and `sBattler_AI`
 //! are read and written in memory by symbol. stp's file has no behaviour change from pret's
 //! (`BUGFIX` and `UBFIX` are not defined in either build).
+//!
+//! FireRed: the script pointer is the static `sAIScriptPtr`, and the AI user is `gBattlerAttacker`
+//! (FireRed has no `sBattler_AI`; `BattleAI_SetupAIData` writes `gBattlerAttacker`). Its battle
+//! history is per side (`usedMoves[2][8]`, `abilities[2]`, `itemEffects[2]`), never cleared on a
+//! switch or a faint. FireRed's AI runs only for the enemy side (`OpponentHandleChooseMove`).
 
 #![allow(clippy::all)]
 
 use crate::consts::emerald as em;
+use crate::consts::firered as fr;
 use crate::prelude::*;
 
 const AI_ACTION_DONE: u8 = 1 << 0;
@@ -28,15 +34,22 @@ const AI_FILE: &str = "battle_ai_script_commands.o";
 impl<'e> Battle<'e> {
     // --- Helpers (this file's globals and macros) ------------------------------------------------
 
-    /// `gAIScriptPtr`.
+    /// The address of the AI script pointer: `gAIScriptPtr` (Emerald), the static `sAIScriptPtr`
+    /// (FireRed).
+    #[inline]
+    fn ai_ptr_addr(&self) -> u32 {
+        if self.firered() { self.sym_addr_in("sAIScriptPtr", AI_FILE) } else { self.sym_addr("gAIScriptPtr") }
+    }
+
+    /// `gAIScriptPtr` (FireRed: `sAIScriptPtr`).
     #[inline]
     pub(crate) fn ai_ptr(&self) -> u32 {
-        self.r32(self.sym_addr("gAIScriptPtr"))
+        self.r32(self.ai_ptr_addr())
     }
 
     #[inline]
     pub(crate) fn set_ai_ptr(&mut self, a: u32) {
-        let g = self.sym_addr("gAIScriptPtr");
+        let g = self.ai_ptr_addr();
         self.w32(g, a)
     }
 
@@ -84,11 +97,15 @@ impl<'e> Battle<'e> {
         }
     }
 
+    /// `sBattler_AI` (Emerald); FireRed keeps the AI user in `gBattlerAttacker`.
     fn battler_ai_loc(&self) -> F<u8> {
+        if self.firered() {
+            return self.battler_attacker();
+        }
         F::new(self.sym_addr_in("sBattler_AI", AI_FILE))
     }
 
-    /// `sBattler_AI`.
+    /// `sBattler_AI` (FireRed: `gBattlerAttacker`).
     #[inline]
     pub(crate) fn battler_ai(&self) -> u8 {
         self.get(self.battler_ai_loc())
@@ -170,11 +187,9 @@ impl<'e> Battle<'e> {
 
     // --- Setup and the move choice ---------------------------------------------------------------
 
-    /// `void BattleAI_HandleItemUseBeforeAISetup(u8 defaultScoreMoves)` (battle_ai_script_commands.c:283)
+    /// `void BattleAI_HandleItemUseBeforeAISetup(u8 defaultScoreMoves)` (battle_ai_script_commands.c:283;
+    /// FireRed's has no parameter: FR battle_ai_script_commands.c:262)
     pub fn battle_ai_handle_item_use_before_ai_setup(&mut self, default_score_moves: u8) {
-        if !self.emerald() {
-            self.unsupported("BattleAI_HandleItemUseBeforeAISetup: only Emerald's is ported");
-        }
         let data = self.get(self.battle_resources().battle_history());
         let n = BattleHistory::sizeof(self.l);
         for i in 0..n {
@@ -183,7 +198,12 @@ impl<'e> Battle<'e> {
 
         // Items are allowed to use in ONLY trainer battles.
         let flags = self.get(self.battle_type_flags());
-        if (flags & BATTLE_TYPE_TRAINER) != 0
+        let allowed = if self.firered() {
+            (flags & BATTLE_TYPE_TRAINER) != 0
+                && self.get(self.trainer_battle_opponent_a()) as u32 != TRAINER_SECRET_BASE
+                && (flags & (fr::BATTLE_TYPE_TRAINER_TOWER | BATTLE_TYPE_EREADER_TRAINER | BATTLE_TYPE_BATTLE_TOWER | BATTLE_TYPE_SAFARI | BATTLE_TYPE_LINK)) == 0
+        } else {
+            (flags & BATTLE_TYPE_TRAINER) != 0
             && (flags
                 & (BATTLE_TYPE_LINK
                     | BATTLE_TYPE_SAFARI
@@ -194,7 +214,8 @@ impl<'e> Battle<'e> {
                     | em::BATTLE_TYPE_INGAME_PARTNER
                     | em::BATTLE_TYPE_RECORDED_LINK))
                 == 0
-        {
+        };
+        if allowed {
             for i in 0..MAX_TRAINER_ITEMS as usize {
                 let opp = self.get(self.trainer_battle_opponent_a()) as usize;
                 let item = self.get(self.trainers(opp).items(i));
@@ -210,10 +231,12 @@ impl<'e> Battle<'e> {
         self.battle_ai_setup_ai_data(default_score_moves);
     }
 
-    /// `void BattleAI_SetupAIData(u8 defaultScoreMoves)` (battle_ai_script_commands.c:312)
+    /// `void BattleAI_SetupAIData(u8 defaultScoreMoves)` (battle_ai_script_commands.c:312). FireRed's
+    /// (no parameter, FR :289) is [`Battle::fr_battle_ai_setup_ai_data`]; `defaultScoreMoves` is
+    /// ignored there.
     pub fn battle_ai_setup_ai_data(&mut self, default_score_moves: u8) {
-        if !self.emerald() {
-            self.unsupported("BattleAI_SetupAIData: only Emerald's is ported");
+        if self.firered() {
+            return self.fr_battle_ai_setup_ai_data();
         }
         let mut default_score_moves = default_score_moves;
         let data = self.get(self.battle_resources().ai());
@@ -300,10 +323,87 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `u8 BattleAI_ChooseMoveOrAction(void)` (battle_ai_script_commands.c:382)
+    /// `void BattleAI_SetupAIData(void)` (FireRed battle_ai_script_commands.c:289)
+    fn fr_battle_ai_setup_ai_data(&mut self) {
+        let data = self.get(self.battle_resources().ai());
+
+        // Clear AI data.
+        let n = AI_ThinkingStruct::sizeof(self.l);
+        for i in 0..n {
+            self.w8(data + i, 0);
+        }
+
+        for i in 0..MAX_MON_MOVES as usize {
+            let ts = self.ai_ts();
+            self.set(ts.score(i), 100);
+        }
+
+        let active = self.get(self.active_battler());
+        let move_limitations = self.check_move_limitations(active, 0, 0xFF);
+
+        // Ignore moves that aren't possible to use.
+        for i in 0..MAX_MON_MOVES as usize {
+            let ts = self.ai_ts();
+            if self.bit_table(i as u32) & move_limitations as u32 != 0 {
+                self.set(ts.score(i), 0);
+            }
+            let r = self.random("BattleAI_SetupAIData");
+            self.set(ts.simulated_rng(i), (100 - (r % 16) as i32) as u8);
+        }
+
+        let st = self.ai_stack();
+        self.set(st.size(), 0);
+        let active = self.get(self.active_battler());
+        self.set(self.battler_attacker(), active);
+
+        let flags = self.get(self.battle_type_flags());
+        // Decide a random target battlerId in doubles.
+        if flags & BATTLE_TYPE_DOUBLE != 0 {
+            let r = self.random("BattleAI_SetupAIData");
+            let t = (r as u32 & BIT_FLANK) as u8;
+            self.set(self.battler_target(), t);
+            if self.get(self.absent_battler_flags()) as u32 & self.bit_table(t as u32) != 0 {
+                self.update(self.battler_target(), |x| x ^ BIT_FLANK as u8);
+            }
+        }
+        // There's only one choice in single battles.
+        else {
+            let a = self.get(self.battler_attacker());
+            self.set(self.battler_target(), a ^ BIT_SIDE as u8);
+        }
+
+        // Choose proper trainer ai scripts.
+        let ts = self.ai_ts();
+        if flags & BATTLE_TYPE_SAFARI != 0 {
+            self.set(ts.ai_flags(), AI_SCRIPT_SAFARI);
+            return;
+        } else if flags & BATTLE_TYPE_ROAMER != 0 {
+            self.set(ts.ai_flags(), AI_SCRIPT_ROAMING);
+            return;
+        } else if flags & (fr::BATTLE_TYPE_TRAINER_TOWER | BATTLE_TYPE_EREADER_TRAINER | BATTLE_TYPE_BATTLE_TOWER) == 0
+            && self.get(self.trainer_battle_opponent_a()) as u32 != TRAINER_SECRET_BASE
+        {
+            if flags & fr::BATTLE_TYPE_WILD_SCRIPTED != 0 {
+                self.set(ts.ai_flags(), AI_SCRIPT_CHECK_BAD_MOVE);
+                return;
+            } else if flags & fr::BATTLE_TYPE_LEGENDARY_FRLG != 0 {
+                self.set(ts.ai_flags(), AI_SCRIPT_CHECK_BAD_MOVE | fr::AI_SCRIPT_TRY_TO_FAINT | fr::AI_SCRIPT_CHECK_VIABILITY);
+                return;
+            }
+        } else {
+            self.set(ts.ai_flags(), AI_SCRIPT_CHECK_BAD_MOVE | fr::AI_SCRIPT_TRY_TO_FAINT | fr::AI_SCRIPT_CHECK_VIABILITY);
+            return;
+        }
+        let a = self.get(self.trainer_battle_opponent_a()) as usize;
+        let f = self.get(self.trainers(a).ai_flags());
+        self.set(ts.ai_flags(), f);
+    }
+
+    /// `u8 BattleAI_ChooseMoveOrAction(void)` (battle_ai_script_commands.c:382). FireRed's (FR :363)
+    /// is [`Battle::fr_battle_ai_choose_move_or_action`].
     pub fn battle_ai_choose_move_or_action(&mut self) -> u8 {
-        if !self.emerald() {
-            self.unsupported("BattleAI_ChooseMoveOrAction: only Emerald's is ported");
+        if self.firered() {
+            return self.fr_battle_ai_choose_move_or_action();
         }
         let saved_current_move = self.get(self.current_move());
         let ret = if self.get(self.battle_type_flags()) & BATTLE_TYPE_DOUBLE == 0 {
@@ -313,6 +413,59 @@ impl<'e> Battle<'e> {
         };
         self.set(self.current_move(), saved_current_move);
         ret
+    }
+
+    /// `u8 BattleAI_ChooseMoveOrAction(void)` (FireRed battle_ai_script_commands.c:363): one body for
+    /// singles and doubles; `gCurrentMove` is not saved and restored; the tie-break does not skip
+    /// empty move slots and tests `<` before `==` (a new best score is entered twice).
+    fn fr_battle_ai_choose_move_or_action(&mut self) -> u8 {
+        let mut current_move_array = [0u8; 4];
+        let mut considered_move_array = [0u8; 4];
+
+        self.record_last_used_move_by_target();
+        loop {
+            let ts = self.ai_ts();
+            if self.get(ts.ai_flags()) == 0 {
+                break;
+            }
+            if self.get(ts.ai_flags()) & 1 != 0 {
+                self.set(ts.ai_state(), AI_STATE_SETTING_UP);
+                self.battle_ai_do_ai_processing();
+            }
+            let ts = self.ai_ts();
+            self.update(ts.ai_flags(), |x| x >> 1);
+            self.update(ts.ai_logic_id(), |x| x.wrapping_add(1));
+            self.set(ts.moveset_index(), 0);
+        }
+
+        // special flee or watch cases for safari.
+        let ts = self.ai_ts();
+        if self.get(ts.ai_action()) & AI_ACTION_FLEE != 0 {
+            return AI_CHOICE_FLEE as u8;
+        }
+        if self.get(ts.ai_action()) & AI_ACTION_WATCH != 0 {
+            return AI_CHOICE_WATCH as u8;
+        }
+
+        let mut num_of_best_moves: u8 = 1;
+        current_move_array[0] = self.get(ts.score(0)) as u8;
+        considered_move_array[0] = 0;
+
+        for i in 1..MAX_MON_MOVES as usize {
+            if (current_move_array[0] as i32) < self.get(ts.score(i)) as i32 {
+                num_of_best_moves = 1;
+                current_move_array[0] = self.get(ts.score(i)) as u8;
+                considered_move_array[0] = i as u8;
+            }
+            if current_move_array[0] as i32 == self.get(ts.score(i)) as i32 {
+                current_move_array[num_of_best_moves as usize] = self.get(ts.score(i)) as u8;
+                considered_move_array[num_of_best_moves as usize] = i as u8;
+                num_of_best_moves += 1;
+            }
+        }
+
+        let r = self.random("BattleAI_ChooseMoveOrAction");
+        considered_move_array[(r as i32 % num_of_best_moves as i32) as usize] // break any ties that exist.
     }
 
     /// `static u8 ChooseMoveOrAction_Singles(void)` (battle_ai_script_commands.c:396)
@@ -532,8 +685,22 @@ impl<'e> Battle<'e> {
 
     // --- The battle history ----------------------------------------------------------------------
 
-    /// `static void RecordLastUsedMoveByTarget(void)` (battle_ai_script_commands.c:618)
+    /// `static void RecordLastUsedMoveByTarget(void)` (battle_ai_script_commands.c:618). FireRed
+    /// (FR :458): 8 slots per side, the first empty one takes `gLastMoves[gBattlerTarget]`, with no
+    /// duplicate check.
     pub fn record_last_used_move_by_target(&mut self) {
+        if self.firered() {
+            let t = self.get(self.battler_target()) as usize;
+            let h = self.ai_history();
+            for i in 0..8 {
+                if self.get(h.used_moves_firered(t >> 1, i)) == 0 {
+                    let last = self.get(self.last_moves(t));
+                    self.set(h.used_moves_firered(t >> 1, i), last);
+                    return;
+                }
+            }
+            return;
+        }
         let t = self.get(self.battler_target()) as usize;
         let h = self.ai_history();
         for i in 0..MAX_MON_MOVES as usize {
@@ -548,10 +715,12 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `void ClearBattlerMoveHistory(u8 battlerId)` (battle_ai_script_commands.c:635)
+    /// `void ClearBattlerMoveHistory(u8 battlerId)` (battle_ai_script_commands.c:635). FireRed's is
+    /// a static that is never called (FR :473): the AI's memory survives switches and faints, so a
+    /// call from the shared switch-in and faint code does nothing in FireRed.
     pub fn clear_battler_move_history(&mut self, battler_id: u8) {
-        if !self.emerald() {
-            self.unsupported("ClearBattlerMoveHistory: only Emerald's is ported");
+        if self.firered() {
+            return;
         }
         let h = self.ai_history();
         for i in 0..MAX_MON_MOVES as usize {
@@ -559,26 +728,59 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `void RecordAbilityBattle(u8 battlerId, u8 abilityId)` (battle_ai_script_commands.c:643)
+    /// `GET_BATTLER_SIDE(battler)` (`GetBattlerPosition(battler) & BIT_SIDE`): FireRed's index into
+    /// the history's per-side arrays.
+    fn ai_history_side(&mut self, battler: u8) -> usize {
+        (self.get_battler_position(battler) as u32 & BIT_SIDE) as usize
+    }
+
+    /// `void RecordAbilityBattle(u8 battlerId, u8 abilityId)` (battle_ai_script_commands.c:643).
+    /// FireRed (FR :481): only the player's side is recorded, by side.
     pub fn record_ability_battle(&mut self, battler_id: u8, ability_id: u8) {
+        if self.firered() {
+            if self.get_battler_side(battler_id) == 0 {
+                let side = self.ai_history_side(battler_id);
+                let h = self.ai_history();
+                self.set(h.abilities(side), ability_id);
+            }
+            return;
+        }
         let h = self.ai_history();
         self.set(h.abilities(battler_id as usize), ability_id);
     }
 
-    /// `void ClearBattlerAbilityHistory(u8 battlerId)` (battle_ai_script_commands.c:648)
+    /// `void ClearBattlerAbilityHistory(u8 battlerId)` (battle_ai_script_commands.c:648). Not in
+    /// FireRed (the history is never cleared): a call from the shared switch-in and faint code does
+    /// nothing there.
     pub fn clear_battler_ability_history(&mut self, battler_id: u8) {
+        if self.firered() {
+            return;
+        }
         let h = self.ai_history();
         self.set(h.abilities(battler_id as usize), ABILITY_NONE as u8);
     }
 
-    /// `void RecordItemEffectBattle(u8 battlerId, u8 itemEffect)` (battle_ai_script_commands.c:653)
+    /// `void RecordItemEffectBattle(u8 battlerId, u8 itemEffect)` (battle_ai_script_commands.c:653).
+    /// FireRed (FR :487): only the player's side is recorded, by side.
     pub fn record_item_effect_battle(&mut self, battler_id: u8, item_effect: u8) {
+        if self.firered() {
+            if self.get_battler_side(battler_id) == 0 {
+                let side = self.ai_history_side(battler_id);
+                let h = self.ai_history();
+                self.set(h.item_effects(side), item_effect);
+            }
+            return;
+        }
         let h = self.ai_history();
         self.set(h.item_effects(battler_id as usize), item_effect);
     }
 
-    /// `void ClearBattlerItemEffectHistory(u8 battlerId)` (battle_ai_script_commands.c:658)
+    /// `void ClearBattlerItemEffectHistory(u8 battlerId)` (battle_ai_script_commands.c:658). Unused;
+    /// not in FireRed.
     pub fn clear_battler_item_effect_history(&mut self, battler_id: u8) {
+        if self.firered() {
+            self.unsupported("ClearBattlerItemEffectHistory is not in FireRed");
+        }
         let h = self.ai_history();
         self.set(h.item_effects(battler_id as usize), 0);
     }
@@ -959,9 +1161,11 @@ impl<'e> Battle<'e> {
         self.ai_adv(1);
     }
 
-    /// `sIgnoredPowerfulMoveEffects[i]`.
+    /// `sIgnoredPowerfulMoveEffects[i]` (FireRed: `sDiscouragedPowerfulMoveEffects[i]`, the same
+    /// list).
     fn ignored_powerful_move_effect(&self, i: u32) -> u16 {
-        self.r16(self.sym_addr_in("sIgnoredPowerfulMoveEffects", AI_FILE) + 2 * i)
+        let name = if self.firered() { "sDiscouragedPowerfulMoveEffects" } else { "sIgnoredPowerfulMoveEffects" };
+        self.r16(self.sym_addr_in(name, AI_FILE) + 2 * i)
     }
 
     /// `for (i = 0; sIgnoredPowerfulMoveEffects[i] != IGNORED_MOVES_END; i++) if (effect == ...)
@@ -1039,7 +1243,9 @@ impl<'e> Battle<'e> {
             }
         } else {
             // Move has a power of 0/1, or is in the group sIgnoredPowerfulMoveEffects
-            self.set(ts.func_result(), em::MOVE_POWER_OTHER);
+            // (FireRed: MOVE_POWER_DISCOURAGED).
+            let v = if self.firered() { fr::MOVE_POWER_DISCOURAGED } else { em::MOVE_POWER_OTHER };
+            self.set(ts.func_result(), v);
         }
 
         self.ai_adv(1);
@@ -1070,7 +1276,8 @@ impl<'e> Battle<'e> {
         self.ai_branch(c, 2, 6);
     }
 
-    /// `static void Cmd_if_user_goes(void)` (battle_ai_script_commands.c:1268)
+    /// `static void Cmd_if_user_goes(void)` (battle_ai_script_commands.c:1268); FireRed's
+    /// `Cmd_if_would_go_first` (FR :1056) is the same.
     pub fn cmd_if_user_goes(&mut self) {
         let ai = self.battler_ai();
         let t = self.get(self.battler_target());
@@ -1078,7 +1285,8 @@ impl<'e> Battle<'e> {
         self.ai_branch(c, 2, 6);
     }
 
-    /// `static void Cmd_if_user_doesnt_go(void)` (battle_ai_script_commands.c:1276)
+    /// `static void Cmd_if_user_doesnt_go(void)` (battle_ai_script_commands.c:1276); FireRed's
+    /// `Cmd_if_would_not_go_first` (FR :1064) is the same.
     pub fn cmd_if_user_doesnt_go(&mut self) {
         let ai = self.battler_ai();
         let t = self.get(self.battler_target());
@@ -1092,7 +1300,8 @@ impl<'e> Battle<'e> {
     /// `static void Cmd_nop_2B(void)` (battle_ai_script_commands.c:1288)
     pub fn cmd_nop_2_b(&mut self) {}
 
-    /// `static void Cmd_count_usable_party_mons(void)` (battle_ai_script_commands.c:1292)
+    /// `static void Cmd_count_usable_party_mons(void)` (battle_ai_script_commands.c:1292); FireRed's
+    /// `Cmd_count_alive_pokemon` (FR :1080) is the same.
     pub fn cmd_count_usable_party_mons(&mut self) {
         let ts = self.ai_ts();
         self.set(ts.func_result(), 0);
@@ -1146,16 +1355,24 @@ impl<'e> Battle<'e> {
         self.ai_adv(1);
     }
 
-    /// `static void Cmd_get_ability(void)` (battle_ai_script_commands.c:1350)
+    /// `static void Cmd_get_ability(void)` (battle_ai_script_commands.c:1350). FireRed (FR :1138):
+    /// the history is used for a player-side battler (`GetBattlerSide(b) == AI_TARGET`), at index
+    /// `GET_BATTLER_SIDE(b)`; the guess is `Random() % 2` (the same bit as `& 1`).
     pub fn cmd_get_ability(&mut self) {
         let b = self.ai_user_or_target();
         let bi = b as usize;
         let ts = self.ai_ts();
 
-        if self.get(self.active_battler()) != b {
+        let (use_history, hi) = if self.firered() {
+            let s = self.get_battler_side(b) as u32 == AI_TARGET;
+            (s, self.ai_history_side(b))
+        } else {
+            (self.get(self.active_battler()) != b, bi)
+        };
+        if use_history {
             let h = self.ai_history();
-            if self.get(h.abilities(bi)) != 0 {
-                let a = self.get(h.abilities(bi));
+            if self.get(h.abilities(hi)) != 0 {
+                let a = self.get(h.abilities(hi));
                 self.set(ts.func_result(), a as u32);
                 self.ai_adv(2);
                 return;
@@ -1338,14 +1555,19 @@ impl<'e> Battle<'e> {
     /// `static void Cmd_nop_33(void)` (battle_ai_script_commands.c:1549)
     pub fn cmd_nop_33(&mut self) {}
 
-    /// `static void Cmd_if_status_in_party(void)` (battle_ai_script_commands.c:1553)
+    /// `static void Cmd_if_status_in_party(void)` (battle_ai_script_commands.c:1553). FireRed
+    /// (FR :1284) picks the party by the argument: 1 is `gEnemyParty`, anything else `gPlayerParty`.
     pub fn cmd_if_status_in_party(&mut self) {
-        let battler_id = match self.ai_b(1) as u32 {
-            AI_USER => self.battler_ai(),
-            _ => self.get(self.battler_target()),
-        };
+        let player = if self.firered() {
+            self.ai_b(1) != 1
+        } else {
+            let battler_id = match self.ai_b(1) as u32 {
+                AI_USER => self.battler_ai(),
+                _ => self.get(self.battler_target()),
+            };
 
-        let player = self.get_battler_side(battler_id) as u32 == B_SIDE_PLAYER;
+            self.get_battler_side(battler_id) as u32 == B_SIDE_PLAYER
+        };
 
         let status_to_compare_to = self.ai_w(2);
 
@@ -1365,14 +1587,19 @@ impl<'e> Battle<'e> {
         self.ai_adv(10);
     }
 
-    /// `static void Cmd_if_status_not_in_party(void)` (battle_ai_script_commands.c:1590)
+    /// `static void Cmd_if_status_not_in_party(void)` (battle_ai_script_commands.c:1590). FireRed
+    /// (FR :1337) picks the party by the argument, as [`Battle::cmd_if_status_in_party`].
     pub fn cmd_if_status_not_in_party(&mut self) {
-        let battler_id = match self.ai_b(1) {
-            1 => self.battler_ai(),
-            _ => self.get(self.battler_target()),
-        };
+        let player = if self.firered() {
+            self.ai_b(1) != 1
+        } else {
+            let battler_id = match self.ai_b(1) {
+                1 => self.battler_ai(),
+                _ => self.get(self.battler_target()),
+            };
 
-        let player = self.get_battler_side(battler_id) as u32 == B_SIDE_PLAYER;
+            self.get_battler_side(battler_id) as u32 == B_SIDE_PLAYER
+        };
 
         let status_to_compare_to = self.ai_w(2);
 
@@ -1526,12 +1753,56 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `static void Cmd_if_has_move(void)` (battle_ai_script_commands.c:1779)
+    /// FireRed's target case of `Cmd_if_has_move` / `Cmd_if_doesnt_have_move`: whether
+    /// `BATTLE_HISTORY->usedMoves[gBattlerTarget >> 1][0..8]` holds `mv` (`i != 8`).
+    fn fr_history_has_move(&self, mv: u32) -> bool {
+        let t = self.get(self.battler_target()) as usize;
+        let h = self.ai_history();
+        let mut i = 0;
+        while i < 8 {
+            if self.get(h.used_moves_firered(t >> 1, i)) as u32 == mv {
+                break;
+            }
+            i += 1;
+        }
+        i != 8
+    }
+
+    /// Whether the AI user has `mv` (the `AI_USER` loop of `Cmd_if_has_move`, `i != MAX_MON_MOVES`).
+    fn ai_user_has_move(&self, mv: u32) -> bool {
+        let ai = self.battler_ai() as usize;
+        let mut i = 0;
+        while i < MAX_MON_MOVES as usize {
+            if self.get(self.battle_mons(ai).moves(i)) as u32 == mv {
+                break;
+            }
+            i += 1;
+        }
+        i != MAX_MON_MOVES as usize
+    }
+
+    /// `static void Cmd_if_has_move(void)` (battle_ai_script_commands.c:1779). FireRed (FR :1531):
+    /// `AI_USER_PARTNER` is `AI_USER`; the target's moves are the side's 8 history slots.
     pub fn cmd_if_has_move(&mut self) {
         // `*movePtr` with `movePtr = (u16 *)(gAIScriptPtr + 2)`: an ldrh, unaligned when the
         // command is at an odd address.
         let move_ptr = self.ai_ptr().wrapping_add(2);
         let mv = self.ldrh_register(move_ptr);
+
+        if self.firered() {
+            match self.ai_b(1) as u32 {
+                AI_USER | AI_USER_PARTNER => {
+                    let c = self.ai_user_has_move(mv);
+                    self.ai_branch(c, 4, 8);
+                }
+                AI_TARGET | AI_TARGET_PARTNER => {
+                    let c = self.fr_history_has_move(mv);
+                    self.ai_branch(c, 4, 8);
+                }
+                _ => {}
+            }
+            return;
+        }
 
         match self.ai_b(1) as u32 {
             AI_USER => {
@@ -1576,10 +1847,26 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `static void Cmd_if_doesnt_have_move(void)` (battle_ai_script_commands.c:1831)
+    /// `static void Cmd_if_doesnt_have_move(void)` (battle_ai_script_commands.c:1831). FireRed
+    /// (FR :1565): the target's moves are the side's 8 history slots.
     pub fn cmd_if_doesnt_have_move(&mut self) {
         let move_ptr = self.ai_ptr().wrapping_add(2);
         let mv = self.ldrh_register(move_ptr);
+
+        if self.firered() {
+            match self.ai_b(1) as u32 {
+                AI_USER | AI_USER_PARTNER => {
+                    let c = !self.ai_user_has_move(mv);
+                    self.ai_branch(c, 4, 8);
+                }
+                AI_TARGET | AI_TARGET_PARTNER => {
+                    let c = !self.fr_history_has_move(mv);
+                    self.ai_branch(c, 4, 8);
+                }
+                _ => {}
+            }
+            return;
+        }
 
         match self.ai_b(1) as u32 {
             AI_USER | AI_USER_PARTNER => {
@@ -1626,6 +1913,12 @@ impl<'e> Battle<'e> {
                 }
                 self.ai_branch(i != MAX_MON_MOVES as usize, 3, 7);
             }
+            AI_TARGET | AI_TARGET_PARTNER if self.firered() => {
+                // FireRed (FR :1599): the loop over the side's 8 history slots (it reads
+                // `gBattleMons[gBattlerAttacker].moves[0..8]`, past the moves, with no effect)
+                // decides nothing: the command always jumps.
+                self.ai_jump(3);
+            }
             AI_TARGET | AI_TARGET_PARTNER => {
                 let ai = self.battler_ai() as usize;
                 let t = self.get(self.battler_target()) as usize;
@@ -1660,6 +1953,11 @@ impl<'e> Battle<'e> {
                     i += 1;
                 }
                 self.ai_branch(i == MAX_MON_MOVES as usize, 3, 7);
+            }
+            AI_TARGET | AI_TARGET_PARTNER if self.firered() => {
+                // FireRed (FR :1628): the loop over the side's 8 history slots decides nothing:
+                // the command always goes on.
+                self.ai_adv(7);
             }
             AI_TARGET | AI_TARGET_PARTNER => {
                 let t = self.get(self.battler_target()) as usize;
@@ -1718,9 +2016,32 @@ impl<'e> Battle<'e> {
         self.update(ts.ai_action(), |x| x | (AI_ACTION_DONE | AI_ACTION_FLEE | AI_ACTION_DO_NOT_ATTACK));
     }
 
-    /// `static void Cmd_if_random_safari_flee(void)` (battle_ai_script_commands.c:1993)
+    /// `static void Cmd_if_random_safari_flee(void)` (battle_ai_script_commands.c:1993). FireRed
+    /// (FR :1713) scales the escape factor by the rock and bait counters.
     pub fn cmd_if_random_safari_flee(&mut self) {
-        let safari_flee_rate = (self.get(self.battle_struct().safari_escape_factor()) as u32 * 5) as u8; // Safari flee rate, from 0-20.
+        let safari_flee_rate = if self.firered() {
+            // FireRed's `safariRockThrowCounter` and `safariBaitThrowCounter` are at the offsets
+            // of Emerald's `safariGoNearCounter` and `safariPkblThrowCounter`.
+            let bs = self.battle_struct();
+            let factor = self.get(bs.safari_escape_factor());
+            let mut rate: u8;
+            if self.get(bs.safari_go_near_counter()) != 0 {
+                rate = (factor as u32 * 2) as u8;
+                if rate > 20 {
+                    rate = 20;
+                }
+            } else if self.get(bs.safari_pkbl_throw_counter()) != 0 {
+                rate = factor / 4;
+                if rate == 0 {
+                    rate = 1;
+                }
+            } else {
+                rate = factor;
+            }
+            (rate as u32 * 5) as u8
+        } else {
+            (self.get(self.battle_struct().safari_escape_factor()) as u32 * 5) as u8 // Safari flee rate, from 0-20.
+        };
 
         let r = self.random("Cmd_if_random_safari_flee");
         if ((r % 100) as u8) < safari_flee_rate {
@@ -1736,9 +2057,23 @@ impl<'e> Battle<'e> {
         self.update(ts.ai_action(), |x| x | (AI_ACTION_DONE | AI_ACTION_WATCH | AI_ACTION_DO_NOT_ATTACK));
     }
 
-    /// `static void Cmd_get_hold_effect(void)` (battle_ai_script_commands.c:2008)
+    /// `static void Cmd_get_hold_effect(void)` (battle_ai_script_commands.c:2008). FireRed (FR :1743):
+    /// a player-side battler's is the recorded hold effect itself (`itemEffects[side]`).
     pub fn cmd_get_hold_effect(&mut self) {
         let b = self.ai_user_or_target();
+
+        if self.firered() {
+            let r = if self.get_battler_side(b) as u32 == B_SIDE_PLAYER {
+                let side = self.ai_history_side(b);
+                self.get(self.ai_history().item_effects(side)) as u32
+            } else {
+                let it = self.get(self.battle_mons(b as usize).item());
+                self.item_id_get_hold_effect(it) as u32
+            };
+            self.set(self.ai_ts().func_result(), r);
+            self.ai_adv(2);
+            return;
+        }
 
         let r = if self.get(self.active_battler()) != b {
             let it = self.get(self.ai_history().item_effects(b as usize));
@@ -1895,7 +2230,8 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// `static void Cmd_if_level_cond(void)` (battle_ai_script_commands.c:2191)
+    /// `static void Cmd_if_level_cond(void)` (battle_ai_script_commands.c:2191); FireRed's
+    /// `Cmd_if_level_compare` (FR :1902) is the same.
     pub fn cmd_if_level_cond(&mut self) {
         let ai = self.battler_ai() as usize;
         let t = self.get(self.battler_target()) as usize;

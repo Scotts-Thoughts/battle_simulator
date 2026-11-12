@@ -24,9 +24,10 @@ fn main() -> anyhow::Result<()> {
     let arg = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let (first, count, threads, runs) = (arg(1, 0), arg(2, 10_000), arg(3, 4), arg(4, 3) as u64);
     let mon = args.get(5).cloned().unwrap_or_else(|| "GARCHOMP:EARTHQUAKE,DRAGON CLAW,FIRE FANG,SWORDS DANCE:LEFTOVERS".into());
-    let party: Vec<(String, String)> = mon
-        .split('+')
-        .map(|m| m.split_once(':').map(|(s, r)| (s.to_string(), r.to_string())).expect("SPECIES:MOVES:ITEM"))
+    // Several parties, separated by `;`, are given to the trainers in turn (by trainer id).
+    let parties: Vec<Vec<(String, String)>> = mon
+        .split(';')
+        .map(|p| p.split('+').map(|m| m.split_once(':').map(|(s, r)| (s.trim().to_string(), r.to_string())).expect("SPECIES:MOVES:ITEM")).collect())
         .collect();
     let kind = match std::env::var("BATTLESIM_SWEEP_GAME").as_deref() {
         Ok("heartgold") => GameKind::HeartGold,
@@ -54,6 +55,7 @@ fn main() -> anyhow::Result<()> {
         .collect();
     eprintln!("{} trainers, {runs} battles each, {threads} threads, {mon}", trainers.len());
 
+    gen4_native::script::COVERAGE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
     let results: Vec<(String, Result<Vec<Checked>, String>)> = pool.install(|| {
         trainers
@@ -61,6 +63,7 @@ fn main() -> anyhow::Result<()> {
             .map(|t| {
                 let name = format!("{} {} {}", t.id, native.gen4.data.trainer_class_name(t.class), t.name);
                 let level = t.party.iter().map(|m| m.level).max().unwrap_or(10).saturating_add(3).min(100);
+                let party = &parties[t.id as usize % parties.len()];
                 let mons = party.iter().map(|(s, r)| format!("{s}:{level}:{r}")).collect();
                 let spec = FixtureSpec { mons, trainer: Some(t.id.to_string()), badges: true };
                 let res = (|| -> anyhow::Result<Vec<Checked>> {
@@ -119,5 +122,25 @@ fn main() -> anyhow::Result<()> {
     for d in &differs {
         println!("  differs: {}", d.chars().take(600).collect::<String>());
     }
+    // Which commands the native battles ran (the emulator's halves of the checks do not count).
+    use std::sync::atomic::Ordering::Relaxed;
+    let names = &native.engine.rom.battle_command_names;
+    let unused: Vec<&str> = names
+        .iter()
+        .filter(|n| {
+            let i = gen4_native::script::dispatch_table(&[n.to_string()]).map(|v| v[0]).unwrap_or(0);
+            gen4_native::script::COVERAGE[i as usize].load(Relaxed) == 0
+        })
+        .map(|n| n.as_str())
+        .collect();
+    println!("
+{} of {} battle commands ran; never: {}", names.len() - unused.len(), names.len(), unused.join(", "));
+    let ai_unused: Vec<&str> = gen4_native::ai_table::PLATINUM
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| gen4_native::script::AI_COVERAGE[*i].load(Relaxed) == 0)
+        .map(|(_, n)| *n)
+        .collect();
+    println!("{} of {} AI commands ran; never: {}", gen4_native::ai_table::PLATINUM.len() - ai_unused.len(), gen4_native::ai_table::PLATINUM.len(), ai_unused.join(", "));
     Ok(())
 }

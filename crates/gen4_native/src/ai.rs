@@ -468,6 +468,9 @@ impl<'e> Battle<'e> {
                         let Some(&index) = self.engine.ai_commands.get(opcode as usize) else {
                             self.unsupported(format!("AI command {opcode} is not in the command table"));
                         };
+                        if crate::script::COVERAGE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                            crate::script::AI_COVERAGE[index as usize & 127].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                         crate::ai_table::exec(self, index);
                     } else {
                         let slot = self.ctx.ai_context.move_slot as usize;

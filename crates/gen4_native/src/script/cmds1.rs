@@ -148,7 +148,10 @@ impl<'e> Battle<'e> {
     /// C's `int / int`.
     fn c_div(&self, a: i32, b: i32) -> i32 {
         if b == 0 {
-            self.unsupported("a battle script division by zero");
+            self.unsupported(format!(
+                "a battle script division by zero (script {}/{} at {})",
+                self.ctx.script_narc, self.ctx.script_file, self.ctx.script_cursor
+            ));
         }
         a.wrapping_div(b)
     }

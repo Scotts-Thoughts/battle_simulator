@@ -39,8 +39,17 @@ pub fn dispatch_table(names: &[String]) -> Result<Vec<CmdFn>, String> {
         .collect()
 }
 
+/// How often each battle command (by index, see [`dispatch_table`]) and each AI command ran, while
+/// [`COVERAGE_ON`] is set (for the sweep's list of commands no battle reached).
+pub static COVERAGE: [std::sync::atomic::AtomicU64; 256] = [const { std::sync::atomic::AtomicU64::new(0) }; 256];
+pub static AI_COVERAGE: [std::sync::atomic::AtomicU64; 128] = [const { std::sync::atomic::AtomicU64::new(0) }; 128];
+pub static COVERAGE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Run command `i` (an index from [`dispatch_table`]).
 fn exec(b: &mut Battle, i: CmdFn) -> bool {
+    if COVERAGE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        COVERAGE[i as usize & 255].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     match i as usize {
         n if n < table::PLATINUM.len() => table::exec(b, i),
         n if n == table::PLATINUM.len() => b.hgss_btl_cmd_222(),

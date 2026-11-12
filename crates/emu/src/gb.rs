@@ -179,6 +179,19 @@ pub struct RandomOverride {
     pub log: bool,
 }
 
+/// How a game's `Random` differs from Crystal's, for [`RandomOverride`] (set with
+/// [`Emulator::set_random_options`]; the default is Crystal's).
+#[derive(Clone, Debug, Default)]
+pub struct RandomOptions {
+    /// `Random` returns `hRandomAdd` in A (Generation 1), not `hRandomSub`: the stream's value
+    /// (the first byte of [`parity_draw`]) then goes in `hRandomAdd`, and the second byte in
+    /// `hRandomSub`.
+    pub returns_add: bool,
+    /// Return addresses (in ROM bank 0) of calls to leave alone: they draw nothing from the
+    /// stream and are not logged (Generation 1's VBlank calls `Random` every frame).
+    pub skip_callers: Vec<u16>,
+}
+
 /// One call of the game's `Random` in parity mode.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RandomCall {
@@ -233,6 +246,7 @@ struct Callbacks {
     profile: Option<Arc<std::sync::Mutex<Profile>>>,
     /// HRAM offset of the game's current-ROM-bank variable.
     rom_bank_hram: usize,
+    random_options: RandomOptions,
 }
 
 impl GameboyCallbacks for Callbacks {
@@ -261,33 +275,33 @@ impl GameboyCallbacks for Callbacks {
         if let Some(ro) = &self.random_override
             && address == ro.ret
         {
-            let mut state = self.shared.rng_state.load(Ordering::Relaxed);
-            let (sub, add) = parity_draw(&mut state);
-            self.shared.rng_state.store(state, Ordering::Relaxed);
             let mut r = instance.get_registers();
-            r.af = (sub as u16) << 8 | (r.af & 0xff);
-            instance.set_registers(&r);
-            let hram = instance.direct_access_mut(DirectAccessRegion::HRAM).data;
-            let bank = hram.get(self.rom_bank_hram).copied().unwrap_or(0);
-            hram[ro.hram_add] = add;
-            hram[ro.hram_sub] = sub;
-            self.shared.div_overrides.fetch_add(1, Ordering::Relaxed);
-            if ro.log {
-                // The return address is on top of the stack (in WRAM bank 0 for every game here).
-                let sp = r.sp as usize;
-                let ram = instance.direct_access(DirectAccessRegion::RAM).data;
-                let word = |at: usize| match at {
-                    0xC000..=0xCFFE => u16::from_le_bytes([ram[at - 0xC000], ram[at - 0xC000 + 1]]),
-                    _ => 0,
-                };
-                let call = RandomCall {
-                    caller: word(sp),
-                    bank,
-                    deeper: [word(sp + 2), word(sp + 4)],
-                    value: sub,
-                    frame: self.shared.frames.load(Ordering::Relaxed),
-                };
-                self.shared.random_calls.lock().unwrap().push(call);
+            // The return address is on top of the stack (in WRAM bank 0 for Crystal, in
+            // `D000-DFFF`, bank 1, for Generation 1).
+            let sp = r.sp as usize;
+            let ram = instance.direct_access(DirectAccessRegion::RAM).data;
+            let word = |at: usize| match at {
+                0xC000..=0xDFFE => u16::from_le_bytes([ram[at - 0xC000], ram[at - 0xC000 + 1]]),
+                _ => 0,
+            };
+            let caller = word(sp);
+            let deeper = [word(sp + 2), word(sp + 4)];
+            if !self.random_options.skip_callers.contains(&caller) {
+                let mut state = self.shared.rng_state.load(Ordering::Relaxed);
+                let (first, second) = parity_draw(&mut state);
+                self.shared.rng_state.store(state, Ordering::Relaxed);
+                r.af = (first as u16) << 8 | (r.af & 0xff);
+                instance.set_registers(&r);
+                let hram = instance.direct_access_mut(DirectAccessRegion::HRAM).data;
+                let bank = hram.get(self.rom_bank_hram).copied().unwrap_or(0);
+                let (add, sub) = if self.random_options.returns_add { (first, second) } else { (second, first) };
+                hram[ro.hram_add] = add;
+                hram[ro.hram_sub] = sub;
+                self.shared.div_overrides.fetch_add(1, Ordering::Relaxed);
+                if ro.log {
+                    let call = RandomCall { caller, bank, deeper, value: first, frame: self.shared.frames.load(Ordering::Relaxed) };
+                    self.shared.random_calls.lock().unwrap().push(call);
+                }
             }
         }
         if let Some(pc) = &self.pc_counter
@@ -355,6 +369,7 @@ pub struct Emulator {
     rendering: bool,
     div_override: Option<DivOverride>,
     random_override: Option<RandomOverride>,
+    random_options: RandomOptions,
     breakpoints: Vec<Breakpoint>,
     pc_counter: Option<Breakpoint>,
     profile: Option<Arc<std::sync::Mutex<Profile>>>,
@@ -424,6 +439,7 @@ impl Emulator {
             rendering: false,
             div_override: None,
             random_override: None,
+            random_options: RandomOptions::default(),
             breakpoints: Vec::new(),
             pc_counter: None,
             profile: None,
@@ -442,6 +458,7 @@ impl Emulator {
             pc_counter: self.pc_counter.clone(),
             profile: self.profile.clone(),
             rom_bank_hram: self.rom_bank_hram,
+            random_options: self.random_options.clone(),
         };
         self.gb.set_callbacks(Some(Box::new(callbacks)));
         let any = self.div_override.is_some() || self.random_override.is_some() || !self.breakpoints.is_empty() || self.pc_counter.is_some() || self.profile.is_some();
@@ -452,6 +469,19 @@ impl Emulator {
     /// [`Emulator::seed_div_override`] (the two modes share the host PRNG state).
     pub fn set_random_override(&mut self, random_override: Option<RandomOverride>) {
         self.random_override = random_override;
+        self.install_callbacks();
+    }
+
+    /// The HRAM offset of the game's current-ROM-bank variable, which breakpoints, the PC counter
+    /// and the `Random` log read (Crystal's by default).
+    pub fn set_rom_bank_hram(&mut self, rom_bank_hram: usize) {
+        self.rom_bank_hram = rom_bank_hram;
+        self.install_callbacks();
+    }
+
+    /// How this game's `Random` differs from Crystal's (see [`RandomOptions`]).
+    pub fn set_random_options(&mut self, options: RandomOptions) {
+        self.random_options = options;
         self.install_callbacks();
     }
 

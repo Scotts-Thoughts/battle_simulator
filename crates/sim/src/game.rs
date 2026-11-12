@@ -191,6 +191,10 @@ pub const KNOWN_ROMS: &[KnownRom] = &[
     // the cartridges; symbols: `battlesim syms` on the .elf.
     KnownRom { game: GameKind::Emerald, version: "original", sha1: "f3ae088181bf583e55daf962a92bb46f4f1d07b7", file: "originals/3-Emerald.gba", sym: "emerald.syms" },
     KnownRom { game: GameKind::FireRed, version: "original", sha1: "dd5945db9b930750cb39d00c84da8571feebf417", file: "originals/3-FireRed.gba", sym: "firered.syms" },
+    // pret pokered and pokeyellow (the builds of 2026-01-06), byte for byte the cartridges.
+    KnownRom { game: GameKind::Red, version: "original", sha1: "ea9bcae617fdf159b045185467ae58b2e4a48b9a", file: "originals/1-Red.gb", sym: "red.sym" },
+    KnownRom { game: GameKind::Blue, version: "original", sha1: "d7037c83e1ae5b39bde3c30787637ba1d4c48ce2", file: "originals/1-Blue.gb", sym: "blue.sym" },
+    KnownRom { game: GameKind::Yellow, version: "original", sha1: "cc7d03262ebfaf2f06772c1a480c7d9d5f4a38e1", file: "originals/1-Yellow.gbc", sym: "yellow.sym" },
 ];
 
 /// Where the ROMs are on this PC.
@@ -247,6 +251,9 @@ const BUILT_IN_SYMS: &[(&str, &[u8])] = &[
     ("platinum.syms", include_bytes!("../../../syms/platinum.syms")),
     ("emerald.syms", include_bytes!("../../../syms/emerald.syms")),
     ("firered.syms", include_bytes!("../../../syms/firered.syms")),
+    ("red.sym", include_bytes!("../../../syms/red.sym")),
+    ("blue.sym", include_bytes!("../../../syms/blue.sym")),
+    ("yellow.sym", include_bytes!("../../../syms/yellow.sym")),
 ];
 
 /// Write the built-in symbol files into `dir` (each one only if it is missing or different, so a

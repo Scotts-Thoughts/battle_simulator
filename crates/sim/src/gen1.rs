@@ -96,6 +96,41 @@ impl Gen1 {
         emu::DivOverride { pc_start: r.addr, pc_end: self.addrs.Random_end.addr, bank: Some((r.bank, self.addrs.rom_bank_hram())) }
     }
 
+    /// Parity mode: `Random` (home bank) ends `ldh a, [hRandomAdd] / pop bc / pop de / pop hl /
+    /// ret`; the hook sits on that `ret`.
+    pub fn random_override(&self, log: bool) -> Result<emu::RandomOverride> {
+        let a = &self.addrs;
+        let random = self.syms.require("Random")?;
+        let want = [0xf0, (a.hRandomAdd.addr & 0xff) as u8, 0xc1, 0xd1, 0xe1, 0xc9];
+        let at = random.rom_offset();
+        let ret = (at..at + 0x20)
+            .find(|&i| self.rom.get(i..i + 6) == Some(&want[..]))
+            .map(|i| i + 5)
+            .filter(|&i| i < 0x4000)
+            .ok_or_else(|| anyhow::anyhow!("`Random` is not the expected code; parity mode cannot hook this ROM"))?;
+        let hram = |s: gen1::Sym| s.addr as usize - 0xff80;
+        Ok(emu::RandomOverride { ret: ret as u16, hram_add: hram(a.hRandomAdd), hram_sub: hram(a.hRandomSub), log })
+    }
+
+    /// Generation 1's `Random` returns `hRandomAdd`, and VBlank calls it every frame: that call
+    /// (found as the `call Random` inside `VBlank`) is left alone, so the stream only moves on
+    /// the battle's own calls, whatever the timing.
+    pub fn random_options(&self) -> Result<emu::RandomOptions> {
+        let random = self.syms.require("Random")?;
+        let vblank = self.syms.require("VBlank")?;
+        let [lo, hi] = random.addr.to_le_bytes();
+        let start = vblank.rom_offset();
+        // VBlank is about 0x70 bytes long in every build.
+        let skip: Vec<u16> = (start..(start + 0x80).min(0x4000))
+            .filter(|&i| self.rom.get(i..i + 3) == Some(&[0xcd, lo, hi][..]))
+            .map(|i| (i + 3) as u16)
+            .collect();
+        if skip.is_empty() {
+            bail!("VBlank does not call `Random` where expected; parity mode cannot hook this ROM");
+        }
+        Ok(emu::RandomOptions { returns_add: true, skip_callers: skip })
+    }
+
     fn stats5(s: [u16; 4]) -> [u16; 5] {
         [s[0], s[1], s[2], s[3], s[3]]
     }
@@ -237,7 +272,15 @@ impl Backend for Gen1 {
     fn new_machine(&self, kind: MachineKind) -> Result<Box<dyn Machine>> {
         let Some(model) = kind.gb_model() else { bail!("{} runs on a Game Boy", self.kind.title()) };
         let boot = boot_rom_for(kind, &self.paths)?;
-        Ok(Box::new(Emulator::with_model(&self.rom, &boot, model)))
+        let mut emu = Emulator::with_model(&self.rom, &boot, model);
+        emu.set_rom_bank_hram(self.addrs.rom_bank_hram());
+        if self.addrs.wStatsBattleTurns.is_none() {
+            // The cartridges keep no turn counter: count, on the host, the place in the turn loop
+            // where the stp builds count a turn, without touching the game.
+            let t = self.addrs.TurnCounted;
+            emu.set_pc_counter(Some(Breakpoint { bank: t.bank, addr: t.addr }), self.addrs.rom_bank_hram());
+        }
+        Ok(Box::new(emu))
     }
 
     fn load_state(&self, m: &mut dyn Machine, state: &[u8]) -> Result<()> {
@@ -336,8 +379,13 @@ impl Backend for Gen1 {
 
     fn configure(&self, m: &mut dyn Machine, rng: RngMode, turbo: bool) -> Result<()> {
         let emu = gb_mut(m);
-        if matches!(rng, RngMode::Ideal | RngMode::Parity) {
-            emu.set_div_override(Some(self.random_range()));
+        match rng {
+            RngMode::Authentic => {}
+            RngMode::Ideal => emu.set_div_override(Some(self.random_range())),
+            RngMode::Parity => {
+                emu.set_random_options(self.random_options()?);
+                emu.set_random_override(Some(self.random_override(false)?));
+            }
         }
         if turbo {
             self.patch_turbo(emu)?;
@@ -381,7 +429,10 @@ impl Backend for Gen1 {
         // Both fainted: the game's verdict is whether anyone else in the party can still fight.
         let ended = (my_hp == 0 && foes_left == 0).then(|| if self.others_alive(&v) { Outcome::Win } else { Outcome::Loss });
         FrameInfo {
-            turn_counter: u16::from_be_bytes([r(a.wStatsBattleTurns), r(a.wStatsBattleTurns.offset(1))]) as u32,
+            turn_counter: match a.wStatsBattleTurns {
+                Some(t) => u16::from_be_bytes([r(t), r(t.offset(1))]) as u32,
+                None => gb(m).pc_count() as u32,
+            },
             my_hp,
             foe_hp: v.read_u16_be(a.wEnemyMon.bank, a.wEnemyMon.addr + 1),
             foe_slot: r(a.wEnemyMonPartyPos),

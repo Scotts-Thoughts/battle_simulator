@@ -279,7 +279,8 @@ impl BattleState {
             trainer_class: r(a.wTrainerClass),
             trainer_no: r(a.wTrainerNo),
             badges: r(a.wObtainedBadges),
-            turn_counter: u16::from_be_bytes([r(a.wStatsBattleTurns), r(a.wStatsBattleTurns.offset(1))]),
+            // Builds without the stp turn counter: 0 (the simulator counts turns on the host).
+            turn_counter: a.wStatsBattleTurns.map_or(0, |t| u16::from_be_bytes([r(t), r(t.offset(1))])),
         }
     }
 }

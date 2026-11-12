@@ -75,3 +75,12 @@ firered.syms HandleInputChooseMove 76668c796088e69b
 firered.syms Cmd_adjustnormaldamage d413153115aa06ea
 firered.syms Cmd_adjustsetdamage 99ee8a096b552059
 firered.syms Cmd_attackanimation 04534698f9948957
+red.sym bank:00 a974de44bfc2d06f
+red.sym bank:04 05490d7adbeb0b73
+red.sym bank:0F 446c32d5416d5297
+blue.sym bank:00 947286d92b245650
+blue.sym bank:04 05490d7adbeb0b73
+blue.sym bank:0F 446c32d5416d5297
+yellow.sym bank:00 0c06456a2c3fd5c1
+yellow.sym bank:0F 2c5503ee01431d24
+yellow.sym bank:3D bf662bf7708be5c5

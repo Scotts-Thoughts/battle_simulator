@@ -12,6 +12,12 @@ macro_rules! addrs {
             $(pub $field: Sym,)*
             /// End (exclusive) of the `Random_` routine.
             pub Random_end: Sym,
+            /// The stp builds' battle turn counter (one of their game statistics); the
+            /// cartridges have none.
+            pub wStatsBattleTurns: Option<Sym>,
+            /// Where the stp builds count a turn (after both sides have chosen): counted on the
+            /// host where the game keeps no counter.
+            pub TurnCounted: Sym,
         }
 
         impl Addrs {
@@ -23,6 +29,8 @@ macro_rules! addrs {
                 Ok(Addrs {
                     $($field: syms.require($name)$(.or_else(|_| syms.require($alt)))*?,)*
                     Random_end: syms.next_after(random).unwrap_or(random.offset(0x13)),
+                    wStatsBattleTurns: syms.get("wStatsBattleTurns"),
+                    TurnCounted: syms.require("MainInBattleLoop.noLinkBattle")?,
                 })
             }
         }
@@ -60,7 +68,6 @@ addrs! {
     wTrainerClass = "wTrainerClass",
     wTrainerNo = "wTrainerNo",
     wTrainerName = "wTrainerName",
-    wStatsBattleTurns = "wStatsBattleTurns",
     wEnemyMonPartyPos = "wEnemyMonPartyPos",
     wPlayerMonNumber = "wPlayerMonNumber",
     wDamage = "wDamage",

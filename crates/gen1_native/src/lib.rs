@@ -149,7 +149,8 @@ impl Engine {
         // AIGetTypeEffectiveness: Yellow's version calls BattleRandom for Lorelei's Dewgong.
         let br = romsym.BattleRandom.addr.to_le_bytes();
         let at = romsym.AIGetTypeEffectiveness.rom_offset();
-        let dewgong_roll = rom.get(at..at + 0x30).is_some_and(|c| c.windows(3).any(|w| w == [0xcd, br[0], br[1]]));
+        // (The routine is under 0x50 bytes; the type chart follows it, whose bytes are all small.)
+        let dewgong_roll = rom.get(at..at + 0x50).is_some_and(|c| c.windows(3).any(|w| w == [0xcd, br[0], br[1]]));
         let variant = Variant {
             yellow: syms.get("IsThisPartyMonStarterPikachu").is_some(),
             dewgong_roll,

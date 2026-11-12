@@ -398,20 +398,13 @@ impl Battle<'_> {
     }
 
     /// `AIGetTypeEffectiveness`: the matchup of the enemy's move against the player's first
-    /// matching type, into `wTypeEffectiveness` (Yellow: Lorelei's Dewgong ignores it 40% of the
-    /// time).
+    /// matching type, into `wTypeEffectiveness` (Yellow: when there is one, Lorelei's Dewgong
+    /// ignores it 40% of the time).
     pub(crate) fn ai_get_type_effectiveness(&mut self) {
         let r = &self.e.ram;
         let d = self.r(r.wEnemyMoveType);
         let (b, c) = (self.r(r.wBattleMonType), self.r(r.wBattleMonType + 1));
         self.w(r.wTypeEffectiveness, 0x10);
-        if self.e.variant.dewgong_roll
-            && self.r(r.wTrainerClass) == self.e.ids.LORELEI
-            && self.r(r.wEnemyMonSpecies) == self.e.ids.DEWGONG
-            && self.battle_random("AIGetTypeEffectiveness") < 0x66
-        {
-            return;
-        }
         let te = self.e.romsym.TypeEffects;
         let mut i = 0u16;
         loop {
@@ -421,6 +414,14 @@ impl Battle<'_> {
             }
             let df = self.e.rom_at(te, i + 1);
             if at == d && (df == b || df == c) {
+                // .done: Yellow's Lorelei's Dewgong ignores the matchup 40% of the time.
+                if self.e.variant.dewgong_roll
+                    && self.r(r.wTrainerClass) == self.e.ids.LORELEI
+                    && self.r(r.wEnemyMonSpecies) == self.e.ids.DEWGONG
+                    && self.battle_random("AIGetTypeEffectiveness.done") < 0x66
+                {
+                    return;
+                }
                 let v = self.e.rom_at(te, i + 2);
                 self.w(r.wTypeEffectiveness, v);
                 return;

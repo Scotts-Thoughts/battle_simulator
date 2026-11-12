@@ -166,7 +166,7 @@ pub(crate) fn ignored(name: &str) -> bool {
         "wSfx", "wMonDataLocation", "wCheckFor180DegreeTurn", "wStatusScreen", "wNormalMaxPPList", "wGainBoostedExp",
         "wVBlankSavedROMBank", "wTempPic", "wGBCPal", "wLastOBP", "wFBTileCounter", "wNumFBTiles", "wSubAnim",
         "wTileMapBackup", "wSurfingMinigame", "wcd6d", "wHoF", "wOaksAide", "wPlayerSpinInPlace", "wPlayerSpinWhileMoving",
-        "wAnimatedObject", "wCurrentAnimatedObject", "wSerialPartyMonsPatchList", "wSlotMachine", "wChangeMonPic", "wUnusedNamePointer",
+        "wAnimatedObject", "wCurrentAnimatedObject", "wCurAnimatedObject", "wAnimSoundID", "wLYOverrides", "wSerialPartyMonsPatchList", "wSlotMachine", "wChangeMonPic", "wUnusedNamePointer",
         "wExpAmountGained", "wPlayTime", "wSavedVolume", "wIgnoreInputCounter", "wAIItem", "wUsedItemOnWhichPokemon", "wEvosMovesEnd", "wEvoDataBuffer", "wMoveData", "wPPUpCountAndMaxPP", "wBattleMenuCurrentPP",
         // Rewritten before every read: the AI's scores and the yes/no box's saved tiles.
         "wBuffer",

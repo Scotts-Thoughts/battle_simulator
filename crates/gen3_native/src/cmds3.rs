@@ -4,6 +4,10 @@
 //! Text buffers (`PREPARE_*_BUFFER`, `gBattleTextBuff*`) are left out (the checker masks them);
 //! display work is left out with a `// display` comment. Catching (`Cmd_handleballthrow` and the
 //! commands after a catch) hands the battle over.
+//!
+//! FireRed's differences (`self.firered()`) are inline, from its `battle_script_commands.c`;
+//! `Cmd_trainerslideout` is Emerald's only (FireRed's table has `Cmd_stpvarinc` at 0xF8 instead,
+//! and the table is read from the ROM).
 
 #![allow(clippy::all)]
 
@@ -226,8 +230,83 @@ impl<'e> Battle<'e> {
         true
     }
 
+    /// `MON_CAN_BATTLE(mon)` (FireRed's battle_script_commands.c).
+    fn c3_mon_can_battle(&mut self, mon: u32) -> bool {
+        self.get_mon_data(mon, MON_DATA_SPECIES) != 0 && self.get_mon_data(mon, MON_DATA_IS_EGG) != 1 && self.get_mon_data(mon, MON_DATA_HP) != 0
+    }
+
+    /// FireRed's `Cmd_forcerandomswitch` (battle_script_commands.c:6909): the slot write and the
+    /// party order update only when the switch happens.
+    fn c3_forcerandomswitch_fr(&mut self) {
+        let flags = self.get(self.battle_type_flags());
+        if flags & BATTLE_TYPE_TRAINER != 0 {
+            let mut i: u8;
+            let mut valid: u8;
+            let t = self.c3_tgt();
+            let player = self.get_battler_side(t) == B_SIDE_PLAYER as u8;
+            let (party, msize) = self.c3_party(player);
+            let mon = |i: u8| party.wrapping_add(i as u32 * msize);
+
+            if flags & BATTLE_TYPE_MULTI != 0 {
+                self.unsupported("Cmd_forcerandomswitch in a multi battle");
+            } else {
+                valid = 0;
+                i = 0;
+                while (i as u32) < PARTY_SIZE {
+                    if self.get_mon_data(mon(i), MON_DATA_SPECIES) != SPECIES_NONE
+                        && self.get_mon_data(mon(i), MON_DATA_IS_EGG) == 0
+                        && self.get_mon_data(mon(i), MON_DATA_HP) != 0
+                    {
+                        valid = valid.wrapping_add(1);
+                    }
+                    i = i.wrapping_add(1);
+                }
+            }
+
+            // Fails if there's only 1 mon left in single battle or there's less than 3 left in
+            // non-multi double battle.
+            if (valid < 2 && flags & (BATTLE_TYPE_DOUBLE | BATTLE_TYPE_MULTI) != BATTLE_TYPE_DOUBLE)
+                || (valid < 3 && flags & BATTLE_TYPE_DOUBLE != 0 && flags & BATTLE_TYPE_MULTI == 0)
+            {
+                self.c3_jump(1);
+            } else if self.try_do_force_switch_out() {
+                let t = self.c3_tgt();
+                if flags & BATTLE_TYPE_DOUBLE != 0 {
+                    loop {
+                        i = (self.random("Cmd_forcerandomswitch") as u32 % PARTY_SIZE) as u8;
+                        let excluded = i == self.get(self.battler_party_indexes(t as usize)) as u8
+                            || i == self.get(self.battler_party_indexes((t ^ BIT_FLANK as u8) as usize)) as u8;
+                        if !(excluded || !self.c3_mon_can_battle(mon(i))) {
+                            break;
+                        }
+                    }
+                } else {
+                    loop {
+                        i = (self.random("Cmd_forcerandomswitch") as u32 % PARTY_SIZE) as u8;
+                        let excluded = i == self.get(self.battler_party_indexes(t as usize)) as u8;
+                        if !(excluded || !self.c3_mon_can_battle(mon(i))) {
+                            break;
+                        }
+                    }
+                }
+                self.set(self.battle_struct().mon_to_switch_into_id(t as usize), i);
+                if !self.is_multi_battle() {
+                    // UpdatePartyOwnerOnSwitch_NonMulti
+                    self.switch_party_order(t);
+                }
+                self.switch_party_order_link_multi(t, i, 0);
+                self.switch_party_order_link_multi(t ^ BIT_FLANK as u8, i, 1);
+            }
+        } else {
+            self.try_do_force_switch_out();
+        }
+    }
+
     /// `static void Cmd_forcerandomswitch(void)` (battle_script_commands.c:7159)
     pub fn cmd_forcerandomswitch(&mut self) {
+        if self.firered() {
+            return self.c3_forcerandomswitch_fr();
+        }
         let flags = self.get(self.battle_type_flags());
         let t = self.c3_tgt();
         let mut i: i32;
@@ -417,7 +496,9 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_givepaydaymoney(void)` (battle_script_commands.c:7378)
     pub fn cmd_givepaydaymoney(&mut self) {
-        if self.get(self.battle_type_flags()) & (BATTLE_TYPE_LINK | emerald::BATTLE_TYPE_RECORDED_LINK) == 0 && self.get(self.payday_money()) != 0 {
+        // FireRed has no recorded battles.
+        let recorded = if self.emerald() { emerald::BATTLE_TYPE_RECORDED_LINK } else { 0 };
+        if self.get(self.battle_type_flags()) & (BATTLE_TYPE_LINK | recorded) == 0 && self.get(self.payday_money()) != 0 {
             let bonus_money = (self.get(self.payday_money()) as u32).wrapping_mul(self.get(self.battle_struct().money_multiplier()) as u32);
             self.c3_add_money(bonus_money);
             // PREPARE_HWORD_NUMBER_BUFFER: text
@@ -559,6 +640,18 @@ impl<'e> Battle<'e> {
     pub fn cmd_weatherdamage(&mut self) {
         let a = self.c3_atk();
         let m = self.battle_mons(a as usize);
+        if self.firered() {
+            // IS_BATTLE_TYPE_GHOST_WITHOUT_SCOPE: the Marowak ghost takes no weather damage.
+            let flags = self.get(self.battle_type_flags());
+            if flags & firered::BATTLE_TYPE_GHOST != 0
+                && flags & firered::BATTLE_TYPE_GHOST_UNVEILED == 0
+                && self.get_battler_side(a) == B_SIDE_OPPONENT as u8
+            {
+                self.set(self.battle_move_damage(), 0);
+                self.adv(1);
+                return;
+            }
+        }
         if self.c3_weather_has_effect() {
             if self.get(self.battle_weather()) as u32 & B_WEATHER_SANDSTORM != 0 {
                 let (t1, t2) = (self.get(m.type1()) as u32, self.get(m.type2()) as u32);
@@ -642,6 +735,25 @@ impl<'e> Battle<'e> {
     /// `static void Cmd_updatestatusicon(void)` (battle_script_commands.c:7627)
     pub fn cmd_updatestatusicon(&mut self) {
         if self.get(self.battle_controller_exec_flags()) != 0 {
+            return;
+        }
+
+        if self.firered() && self.ib(1) == BS_PLAYER2 as u8 {
+            // FireRed (the Poké Flute): every battler that is not absent. The loop starts at
+            // gBattleControllerExecFlags, 0 here.
+            let start = self.get(self.battle_controller_exec_flags()) as u8;
+            self.set(self.active_battler(), start);
+            while self.get(self.active_battler()) < self.get(self.battlers_count()) {
+                let b = self.get(self.active_battler());
+                if !self.c3_absent(b) {
+                    let m = self.battle_mons(b as usize);
+                    let (s1, s2) = (self.get(m.status1()), self.get(m.status2()));
+                    self.btl_controller_emit_status_icon_update(BUFFER_A as u8, s1, s2);
+                    self.mark_battler_for_controller_exec(b);
+                }
+                self.set(self.active_battler(), b.wrapping_add(1));
+            }
+            self.adv(2);
             return;
         }
 
@@ -1202,6 +1314,7 @@ impl<'e> Battle<'e> {
         }
 
         unusable_moves_bits = self.check_move_limitations(a, unusable_moves_bits, !(MOVE_LIMITATION_PP as u8));
+        // `ALL_MOVES_MASK` / FireRed's `(1 << MAX_MON_MOVES) - 1`: 15 in both.
         if unusable_moves_bits as u32 == emerald::ALL_MOVES_MASK {
             self.adv(5);
         } else {
@@ -1839,8 +1952,11 @@ impl<'e> Battle<'e> {
         if self.get(w.future_sight_counter(t as usize)) != 0 {
             self.c3_jump(1);
         } else {
-            let side = self.c3_side_macro(t) as usize;
-            self.update(self.side_statuses(side), |x| x | SIDE_STATUS_FUTUREATTACK as u16);
+            // Emerald only: FireRed never sets SIDE_STATUS_FUTUREATTACK.
+            if self.emerald() {
+                let side = self.c3_side_macro(t) as usize;
+                self.update(self.side_statuses(side), |x| x | SIDE_STATUS_FUTUREATTACK as u16);
+            }
             let cur = self.get(self.current_move());
             self.set(w.future_sight_move(t as usize), cur);
             self.set(w.future_sight_attacker(t as usize), a);
@@ -2100,11 +2216,22 @@ impl<'e> Battle<'e> {
         let a = self.c3_atk();
         let t = self.c3_tgt();
         let flags = self.get(self.battle_type_flags());
-        let special = BATTLE_TYPE_LINK | BATTLE_TYPE_EREADER_TRAINER | emerald::BATTLE_TYPE_FRONTIER | emerald::BATTLE_TYPE_SECRET_BASE | emerald::BATTLE_TYPE_RECORDED_LINK;
+        // Whether this is a "regular" battle: Emerald `!(flags & (LINK | EREADER | FRONTIER |
+        // SECRET_BASE | RECORDED_LINK))`; FireRed `!(flags & (LINK | BATTLE_TOWER | EREADER)) &&
+        // gTrainerBattleOpponent_A != TRAINER_SECRET_BASE`.
+        let regular = if self.firered() {
+            flags & (BATTLE_TYPE_LINK | BATTLE_TYPE_BATTLE_TOWER | BATTLE_TYPE_EREADER_TRAINER) == 0
+                && self.get(self.trainer_battle_opponent_a()) as u32 != TRAINER_SECRET_BASE
+        } else {
+            let special = BATTLE_TYPE_LINK | BATTLE_TYPE_EREADER_TRAINER | emerald::BATTLE_TYPE_FRONTIER | emerald::BATTLE_TYPE_SECRET_BASE | emerald::BATTLE_TYPE_RECORDED_LINK;
+            flags & special == 0
+        };
+        // Trainer Hill (Emerald) / Trainer Tower (FireRed)
+        let no_swap = if self.firered() { firered::BATTLE_TYPE_TRAINER_TOWER } else { emerald::BATTLE_TYPE_TRAINER_HILL };
         // IS_ITEM_MAIL: the twelve mail items, ITEM_ORANGE_MAIL to ITEM_RETRO_MAIL
         let is_mail = |item: u16| (ITEM_ORANGE_MAIL..=ITEM_RETRO_MAIL).contains(&(item as u32));
 
-        if flags & emerald::BATTLE_TYPE_TRAINER_HILL != 0 || (self.get_battler_side(a) == B_SIDE_OPPONENT as u8 && flags & special == 0) {
+        if flags & no_swap != 0 || (self.get_battler_side(a) == B_SIDE_OPPONENT as u8 && regular) {
             self.c3_jump(1);
         } else {
             let side_attacker = self.get_battler_side(a);
@@ -2115,7 +2242,7 @@ impl<'e> Battle<'e> {
             let ai = self.get(self.battle_mons(a as usize).item());
             let ti = self.get(self.battle_mons(t as usize).item());
 
-            if flags & special == 0
+            if regular
                 && (self.get(w.knocked_off_mons(side_attacker as usize)) as u32 & (1u32 << api) != 0
                     || self.get(w.knocked_off_mons(side_target as usize)) as u32 & (1u32 << tpi) != 0)
             {
@@ -2542,6 +2669,9 @@ impl<'e> Battle<'e> {
     /// only in how it asks for the Battle Pyramid (`CurrentBattlePyramidLocation() !=
     /// PYRAMID_LOCATION_NONE` for `InBattlePyramid()`), the same test.
     pub fn cmd_pickup(&mut self) {
+        if self.firered() {
+            return self.c3_pickup_fr();
+        }
         let msize = Pokemon::sizeof(self.l);
         let party = self.player_party(0).addr;
 
@@ -2612,6 +2742,61 @@ impl<'e> Battle<'e> {
             }
         }
         self.adv(1);
+    }
+
+    /// FireRed's `Cmd_pickup` (battle_script_commands.c:9265): one fixed table, no level bands.
+    /// The stp build first gives TM10 to the first eligible mon, without drawing, while
+    /// `FLAG_STP_PICKUP_HIDDEN_POWER` is set.
+    fn c3_pickup_fr(&mut self) {
+        let msize = Pokemon::sizeof(self.l);
+        let party = self.player_party(0).addr;
+        // `struct PickupItem { u16 itemId; u8 chance; }`: 4 bytes.
+        let items = self.sym_addr_in("sPickupItems", "battle_script_commands.o");
+        let mut force_tm10_pickup = self.e.stp && self.flag_get(firered::FLAG_STP_PICKUP_HIDDEN_POWER as u16);
+
+        for i in 0..PARTY_SIZE as u32 {
+            let mon = party + i * msize;
+            let species = self.get_mon_data(mon, MON_DATA_SPECIES_OR_EGG) as u16;
+            let held_item = self.get_mon_data(mon, MON_DATA_HELD_ITEM) as u16;
+            let ability = if self.get_mon_data(mon, MON_DATA_ABILITY_NUM) != ABILITY_NONE {
+                self.get(self.species_info(species as usize).abilities(1))
+            } else {
+                self.get(self.species_info(species as usize).abilities(0))
+            };
+            if self.e.stp {
+                if ability == ABILITY_PICKUP as u8 && species != SPECIES_NONE as u16 && species != self.e.species_egg && held_item == ITEM_NONE as u16 {
+                    if force_tm10_pickup {
+                        self.c3_set_mon_data_u16(mon, MON_DATA_HELD_ITEM, ITEM_TM10 as u16);
+                        self.flag_clear(firered::FLAG_STP_PICKUP_HIDDEN_POWER as u16);
+                        force_tm10_pickup = false;
+                    } else if self.random("Cmd_pickup") % 10 == 0 {
+                        self.c3_pickup_fr_item(mon, items);
+                    }
+                }
+            } else if ability == ABILITY_PICKUP as u8
+                && species != SPECIES_NONE as u16
+                && species != self.e.species_egg
+                && held_item == ITEM_NONE as u16
+                && self.random("Cmd_pickup") % 10 == 0
+            {
+                self.c3_pickup_fr_item(mon, items);
+            }
+        }
+        self.adv(1);
+    }
+
+    /// The item roll of FireRed's `Cmd_pickup`: the first of the 15 entries whose chance is above
+    /// `Random() % 100` (else the 16th), given as `&sPickupItems[j]`.
+    fn c3_pickup_fr_item(&mut self, mon: u32, items: u32) {
+        let random = (self.random("Cmd_pickup") % 100) as i32;
+        let mut j: u32 = 0;
+        while j < 15 {
+            if self.r8(items + j * 4 + 2) as i32 > random {
+                break;
+            }
+            j += 1;
+        }
+        self.set_mon_data(mon, MON_DATA_HELD_ITEM as i32, items + j * 4);
     }
 
     /// `static void Cmd_docastformchangeanimation(void)` (battle_script_commands.c:9643)

@@ -2,20 +2,23 @@
 //! build). In this range the stp build and pret's differ only in names (`gTakenDmg` / `gBideDmg`,
 //! `HITMARKER_IGNORE_SAFEGUARD` / `HITMARKER_STATUS_ABILITY_EFFECT`, ...), not in behaviour.
 //!
-//! FireRed's versions of `Cmd_accuracycheck`, `Cmd_critcalc`, `Cmd_attackanimation`,
-//! `SetMoveEffect`, `Cmd_seteffectwithchance`, `Cmd_tryfaintmon`, `Cmd_cleareffectsonfaint`,
-//! `Cmd_getexp` and `Cmd_checkteamslost` differ from Emerald's and are not ported (they hand the
-//! battle over); the other functions here are the same in both games.
+//! FireRed (`self.firered()`): `Cmd_accuracycheck`, `Cmd_critcalc`, `SetMoveEffect`,
+//! `Cmd_seteffectwithchance`, `Cmd_tryfaintmon`, `Cmd_cleareffectsonfaint`, `Cmd_getexp` and
+//! `Cmd_checkteamslost` carry FireRed's differences inline; the other functions here are the same
+//! in both games (`Cmd_attackanimation`'s multi-hit argument only matters to Emerald's emitter).
 
 #![allow(clippy::all)]
 
 use crate::consts::emerald as em;
+use crate::consts::firered as fr;
 use crate::prelude::*;
 
 /// `gSaveBlock1Ptr->enigmaBerry.holdEffect`: `enigmaBerry` is at 0x31F8 of `struct SaveBlock1`
 /// (the same struct in pret's and the stp build), `holdEffect` at 0x2E of `struct EnigmaBerry`
 /// (`struct Berry2` is 0x1C bytes, then `itemEffect[18]`).
 const SAVEBLOCK1_ENIGMA_BERRY_HOLD_EFFECT: u32 = 0x31F8 + 0x2E;
+/// FireRed's: `enigmaBerry` is at 0x30EC of its `struct SaveBlock1` (the same `struct EnigmaBerry`).
+const SAVEBLOCK1_ENIGMA_BERRY_HOLD_EFFECT_FR: u32 = 0x30EC + 0x2E;
 
 impl<'e> Battle<'e> {
     // --- Helpers (macros of the C file and its headers) ------------------------------------------
@@ -183,11 +186,10 @@ impl<'e> Battle<'e> {
         self.set_instr(bs);
     }
 
-    /// A function whose FireRed version differs from Emerald's.
-    fn emerald_only(&self, f: &str) {
-        if !self.emerald() {
-            self.unsupported(format!("{f}: FireRed's version is not ported"));
-        }
+    /// `bool8 BtlCtrl_OakOldMan_TestState2Flag(u8 mask)` (FireRed's
+    /// battle_controller_oak_old_man.c): `gBattleStruct->simulatedInputState[2] & mask`.
+    fn c1_oak_old_man_test_state2_flag(&self, mask: u8) -> bool {
+        self.get(self.battle_struct().simulated_input_state(2)) & mask != 0
     }
 
     /// `static u8 AttacksThisTurn(u8 battlerId, u16 move)` (battle_script_commands.c:8149). The
@@ -412,8 +414,24 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_accuracycheck(void)` (battle_script_commands.c:1102)
     pub fn cmd_accuracycheck(&mut self) {
-        self.emerald_only("Cmd_accuracycheck");
         let mut move_ = self.ih(5);
+
+        if self.firered() {
+            // FireRed: the first (rival) battle and the Pokédude battle skip the accuracy check.
+            // `move` is the operand: `gBattleMoves[NO_ACC_CALC].power` reads past the table (ROM).
+            let flags = self.get(self.battle_type_flags());
+            let power = self.get(self.battle_moves(move_ as usize).power());
+            let a = self.atk();
+            // GetBattlerSide only reads memory: evaluated once.
+            let player = self.get_battler_side(a) as u32 == B_SIDE_PLAYER;
+            if (flags & BATTLE_TYPE_FIRST_BATTLE != 0 && !self.c1_oak_old_man_test_state2_flag(1) && power != 0 && player)
+                || (flags & BATTLE_TYPE_FIRST_BATTLE != 0 && !self.c1_oak_old_man_test_state2_flag(2) && power == 0 && player)
+                || flags & fr::BATTLE_TYPE_POKEDUDE != 0
+            {
+                self.jump_if_move_failed(7, move_);
+                return;
+            }
+        }
 
         if move_ as u32 == NO_ACC_CALC || move_ as u32 == NO_ACC_CALC_CHECK_LOCK_ON {
             let t = self.tgt() as usize;
@@ -593,7 +611,6 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_critcalc(void)` (battle_script_commands.c:1256)
     pub fn cmd_critcalc(&mut self) {
-        self.emerald_only("Cmd_critcalc");
         let a = self.atk() as usize;
         let item = self.get(self.battle_mons(a).item());
 
@@ -624,17 +641,31 @@ impl<'e> Battle<'e> {
 
         let t = self.tgt() as usize;
         let t_ability = self.get(self.battle_mons(t).ability()) as u32;
+        let roll = |b: &mut Self| {
+            let r = b.random("Cmd_critcalc");
+            let c = b.r16(b.sym_addr("sCriticalHitChance") + crit_chance as u32 * 2);
+            if c == 0 {
+                b.unsupported("division by zero in Cmd_critcalc");
+            }
+            r % c == 0
+        };
+        if self.firered() {
+            // FireRed draws in the first battle and the Pokédude battle too, then needs
+            // `(!FIRST_BATTLE || TestState2Flag(1)) && !POKEDUDE`.
+            let crit = (t_ability != ABILITY_BATTLE_ARMOR && t_ability != ABILITY_SHELL_ARMOR)
+                && self.get(self.statuses3(self.atk() as usize)) & STATUS3_CANT_SCORE_A_CRIT == 0
+                && self.get(self.battle_type_flags()) & fr::BATTLE_TYPE_OLD_MAN_TUTORIAL == 0
+                && roll(self)
+                && (self.get(self.battle_type_flags()) & BATTLE_TYPE_FIRST_BATTLE == 0 || self.c1_oak_old_man_test_state2_flag(1))
+                && self.get(self.battle_type_flags()) & fr::BATTLE_TYPE_POKEDUDE == 0;
+            self.set(self.crit_multiplier(), if crit { 2 } else { 1 });
+            self.adv(1);
+            return;
+        }
         let crit = (t_ability != ABILITY_BATTLE_ARMOR && t_ability != ABILITY_SHELL_ARMOR)
             && self.get(self.statuses3(self.atk() as usize)) & STATUS3_CANT_SCORE_A_CRIT == 0
             && self.get(self.battle_type_flags()) & (em::BATTLE_TYPE_WALLY_TUTORIAL | BATTLE_TYPE_FIRST_BATTLE) == 0
-            && {
-                let r = self.random("Cmd_critcalc");
-                let c = self.r16(self.sym_addr("sCriticalHitChance") + crit_chance as u32 * 2);
-                if c == 0 {
-                    self.unsupported("division by zero in Cmd_critcalc");
-                }
-                r % c == 0
-            };
+            && roll(self);
         self.set(self.crit_multiplier(), if crit { 2 } else { 1 });
 
         self.adv(1);
@@ -1109,7 +1140,6 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_attackanimation(void)` (battle_script_commands.c:1746)
     pub fn cmd_attackanimation(&mut self) {
-        self.emerald_only("Cmd_attackanimation");
         if self.exec_flags() != 0 {
             return;
         }
@@ -1546,24 +1576,29 @@ impl<'e> Battle<'e> {
 
     /// `void SetMoveEffect(bool8 primary, u8 certain)` (battle_script_commands.c:2214)
     pub fn set_move_effect(&mut self, primary: bool, certain: u8) {
-        self.emerald_only("SetMoveEffect");
         let mut status_changed = false;
         let mut affects_user: u8 = 0; // 0x40 otherwise
         let mut no_sun_can_freeze = true;
         let meb = self.bcomm(MOVE_EFFECT_BYTE);
         // `primary == TRUE || certain == MOVE_EFFECT_CERTAIN`
         let sure = primary || certain as u32 == MOVE_EFFECT_CERTAIN;
+        // FireRed's `INCREMENT_RETURN` and plain `return` leave the move effect byte as it is.
+        let is_fr = self.firered();
 
         macro_rules! increment_reset_return {
             () => {{
                 self.adv(1);
-                self.set(meb, 0);
+                if !is_fr {
+                    self.set(meb, 0);
+                }
                 return;
             }};
         }
         macro_rules! reset_return {
             () => {{
-                self.set(meb, 0);
+                if !is_fr {
+                    self.set(meb, 0);
+                }
                 return;
             }};
         }
@@ -1576,6 +1611,18 @@ impl<'e> Battle<'e> {
         } else {
             self.set(self.effect_battler(), self.tgt());
             self.set(self.battle_scripting().battler(), self.atk());
+        }
+
+        // FireRed: in the Pokédude battle no effect but sleep lands on the opponent.
+        if is_fr
+            && self.get(self.battle_type_flags()) & fr::BATTLE_TYPE_POKEDUDE != 0
+            && self.get(meb) != 1
+            && {
+                let e = self.eff();
+                self.get_battler_side(e) as u32 == B_SIDE_OPPONENT
+            }
+        {
+            increment_reset_return!();
         }
 
         if self.get(self.battle_mons(self.eff() as usize).ability()) as u32 == ABILITY_SHIELD_DUST
@@ -1830,7 +1877,9 @@ impl<'e> Battle<'e> {
                 }
                 return;
             } else {
-                self.set(meb, 0);
+                if !is_fr {
+                    self.set(meb, 0);
+                }
                 self.adv(1);
                 return;
             }
@@ -1989,22 +2038,33 @@ impl<'e> Battle<'e> {
                         self.adv(1);
                     }
                     MOVE_EFFECT_STEAL_ITEM => 'c: {
-                        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_TRAINER_HILL != 0 {
+                        let skip = if is_fr { fr::BATTLE_TYPE_TRAINER_TOWER } else { em::BATTLE_TYPE_TRAINER_HILL };
+                        if self.get(self.battle_type_flags()) & skip != 0 {
                             self.adv(1);
                             break 'c;
                         }
 
                         let a = self.atk();
                         let side = self.get_battler_side(a);
-                        let excluded = BATTLE_TYPE_EREADER_TRAINER
-                            | em::BATTLE_TYPE_FRONTIER
-                            | BATTLE_TYPE_LINK
-                            | em::BATTLE_TYPE_RECORDED_LINK
-                            | em::BATTLE_TYPE_SECRET_BASE;
+                        // FireRed: `!(flags & (EREADER_TRAINER | BATTLE_TOWER | LINK)) &&
+                        // gTrainerBattleOpponent_A != TRAINER_SECRET_BASE`.
+                        let not_excluded = |b: &Self| {
+                            if is_fr {
+                                b.get(b.battle_type_flags()) & (BATTLE_TYPE_EREADER_TRAINER | BATTLE_TYPE_BATTLE_TOWER | BATTLE_TYPE_LINK) == 0
+                                    && b.get(b.trainer_battle_opponent_a()) as u32 != TRAINER_SECRET_BASE
+                            } else {
+                                let excluded = BATTLE_TYPE_EREADER_TRAINER
+                                    | em::BATTLE_TYPE_FRONTIER
+                                    | BATTLE_TYPE_LINK
+                                    | em::BATTLE_TYPE_RECORDED_LINK
+                                    | em::BATTLE_TYPE_SECRET_BASE;
+                                b.get(b.battle_type_flags()) & excluded == 0
+                            }
+                        };
                         let a = self.atk();
-                        if self.get_battler_side(a) as u32 == B_SIDE_OPPONENT && self.get(self.battle_type_flags()) & excluded == 0 {
+                        if self.get_battler_side(a) as u32 == B_SIDE_OPPONENT && not_excluded(self) {
                             self.adv(1);
-                        } else if self.get(self.battle_type_flags()) & excluded == 0
+                        } else if not_excluded(self)
                             && (self.get(self.wish_future_knock().knocked_off_mons(side as usize)) as u32
                                 & self.c1_bit_table(self.get(self.battler_party_indexes(self.atk() as usize)) as u32))
                                 != 0
@@ -2014,8 +2074,13 @@ impl<'e> Battle<'e> {
                             let t = self.battle_mons(self.tgt() as usize);
                             self.get(t.item()) != 0 && self.get(t.ability()) as u32 == ABILITY_STICKY_HOLD
                         } {
-                            self.battle_script_push_cursor();
-                            self.goto_script("BattleScript_NoItemSteal");
+                            if is_fr {
+                                // No push: the script ends `goto BattleScript_MoveEnd`.
+                                self.goto_script("BattleScript_StickyHoldActivates");
+                            } else {
+                                self.battle_script_push_cursor();
+                                self.goto_script("BattleScript_NoItemSteal");
+                            }
 
                             let t = self.tgt();
                             self.set(self.last_used_ability(), self.get(self.battle_mons(t as usize).ability()));
@@ -2161,7 +2226,9 @@ impl<'e> Battle<'e> {
             }
         }
 
-        self.set(meb, 0);
+        if !is_fr {
+            self.set(meb, 0);
+        }
     }
 
     /// The `gBattleCommunication[MULTISTRING_CHOOSER]` choice the status-preventing abilities share
@@ -2193,7 +2260,6 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_seteffectwithchance(void)` (battle_script_commands.c:2884)
     pub fn cmd_seteffectwithchance(&mut self) {
-        self.emerald_only("Cmd_seteffectwithchance");
         let percent_chance: u32;
         let meb = self.bcomm(MOVE_EFFECT_BYTE);
 
@@ -2207,8 +2273,11 @@ impl<'e> Battle<'e> {
         if self.get(meb) as u32 & MOVE_EFFECT_CERTAIN != 0 && self.mrf() as u32 & MOVE_RESULT_NO_EFFECT == 0 {
             self.update(meb, |v| v & !(MOVE_EFFECT_CERTAIN as u8));
             self.set_move_effect(false, MOVE_EFFECT_CERTAIN as u8);
-        } else if ((self.random("Cmd_seteffectwithchance") % 100) as u32) < percent_chance
-            && self.get(meb) != 0
+        } else if {
+            let roll = (self.random("Cmd_seteffectwithchance") % 100) as u32;
+            // FireRed: `Random() % 100 <= percentChance`.
+            if self.firered() { roll <= percent_chance } else { roll < percent_chance }
+        } && self.get(meb) != 0
             && self.mrf() as u32 & MOVE_RESULT_NO_EFFECT == 0
         {
             if percent_chance >= 100 {
@@ -2255,7 +2324,6 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_tryfaintmon(void)` (battle_script_commands.c:2941)
     pub fn cmd_tryfaintmon(&mut self) {
-        self.emerald_only("Cmd_tryfaintmon");
         let bs_ptr: u32;
 
         if self.ib(2) != 0 {
@@ -2310,6 +2378,11 @@ impl<'e> Battle<'e> {
                     let mon = self.enemy_party(idx).addr;
                     let sp = self.get_mon_data(mon, MON_DATA_SPECIES);
                     self.set(self.battle_results().last_opponent_species(), sp as u16);
+                    if self.firered() {
+                        // *(u8 *)(&gBattleStruct->lastAttackerToFaintOpponent) = gBattlerAttacker;
+                        let a = self.atk();
+                        self.set(self.battle_struct().last_attacker_to_faint_opponent(), a);
+                    }
                 }
                 if self.hm() & HITMARKER_DESTINYBOND != 0 && self.get(self.battle_mons(self.atk() as usize).hp()) != 0 {
                     self.hm_clear(HITMARKER_DESTINYBOND);
@@ -2362,12 +2435,12 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_cleareffectsonfaint(void)` (battle_script_commands.c:3039)
     pub fn cmd_cleareffectsonfaint(&mut self) {
-        self.emerald_only("Cmd_cleareffectsonfaint");
         if self.exec_flags() == 0 {
             let b = self.get_battler_for_battle_script(self.ib(1));
             self.set(self.active_battler(), b);
 
-            if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA == 0 || self.get(self.battle_mons(b as usize).hp()) == 0 {
+            // FireRed has no Battle Arena (its bit 18 is BATTLE_TYPE_LEGENDARY_FRLG): always cleared.
+            if self.firered() || self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA == 0 || self.get(self.battle_mons(b as usize).hp()) == 0 {
                 self.set(self.battle_mons(b as usize).status1(), 0);
                 let p = self.battle_mons(self.act() as usize).status1().addr;
                 self.btl_controller_emit_set_mon_data(BUFFER_A as u8, REQUEST_STATUS_BATTLE as u8, 0, 4, p);
@@ -2548,7 +2621,8 @@ impl<'e> Battle<'e> {
     fn party_item_hold_effect(&mut self, item: u16) -> u8 {
         if item as u32 == ITEM_ENIGMA_BERRY {
             let sb1 = self.get(self.save_block1_ptr());
-            self.r8(sb1 + SAVEBLOCK1_ENIGMA_BERRY_HOLD_EFFECT)
+            let off = if self.firered() { SAVEBLOCK1_ENIGMA_BERRY_HOLD_EFFECT_FR } else { SAVEBLOCK1_ENIGMA_BERRY_HOLD_EFFECT };
+            self.r8(sb1 + off)
         } else {
             self.item_id_get_hold_effect(item)
         }
@@ -2562,7 +2636,6 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_getexp(void)` (battle_script_commands.c:3225)
     pub fn cmd_getexp(&mut self) {
-        self.emerald_only("Cmd_getexp");
         let mut item: u16;
         let mut i: i32; // also used as stringId
         let mut hold_effect: u8;
@@ -2582,17 +2655,18 @@ impl<'e> Battle<'e> {
         if s == 0 {
             // check if should receive exp at all
             let f = self.get(self.battler_fainted());
-            if self.get_battler_side(f) as u32 != B_SIDE_OPPONENT
-                || self.get(self.battle_type_flags())
-                    & (BATTLE_TYPE_LINK
-                        | em::BATTLE_TYPE_RECORDED_LINK
-                        | em::BATTLE_TYPE_TRAINER_HILL
-                        | em::BATTLE_TYPE_FRONTIER
-                        | BATTLE_TYPE_SAFARI
-                        | BATTLE_TYPE_BATTLE_TOWER
-                        | BATTLE_TYPE_EREADER_TRAINER)
-                    != 0
-            {
+            let no_exp = if self.firered() {
+                BATTLE_TYPE_LINK | fr::BATTLE_TYPE_TRAINER_TOWER | BATTLE_TYPE_BATTLE_TOWER | BATTLE_TYPE_SAFARI | BATTLE_TYPE_EREADER_TRAINER
+            } else {
+                BATTLE_TYPE_LINK
+                    | em::BATTLE_TYPE_RECORDED_LINK
+                    | em::BATTLE_TYPE_TRAINER_HILL
+                    | em::BATTLE_TYPE_FRONTIER
+                    | BATTLE_TYPE_SAFARI
+                    | BATTLE_TYPE_BATTLE_TOWER
+                    | BATTLE_TYPE_EREADER_TRAINER
+            };
+            if self.get_battler_side(f) as u32 != B_SIDE_OPPONENT || self.get(self.battle_type_flags()) & no_exp != 0 {
                 self.set(state, 6); // goto last case
             } else {
                 self.update(state, |v| v.wrapping_add(1));
@@ -2681,12 +2755,15 @@ impl<'e> Battle<'e> {
                         self.set_dmg(0); // used for exp
                     } else {
                         // music change in wild battle after fainting a poke
-                        if self.get(self.battle_type_flags()) & BATTLE_TYPE_TRAINER == 0
+                        // FireRed: `!(gBattleTypeFlags & (BATTLE_TYPE_TRAINER | BATTLE_TYPE_POKEDUDE))`.
+                        let no_song = if self.firered() { BATTLE_TYPE_TRAINER | fr::BATTLE_TYPE_POKEDUDE } else { BATTLE_TYPE_TRAINER };
+                        if self.get(self.battle_type_flags()) & no_song == 0
                             && self.get(self.battle_mons(0).hp()) != 0
                             && self.get(bst.wild_victory_song()) == 0
                         {
                             self.battle_stop_low_hp_sound();
-                            self.play_bgm(em::MUS_VICTORY_WILD as u16);
+                            let song = if self.firered() { fr::MUS_VICTORY_WILD } else { em::MUS_VICTORY_WILD };
+                            self.play_bgm(song as u16);
                             self.update(bst.wild_victory_song(), |v| v.wrapping_add(1));
                         }
 
@@ -2709,7 +2786,15 @@ impl<'e> Battle<'e> {
                             }
 
                             let mon = self.exp_getter_mon();
-                            if self.is_traded_mon(mon) {
+                            if self.firered() {
+                                // `IsTradedMon(..) && !(gBattleTypeFlags & BATTLE_TYPE_POKEDUDE)`
+                                if self.is_traded_mon(mon) && self.get(self.battle_type_flags()) & fr::BATTLE_TYPE_POKEDUDE == 0 {
+                                    self.set_dmg(self.dmg().wrapping_mul(150) / 100);
+                                    i = STRINGID_ABOOSTED as i32;
+                                } else {
+                                    i = STRINGID_EMPTYSTRING4 as i32;
+                                }
+                            } else if self.is_traded_mon(mon) {
                                 // check if the pokemon doesn't belong to the player
                                 if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_INGAME_PARTNER != 0 && getter(self) >= 3 {
                                     i = STRINGID_EMPTYSTRING4 as i32;
@@ -2903,7 +2988,8 @@ impl<'e> Battle<'e> {
 
     /// `static void Cmd_checkteamslost(void)` (battle_script_commands.c:3507)
     pub fn cmd_checkteamslost(&mut self) {
-        self.emerald_only("Cmd_checkteamslost");
+        // FireRed has no in-game partner, Battle Arena or recorded battles.
+        let is_em = self.emerald();
         let mut hp_count: u16 = 0;
         let mut i: i32;
 
@@ -2913,7 +2999,8 @@ impl<'e> Battle<'e> {
 
         let btf = |b: &Self| b.get(b.battle_type_flags());
         // Get total HP for the player's party to determine if the player has lost
-        if btf(self) & em::BATTLE_TYPE_INGAME_PARTNER != 0
+        if is_em
+            && btf(self) & em::BATTLE_TYPE_INGAME_PARTNER != 0
             && self.get(self.var::<u16>("gPartnerTrainerId")) as u32 == em::TRAINER_STEVEN_PARTNER
         {
             // In multi battle with Steven, skip his Pokémon
@@ -2931,7 +3018,8 @@ impl<'e> Battle<'e> {
                 let mon = self.player_party(i as usize).addr;
                 if self.get_mon_data(mon, MON_DATA_SPECIES) != 0
                     && self.get_mon_data(mon, MON_DATA_IS_EGG) == 0
-                    && (btf(self) & em::BATTLE_TYPE_ARENA == 0
+                    && (!is_em
+                        || btf(self) & em::BATTLE_TYPE_ARENA == 0
                         || self.get(self.battle_struct().arena_lost_player_mons()) as u32 & self.c1_bit_table(i as u32) == 0)
                 {
                     hp_count = hp_count.wrapping_add(self.get_mon_data(mon, MON_DATA_HP) as u16);
@@ -2950,7 +3038,8 @@ impl<'e> Battle<'e> {
             let mon = self.enemy_party(i as usize).addr;
             if self.get_mon_data(mon, MON_DATA_SPECIES) != 0
                 && self.get_mon_data(mon, MON_DATA_IS_EGG) == 0
-                && (btf(self) & em::BATTLE_TYPE_ARENA == 0
+                && (!is_em
+                        || btf(self) & em::BATTLE_TYPE_ARENA == 0
                     || self.get(self.battle_struct().arena_lost_opponent_mons()) as u32 & self.c1_bit_table(i as u32) == 0)
             {
                 hp_count = hp_count.wrapping_add(self.get_mon_data(mon, MON_DATA_HP) as u16);
@@ -2964,7 +3053,7 @@ impl<'e> Battle<'e> {
         // For link battles that haven't ended, count number of empty battler spots
         // In link multi battles, jump to pointer if more than 1 spot empty
         // In non-multi battles, jump to pointer if 1 spot is missing on both sides
-        if self.get(self.battle_outcome()) == 0 && btf(self) & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK) != 0 {
+        if self.get(self.battle_outcome()) == 0 && btf(self) & (BATTLE_TYPE_LINK | if is_em { em::BATTLE_TYPE_RECORDED_LINK } else { 0 }) != 0 {
             let mut empty_player_spots: i32 = 0;
             let mut empty_opponent_spots: i32;
 

@@ -104,7 +104,7 @@ pub struct Engine {
     /// Move effect id -> handler, from the ROM's `MoveEffectPointerTable` by the routines' names.
     pub(crate) effect_handlers: Vec<Option<effects::Handler>>,
     /// The handler names, by effect id (for the `Unsupported` reason).
-    pub(crate) effect_names: Vec<String>,
+    pub effect_names: Vec<String>,
 }
 
 impl Engine {
@@ -288,8 +288,12 @@ impl<'e> Battle<'e> {
         self.stop.is_some()
     }
 
+    /// Hand an event to the controller at once: the simulator decides a battle the moment an HP
+    /// reaches 0 (as the emulator's driver does, frame by frame), nothing after that moment may
+    /// draw from the stream, and the record reads the battle as it is when the event happens.
     pub(crate) fn emit(&mut self, ev: Event) {
         self.events.push(ev);
+        self.flush();
     }
 
     /// Hand the events so far to the controller; it may stop the battle.
@@ -339,6 +343,11 @@ impl<'e> Battle<'e> {
         let r = &self.e.ram;
         self.m[r.hRandomAdd as usize] = first;
         self.m[r.hRandomSub as usize] = second;
+        if self.stop.is_some() {
+            // The battle is decided or handed over: what the routine still draws is not part of
+            // it (the stream goes on, so reroll loops end).
+            return first;
+        }
         self.random_calls += 1;
         if let Some(log) = self.random_log.as_mut() {
             log.push(from);

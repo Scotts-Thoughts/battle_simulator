@@ -438,7 +438,16 @@ impl<B> Recorder<'_, B> {
                     l.hits.push(hit);
                 }
             }
-            Event::FoeChose { .. } | Event::Heal { .. } | Event::FoeSentOut { .. } | Event::LevelUp { .. } | Event::Changed => {}
+            // Generation 1 picks the enemy's move after the player's: log it then (as the driver
+            // does when the turn counter moves), if it is one of the enemy's moves.
+            Event::FoeChose { .. } => {
+                let mv = self.host.foe_move(b);
+                let turn = self.host.turns(b);
+                if let Some(l) = self.record.log.last_mut().filter(|l| l.turn == turn && mv != 0) {
+                    l.foe_move = mv;
+                }
+            }
+            Event::Heal { .. } | Event::FoeSentOut { .. } | Event::LevelUp { .. } | Event::Changed => {}
         }
         self.check_outcome(b)
     }

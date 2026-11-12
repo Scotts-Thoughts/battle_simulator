@@ -162,6 +162,16 @@ pub(crate) fn ignored(name: &str) -> bool {
         "wDownscaled", "wSwitchPartyMonTempBuffer", "wPartyMenu", "wNameList", "wPredef", "wFont", "wCGB", "wPal",
         "wUpdateSpritesEnabled", "wBGP", "wOBP", "wWindowStack", "wLetterPrintingDelay", "wSkipTextDelay", "wTextBoxID",
         "wAutoTextBox", "wCoord", "wTrainerHeader", "wNPC", "wEnemyMonNick", "wBattleMonNick", "wMoves", "wFrame",
+        // Sound (Yellow spells them `wSfx`), screen and animation leftovers, text buffers.
+        "wSfx", "wMonDataLocation", "wCheckFor180DegreeTurn", "wStatusScreen", "wNormalMaxPPList", "wGainBoostedExp",
+        "wVBlankSavedROMBank", "wTempPic", "wGBCPal", "wLastOBP", "wFBTileCounter", "wNumFBTiles", "wSubAnim",
+        "wTileMapBackup", "wSurfingMinigame", "wcd6d", "wHoF", "wOaksAide", "wPlayerSpinInPlace", "wPlayerSpinWhileMoving",
+        "wAnimatedObject", "wCurrentAnimatedObject", "wSerialPartyMonsPatchList", "wSlotMachine", "wChangeMonPic", "wUnusedNamePointer",
+        "wExpAmountGained", "wEvosMovesEnd", "wEvoDataBuffer", "wMoveData", "wPPUpCountAndMaxPP", "wBattleMenuCurrentPP",
+        // Rewritten before every read: the AI's scores and the yes/no box's saved tiles.
+        "wBuffer",
+        // The stack and what follows the boxes.
+        "wBoxDataEnd", "wBoxMonNicksEnd", "wStack", "wBGPPalsBuffer",
     ];
     // Unnamed labels (`wd11e`) say nothing about a byte.
     let anonymous = name.len() == 5 && name.starts_with('w') && name[1..].chars().all(|c| c.is_ascii_hexdigit());
@@ -175,8 +185,23 @@ pub(crate) fn ignored_at(syms: &crystal::Symbols, addr: u16) -> bool {
     if addr >= 0xFF80 {
         return syms.get("hWhoseTurn").is_none_or(|s| s.addr != addr);
     }
+    // Union bytes have many names: skip the byte when any of them is display or scratch, unless
+    // one of them is battle state.
+    const KEEP: &[&str] = &[
+        "wBattleMon", "wEnemyMon", "wPlayerBattleStatus", "wEnemyBattleStatus", "wPlayerMove", "wEnemyMove", "wPlayerSelected",
+        "wEnemySelected", "wPartyMon", "wDamage", "wMoveMissed", "wCriticalHit", "wTotalPayDay", "wAICount", "wActionResult",
+        "wMoveDidntMiss", "wEscaped", "wIsInBattle", "wAILayer2", "wPlayerMon", "wEnemyMon", "wPlayerConfused", "wEnemyConfused",
+        "wPlayerToxic", "wEnemyToxic", "wPlayerDisabled", "wEnemyDisabled", "wPlayerBide", "wEnemyBide", "wPlayerNumAttacks",
+        "wEnemyNumAttacks", "wPlayerSubstitute", "wEnemySubstitute", "wPlayerUsedMove", "wEnemyUsedMove",
+        "wTransformedEnemyMonOriginalDVs", "wPartyGainExpFlags", "wPartyFoughtCurrentEnemyFlags", "wEnemyPartyCount",
+        "wPartyCount", "wPlayerID", "wObtainedBadges", "wTrainerClass",
+    ];
     let names = syms.names_at(0, addr);
-    !names.is_empty() && names.iter().all(|n| ignored(n))
+    if names.is_empty() {
+        return false;
+    }
+    let keep = names.iter().any(|n| KEEP.iter().any(|k| n.starts_with(k)) && !n.ends_with("Nick") && !n.ends_with("HPBarColor"));
+    !keep && names.iter().any(|n| ignored(n))
 }
 
 /// Which bytes the checks compare (`C000-DFFF`, then HRAM).

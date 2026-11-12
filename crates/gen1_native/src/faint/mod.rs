@@ -330,7 +330,7 @@ impl Battle<'_> {
     }
 
     /// `EnemySendOut`: only the Pokémon out now has the gain-experience and fought flags.
-    fn enemy_send_out(&mut self) {
+    pub(crate) fn enemy_send_out(&mut self) {
         let f = &self.e.faint_syms;
         let n = self.r(self.e.ram.wPlayerMonNumber);
         self.w(f.wPartyGainExpFlags.addr, 0);

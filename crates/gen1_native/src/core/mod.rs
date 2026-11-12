@@ -317,6 +317,19 @@ impl Battle<'_> {
         }
         let mv = self.r(r.wBattleMonMoves + slot as u16);
         self.w(r.wPlayerSelectedMove, mv);
+        // PrintMenuItem for the move under the cursor: GetMaxPP (the max PP into wMaxPP, which
+        // shares its byte with wNamedObjectIndex and others) and GetCurrentMove (the move's data
+        // into the player's move struct, read later if the player does not move this turn).
+        self.set_turn(0);
+        let n = self.r(r.wPlayerMonNumber);
+        self.w(self.e.faint_syms.wWhichPokemon.addr, n);
+        let base = self.e.rom_at(self.e.romsym.Moves, (mv.wrapping_sub(1) as u16) * MOVE_LENGTH + 5);
+        let pp = self.r(r.wBattleMonPP + slot as u16);
+        let ups = pp >> 6;
+        let bonus = (base / 5).min(7);
+        let max = ((pp & 0xc0) | base).wrapping_add(bonus.wrapping_mul(ups)) & PP_MASK;
+        self.w(r.wNamedObjectIndex, max);
+        self.get_current_move();
     }
 
     /// `SelectEnemyMove` (not a link battle).

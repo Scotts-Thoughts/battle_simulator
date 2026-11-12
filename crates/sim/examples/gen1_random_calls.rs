@@ -1,7 +1,8 @@
 //! Generation 1 parity mode (PLAN-native-gen1-4.md): plays battles in parity mode with every
 //! `Random` call logged, then
 //! - checks that each battle is the same with no waits and with random waits at the menus (the
-//!   stream, not timing, decides it; VBlank's own call every frame draws nothing), and
+//!   stream, not timing, decides it; VBlank's own call every frame draws nothing), and with the
+//!   game's own text speed, animations and battle style, and
 //! - lists who called `Random`, with how many calls a battle makes.
 //!
 //! cargo run --release -p sim --example gen1_random_calls -- ROM STATE STRATEGY [BATTLES] [THREADS]
@@ -38,7 +39,17 @@ fn main() -> anyhow::Result<()> {
         config: RunConfig { rng: RngMode::Parity, max_delay, keep_log: true, ..Default::default() },
         master_seed: 7,
     };
-    let plays = [driver(None), driver(Some(120)), driver(Some(37))];
+    // The same battles with the game's own text speed and animations (and battle style).
+    let slow = sim::prepare(&game, &state, &sim::prepare::SetupOptions { fast: false, ..Default::default() })?;
+    let slow_driver = Driver {
+        game: &game,
+        strategy: &s,
+        snapshot: &slow.snapshot,
+        machine: slow.machine,
+        config: RunConfig { rng: RngMode::Parity, max_delay: Some(60), keep_log: true, ..Default::default() },
+        master_seed: 7,
+    };
+    let plays = [driver(None), driver(Some(120)), driver(Some(37)), slow_driver];
     let name = |c: &emu::RandomCall| syms.name_at(c.bank, c.caller.wrapping_sub(1)).unwrap_or("?").to_string();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
     let results: Vec<_> = pool.install(|| {

@@ -495,9 +495,9 @@ impl<'e> Battle<'e> {
     /// `s32 CalculateBaseDamage(struct BattlePokemon *attacker, struct BattlePokemon *defender, u32 move, u16 sideStatus, u16 powerOverride, u8 typeOverride, u8 battlerIdAtk, u8 battlerIdDef)` (pokemon.c:3106)
     #[allow(unused_variables)]
     pub fn calculate_base_damage(&mut self, attacker: u32 /* struct BattlePokemon *attacker (an address) */, defender: u32 /* struct BattlePokemon *defender (an address) */, move_: u32, side_status: u16, power_override: u16, type_override: u8, battler_id_atk: u8, battler_id_def: u8) -> i32 {
-        if self.firered() {
-            self.unsupported("CalculateBaseDamage: FireRed's version is not ported");
-        }
+        // FireRed's (pokemon.c:2386): the badge boosts are its ShouldGetStatBadgeBoost macro with
+        // its own badge flags, and Soul Dew is refused only in BATTLE_TYPE_BATTLE_TOWER.
+        let fr = self.firered();
         let atk = self.bpk(attacker);
         let def = self.bpk(defender);
         let mut damage: i32 = 0;
@@ -551,16 +551,21 @@ impl<'e> Battle<'e> {
             attack = (attack as i32 * 2) as u16;
         }
 
-        if self.should_get_stat_badge_boost(em::FLAG_BADGE01_GET as u16, battler_id_atk) {
+        let (badge01, badge05, badge07) = if fr {
+            (firered::FLAG_BADGE01_GET, firered::FLAG_BADGE05_GET, firered::FLAG_BADGE07_GET)
+        } else {
+            (em::FLAG_BADGE01_GET, em::FLAG_BADGE05_GET, em::FLAG_BADGE07_GET)
+        };
+        if self.should_get_stat_badge_boost(badge01 as u16, battler_id_atk) {
             attack = ((110 * attack as i32) / 100) as u16;
         }
-        if self.should_get_stat_badge_boost(em::FLAG_BADGE05_GET as u16, battler_id_def) {
+        if self.should_get_stat_badge_boost(badge05 as u16, battler_id_def) {
             defense = ((110 * defense as i32) / 100) as u16;
         }
-        if self.should_get_stat_badge_boost(em::FLAG_BADGE07_GET as u16, battler_id_atk) {
+        if self.should_get_stat_badge_boost(badge07 as u16, battler_id_atk) {
             sp_attack = ((110 * sp_attack as i32) / 100) as u16;
         }
-        if self.should_get_stat_badge_boost(em::FLAG_BADGE07_GET as u16, battler_id_def) {
+        if self.should_get_stat_badge_boost(badge07 as u16, battler_id_def) {
             sp_defense = ((110 * sp_defense as i32) / 100) as u16;
         }
 
@@ -581,14 +586,15 @@ impl<'e> Battle<'e> {
         let flags = self.get(self.battle_type_flags());
         let atk_species = self.get(atk.species()) as u32;
         let def_species = self.get(def.species()) as u32;
+        let soul_dew_refused = if fr { BATTLE_TYPE_BATTLE_TOWER } else { em::BATTLE_TYPE_FRONTIER };
         // Apply boosts from hold items
         if attacker_hold_effect as u32 == HOLD_EFFECT_CHOICE_BAND {
             attack = ((150 * attack as i32) / 100) as u16;
         }
-        if attacker_hold_effect as u32 == HOLD_EFFECT_SOUL_DEW && flags & em::BATTLE_TYPE_FRONTIER == 0 && (atk_species == SPECIES_LATIAS || atk_species == SPECIES_LATIOS) {
+        if attacker_hold_effect as u32 == HOLD_EFFECT_SOUL_DEW && flags & soul_dew_refused == 0 && (atk_species == SPECIES_LATIAS || atk_species == SPECIES_LATIOS) {
             sp_attack = ((150 * sp_attack as i32) / 100) as u16;
         }
-        if defender_hold_effect as u32 == HOLD_EFFECT_SOUL_DEW && flags & em::BATTLE_TYPE_FRONTIER == 0 && (def_species == SPECIES_LATIAS || def_species == SPECIES_LATIOS) {
+        if defender_hold_effect as u32 == HOLD_EFFECT_SOUL_DEW && flags & soul_dew_refused == 0 && (def_species == SPECIES_LATIAS || def_species == SPECIES_LATIOS) {
             sp_defense = ((150 * sp_defense as i32) / 100) as u16;
         }
         if attacker_hold_effect as u32 == HOLD_EFFECT_DEEP_SEA_TOOTH && atk_species == SPECIES_CLAMPERL {
@@ -841,9 +847,17 @@ impl<'e> Battle<'e> {
 
     /// `static bool8 ShouldGetStatBadgeBoost(u16 badgeFlag, u8 battlerId)` (pokemon.c:3407)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's is a macro (pokemon.c:2381): `!(gBattleTypeFlags & (BATTLE_TYPE_LINK |
+    /// BATTLE_TYPE_EREADER_TRAINER)) && FlagGet(flag) && GetBattlerSide(battler) ==
+    /// B_SIDE_PLAYER` (FlagGet first: it can record into the quest log).
     pub fn should_get_stat_badge_boost(&mut self, badge_flag: u16, battler_id: u8) -> bool {
-        self.em_only("ShouldGetStatBadgeBoost");
         let flags = self.get(self.battle_type_flags());
+        if self.firered() {
+            return flags & (BATTLE_TYPE_LINK | BATTLE_TYPE_EREADER_TRAINER) == 0
+                && self.flag_get(badge_flag)
+                && self.get_battler_side(battler_id) == B_SIDE_PLAYER as u8;
+        }
         if flags & (BATTLE_TYPE_LINK | BATTLE_TYPE_EREADER_TRAINER | em::BATTLE_TYPE_RECORDED_LINK | em::BATTLE_TYPE_FRONTIER) != 0 {
             false
         } else if self.get_battler_side(battler_id) != B_SIDE_PLAYER as u8 {
@@ -1062,7 +1076,9 @@ impl<'e> Battle<'e> {
                     self.w8(data + 1, EXT_CTRL_CODE_JPN);
                     ret_val = 2;
                     let mut i = 0usize;
-                    while i < 5 && self.get(b.nickname(i)) != EOS {
+                    // FRLG changed i < 5 to i < 6
+                    let n = if self.firered() { 6 } else { 5 };
+                    while i < n && self.get(b.nickname(i)) != EOS {
                         let c = self.get(b.nickname(i));
                         self.w8(data + ret_val, c);
                         ret_val += 1;
@@ -1280,6 +1296,27 @@ impl<'e> Battle<'e> {
                 self.set(m.mail(), v);
             }
             MON_DATA_SPECIES_OR_EGG => {}
+            // FireRed also writes the stats for MON_DATA_ATK2..SPDEF2 (pokemon.c:3339).
+            MON_DATA_ATK2 if self.firered() => {
+                let v = self.set16(data);
+                self.set(m.attack(), v);
+            }
+            MON_DATA_DEF2 if self.firered() => {
+                let v = self.set16(data);
+                self.set(m.defense(), v);
+            }
+            MON_DATA_SPEED2 if self.firered() => {
+                let v = self.set16(data);
+                self.set(m.speed(), v);
+            }
+            MON_DATA_SPATK2 if self.firered() => {
+                let v = self.set16(data);
+                self.set(m.sp_attack(), v);
+            }
+            MON_DATA_SPDEF2 if self.firered() => {
+                let v = self.set16(data);
+                self.set(m.sp_defense(), v);
+            }
             _ => self.set_box_mon_data(mon, field, data),
         }
     }
@@ -1585,7 +1622,8 @@ impl<'e> Battle<'e> {
                 self.set(sub3.modern_fateful_encounter(), v);
             }
             MON_DATA_IVS => {
-                let ivs = self.set32(data);
+                // FireRed (no BUGFIX): `u32 ivs = *data;` reads one byte.
+                let ivs = if self.firered() { self.r8(data) as u32 } else { self.set32(data) };
                 let mask = 31u32; // MAX_IV_MASK
                 self.set(sub3.hp_iv(), ivs & mask);
                 self.set(sub3.attack_iv(), (ivs >> 5) & mask);
@@ -2005,7 +2043,7 @@ impl<'e> Battle<'e> {
                 let m = self.get(self.battler_in_menu_id());
                 self.enigma_berries(m as usize).item_effect(0).addr
             } else {
-                self.sb1() + SB1_ENIGMA_ITEM_EFFECT
+                self.sb1_enigma_item_effect()
             }
         } else {
             self.r32(self.sym_addr("gItemEffectTable") + 4 * (item_id as u32).wrapping_sub(ITEM_POTION))
@@ -2161,6 +2199,10 @@ impl<'e> Battle<'e> {
     /// `u8 GetTrainerEncounterMusicId(u16 trainerOpponentId)` (pokemon.c:5824)
     #[allow(unused_variables)]
     pub fn get_trainer_encounter_music_id(&mut self, trainer_opponent_id: u16) -> u8 {
+        // FireRed's (pokemon.c:5386): TRAINER_ENCOUNTER_MUSIC only.
+        if self.firered() {
+            return self.get(self.trainers(trainer_opponent_id as usize).encounter_music_gender()) & 0x7F;
+        }
         if self.in_battle_pyramid() != 0 {
             self.get_trainer_encounter_music_id_in_battle_pyramid(trainer_opponent_id)
         } else if self.in_trainer_hill_challenge() {
@@ -2177,7 +2219,8 @@ impl<'e> Battle<'e> {
         if stat_index as u32 <= STAT_HP || stat_index as u32 > NUM_NATURE_STATS {
             return stat;
         }
-        let table = self.sym_addr("gNatureStatTable");
+        // FireRed's table is the static sNatureStatTable.
+        let table = if self.firered() { self.sym_addr_in("sNatureStatTable", "pokemon.o") } else { self.sym_addr("gNatureStatTable") };
         let rel = self.r8(table + nature as u32 * NUM_NATURE_STATS + (stat_index as u32 - 1)) as i8;
         // retVal is a u16: the multiplication is truncated before the division.
         let mut ret_val: u16;
@@ -2197,8 +2240,14 @@ impl<'e> Battle<'e> {
 
     /// `void AdjustFriendship(struct Pokemon *mon, u8 event)` (pokemon.c:5876)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:5426) has no ShouldSkipFriendshipChange, its own table
+    /// (`sFriendshipEventDeltas`, with the MASSAGE row: the callers pass FireRed's event ids) and
+    /// trainer classes: [`Battle::fr_adjust_friendship`].
     pub fn adjust_friendship(&mut self, mon: u32 /* struct Pokemon *mon (an address) */, event: u8) {
-        self.em_only("AdjustFriendship");
+        if self.firered() {
+            return self.fr_adjust_friendship(mon, event);
+        }
         if self.should_skip_friendship_change() {
             return;
         }
@@ -2210,7 +2259,7 @@ impl<'e> Battle<'e> {
             if self.get(self.main().in_battle()) != 0 {
                 self.get(self.enigma_berries(0).hold_effect())
             } else {
-                self.r8(self.sb1() + SB1_ENIGMA_HOLD_EFFECT)
+                self.r8(self.sb1_enigma_hold_effect())
             }
         } else {
             self.item_id_get_hold_effect(held_item)
@@ -2290,7 +2339,7 @@ impl<'e> Battle<'e> {
                 if self.get(self.main().in_battle()) != 0 {
                     self.get(self.enigma_berries(0).hold_effect())
                 } else {
-                    self.r8(self.sb1() + SB1_ENIGMA_HOLD_EFFECT)
+                    self.r8(self.sb1_enigma_hold_effect())
                 }
             } else {
                 self.item_id_get_hold_effect(held_item)
@@ -2329,7 +2378,12 @@ impl<'e> Battle<'e> {
 
     /// `void RandomlyGivePartyPokerus(struct Pokemon *party)` (pokemon.c:6022)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:5598) is an empty stub.
     pub fn randomly_give_party_pokerus(&mut self, party: u32 /* struct Pokemon *party (an address) */) {
+        if self.firered() {
+            return;
+        }
         let psize = Pokemon::sizeof(self.l);
         let mut rnd = self.random("RandomlyGivePartyPokerus");
         if rnd == 0x4000 || rnd == 0x8000 || rnd == 0xC000 {
@@ -2381,7 +2435,12 @@ impl<'e> Battle<'e> {
 
     /// `void UpdatePartyPokerusTime(u16 days)` (pokemon.c:6118)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:5663) is an empty stub.
     pub fn update_party_pokerus_time(&mut self, days: u16) {
+        if self.firered() {
+            return;
+        }
         for i in 0..PARTY_SIZE as usize {
             let mon = self.player_party(i).addr;
             if self.get_mon_data(mon, MON_DATA_SPECIES) != 0 {
@@ -2404,7 +2463,12 @@ impl<'e> Battle<'e> {
 
     /// `void PartySpreadPokerus(struct Pokemon *party)` (pokemon.c:6142)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:5668) is an empty stub.
     pub fn party_spread_pokerus(&mut self, party: u32 /* struct Pokemon *party (an address) */) {
+        if self.firered() {
+            return;
+        }
         let psize = Pokemon::sizeof(self.l);
         if self.random("PartySpreadPokerus") % 3 == 0 {
             let mut i: u32 = 0;
@@ -2432,7 +2496,12 @@ impl<'e> Battle<'e> {
 
     /// `bool8 TryIncrementMonLevel(struct Pokemon *mon)` (pokemon.c:6172)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:5684): [`Battle::fr_try_increment_mon_level`].
     pub fn try_increment_mon_level(&mut self, mon: u32 /* struct Pokemon *mon (an address) */) -> bool {
+        if self.firered() {
+            return self.fr_try_increment_mon_level(mon);
+        }
         let species = self.get_mon_data(mon, MON_DATA_SPECIES) as u16;
         let next_level = (self.get_mon_data(mon, MON_DATA_LEVEL) as u8).wrapping_add(1);
         let mut exp_points = self.get_mon_data(mon, MON_DATA_EXP);
@@ -2484,7 +2553,20 @@ impl<'e> Battle<'e> {
 
     /// `u16 SpeciesToPokedexNum(u16 species)` (pokemon.c:6344)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:5821): the national number, or 0xFFFF past Mew without the
+    /// National Dex (the stp build: nor `FLAG_STP_ALLOW_EVOLUTION`).
     pub fn species_to_pokedex_num(&mut self, species: u16) -> u16 {
+        if self.firered() {
+            let species = self.species_to_national_pokedex_num(species);
+            if !self.is_national_pokedex_enabled()
+                && !(self.e.stp && self.flag_get(firered::FLAG_STP_ALLOW_EVOLUTION as u16))
+                && species as u32 > firered::KANTO_SPECIES_END
+            {
+                return 0xFFFF;
+            }
+            return species;
+        }
         if self.is_national_pokedex_enabled() {
             self.species_to_national_pokedex_num(species)
         } else {
@@ -2564,14 +2646,16 @@ impl<'e> Battle<'e> {
     #[allow(unused_variables)]
     pub fn get_mon_flavor_relation(&mut self, mon: u32 /* struct Pokemon *mon (an address) */, flavor: u8) -> i8 {
         let nature = self.get_nature(mon);
-        self.r8(self.sym_addr("gPokeblockFlavorCompatibilityTable") + nature as u32 * 5 + flavor as u32) as i8
+        let table = self.flavor_table();
+        self.r8(table + nature as u32 * 5 + flavor as u32) as i8
     }
 
     /// `s8 GetFlavorRelationByPersonality(u32 personality, u8 flavor)` (pokemon.c:6536)
     #[allow(unused_variables)]
     pub fn get_flavor_relation_by_personality(&mut self, personality: u32, flavor: u8) -> i8 {
         let nature = self.get_nature_from_personality(personality);
-        self.r8(self.sym_addr("gPokeblockFlavorCompatibilityTable") + nature as u32 * 5 + flavor as u32) as i8
+        let table = self.flavor_table();
+        self.r8(table + nature as u32 * 5 + flavor as u32) as i8
     }
 
     /// `bool8 IsTradedMon(struct Pokemon *mon)` (pokemon.c:6542)
@@ -2644,8 +2728,12 @@ impl<'e> Battle<'e> {
 
     /// `void SetWildMonHeldItem(void)` (pokemon.c:6618)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon.c:6018): [`Battle::fr_set_wild_mon_held_item`].
     pub fn set_wild_mon_held_item(&mut self) {
-        self.em_only("SetWildMonHeldItem");
+        if self.firered() {
+            return self.fr_set_wild_mon_held_item();
+        }
         if self.get(self.battle_type_flags()) & (BATTLE_TYPE_LEGENDARY | BATTLE_TYPE_TRAINER | em::BATTLE_TYPE_PYRAMID | em::BATTLE_TYPE_PIKE) == 0 {
             let rnd = self.random("SetWildMonHeldItem") % 100;
             let enemy0 = self.enemy_party(0).addr;
@@ -2807,6 +2895,8 @@ impl<'e> Battle<'e> {
 
     /// `static bool8 ShouldSkipFriendshipChange(void)` (pokemon.c:6936)
     #[allow(unused_variables)]
+    ///
+    /// Emerald only: FireRed has no such function, and its callers' FireRed paths do not call it.
     pub fn should_skip_friendship_change(&mut self) -> bool {
         self.em_only("ShouldSkipFriendshipChange");
         let in_battle = self.get(self.main().in_battle()) != 0;
@@ -2994,6 +3084,176 @@ impl<'e> Battle<'e> {
         c == crate::consts::emerald::TRAINER_CLASS_ELITE_FOUR || c == crate::consts::emerald::TRAINER_CLASS_LEADER || c == crate::consts::emerald::TRAINER_CLASS_CHAMPION
     }
 
+    /// `gPokeblockFlavorCompatibilityTable` (Emerald) / the static
+    /// `sPokeblockFlavorCompatibilityTable` (FireRed).
+    fn flavor_table(&self) -> u32 {
+        if self.firered() {
+            self.sym_addr_in("sPokeblockFlavorCompatibilityTable", "pokemon.o")
+        } else {
+            self.sym_addr("gPokeblockFlavorCompatibilityTable")
+        }
+    }
+
+    /// FireRed's `AdjustFriendship` (pokemon.c:5426).
+    fn fr_adjust_friendship(&mut self, mon: u32, event: u8) {
+        let species = self.get_mon_data(mon, MON_DATA_SPECIES_OR_EGG) as u16;
+        let held_item = self.get_mon_data(mon, MON_DATA_HELD_ITEM) as u16;
+        let hold_effect: u8 = if held_item as u32 == ITEM_ENIGMA_BERRY {
+            if self.get(self.main().in_battle()) != 0 {
+                self.get(self.enigma_berries(0).hold_effect())
+            } else {
+                self.r8(self.sb1_enigma_hold_effect())
+            }
+        } else {
+            self.item_id_get_hold_effect(held_item)
+        };
+
+        if species != 0 && species as u32 != self.species_egg() {
+            // Friendship level refers to the column in sFriendshipEventDeltas.
+            let mut friendship_level: u8 = 0;
+            let mut friendship: i16 = self.get_mon_data(mon, MON_DATA_FRIENDSHIP) as i16;
+            if friendship >= 100 {
+                friendship_level += 1;
+            }
+            if friendship >= 200 {
+                friendship_level += 1;
+            }
+
+            if event as u32 == FRIENDSHIP_EVENT_WALKING {
+                // 50% chance every 128 steps
+                if self.random("AdjustFriendship") & 1 != 0 {
+                    return;
+                }
+            }
+            if event as u32 == FRIENDSHIP_EVENT_LEAGUE_BATTLE {
+                // Only if it's a trainer battle with league progression significance
+                if self.get(self.battle_type_flags()) & BATTLE_TYPE_TRAINER == 0 {
+                    return;
+                }
+                let a = self.get(self.trainer_battle_opponent_a());
+                let c = self.get(self.trainers(a as usize).trainer_class()) as u32;
+                if !(c == firered::TRAINER_CLASS_LEADER || c == firered::TRAINER_CLASS_ELITE_FOUR || c == firered::TRAINER_CLASS_CHAMPION) {
+                    return;
+                }
+            }
+
+            let table = self.sym_addr_in("sFriendshipEventDeltas", "pokemon.o");
+            let mut delta: i8 = self.r8(table + 3 * event as u32 + friendship_level as u32) as i8;
+            if delta > 0 && hold_effect as u32 == HOLD_EFFECT_FRIENDSHIP_UP {
+                // 50% increase, rounding down
+                delta = ((150 * delta as i32) / 100) as i8;
+            }
+
+            friendship = (friendship as i32 + delta as i32) as i16;
+            if delta > 0 {
+                if self.get_mon_data(mon, MON_DATA_POKEBALL) == ITEM_LUXURY_BALL {
+                    friendship = friendship.wrapping_add(1);
+                }
+                if self.get_mon_data(mon, MON_DATA_MET_LOCATION) == self.get_current_region_map_section_id() as u32 {
+                    friendship = friendship.wrapping_add(1);
+                }
+            }
+
+            if friendship < 0 {
+                friendship = 0;
+            }
+            if friendship as i32 > MAX_FRIENDSHIP as i32 {
+                friendship = MAX_FRIENDSHIP as i16;
+            }
+
+            let p = self.tmp_u16(friendship as u16);
+            self.set_mon_data(mon, MON_DATA_FRIENDSHIP as i32, p);
+        }
+    }
+
+    /// FireRed's `SetWildMonHeldItem` (pokemon.c:6018).
+    fn fr_set_wild_mon_held_item(&mut self) {
+        if self.get(self.battle_type_flags()) & (firered::BATTLE_TYPE_POKEDUDE | BATTLE_TYPE_LEGENDARY | BATTLE_TYPE_TRAINER) == 0 {
+            let rnd = self.random("SetWildMonHeldItem") % 100;
+            let enemy0 = self.enemy_party(0).addr;
+            let species = self.get_mon_data(enemy0, MON_DATA_SPECIES) as u16;
+            let si = self.species_info(species as usize);
+            if self.get(si.item_common()) == self.get(si.item_rare()) {
+                // Both held items are the same, 100% chance to hold item
+                self.set_mon_data(enemy0, MON_DATA_HELD_ITEM as i32, si.item_common().addr);
+                return;
+            }
+
+            if rnd > 44 {
+                if rnd <= 94 {
+                    self.set_mon_data(enemy0, MON_DATA_HELD_ITEM as i32, si.item_common().addr);
+                } else {
+                    self.set_mon_data(enemy0, MON_DATA_HELD_ITEM as i32, si.item_rare().addr);
+                }
+            }
+        }
+    }
+
+    /// FireRed's `TryIncrementMonLevel` (pokemon.c:5684) and its `SetMonExpWithMaxLevelCheck`.
+    fn fr_try_increment_mon_level(&mut self, mon: u32) -> bool {
+        let species = self.get_mon_data(mon, MON_DATA_SPECIES) as u16;
+        let level = self.get_mon_data(mon, MON_DATA_LEVEL) as u8;
+        let new_level = level.wrapping_add(1);
+        let exp = self.get_mon_data(mon, MON_DATA_EXP);
+        let gr = self.get(self.species_info(species as usize).growth_rate()) as usize;
+
+        if (level as u32) < MAX_LEVEL {
+            if exp > self.get(self.experience_tables(gr, new_level as usize)) {
+                let p = self.tmp_u8(new_level);
+                self.set_mon_data(mon, MON_DATA_LEVEL as i32, p);
+                self.fr_set_mon_exp_with_max_level_check(mon, gr, exp);
+                true
+            } else {
+                false
+            }
+        } else {
+            self.fr_set_mon_exp_with_max_level_check(mon, gr, exp);
+            false
+        }
+    }
+
+    /// FireRed's `SetMonExpWithMaxLevelCheck` (pokemon.c:5674); `gr`: the species' growth rate.
+    fn fr_set_mon_exp_with_max_level_check(&mut self, mon: u32, gr: usize, data: u32) {
+        let max = self.get(self.experience_tables(gr, MAX_LEVEL as usize));
+        if data > max {
+            let p = self.tmp_u32(max);
+            self.set_mon_data(mon, MON_DATA_EXP as i32, p);
+        }
+    }
+
+    /// FireRed's EV cases of `PokemonUseItemEffects` (ITEM4_EV_HP/ATK, ITEM5_EV_*): raises only
+    /// (`itemEffect[idx]` is a `u8`); `None` is `return TRUE`.
+    fn fr_item_ev_change(&mut self, mon: u32, ev_field: u32, item_effect: u32, idx: &mut u8, ret_val: &mut bool) -> Option<()> {
+        let ev_count = self.get_mon_ev_count(mon) as u32;
+
+        // Has EV increase limit already been reached?
+        if ev_count >= MAX_TOTAL_EVS {
+            return None;
+        }
+        let mut data: u32 = self.get_mon_data(mon, ev_field);
+        if data < EV_ITEM_RAISE_LIMIT {
+            let e = self.r8(item_effect + *idx as u32) as u32;
+            // Limit the increase
+            let mut ev_delta: u32 = if data.wrapping_add(e) > EV_ITEM_RAISE_LIMIT {
+                EV_ITEM_RAISE_LIMIT.wrapping_sub(data.wrapping_add(e)).wrapping_add(e)
+            } else {
+                e
+            };
+            if ev_count.wrapping_add(ev_delta) > MAX_TOTAL_EVS {
+                ev_delta = ev_delta.wrapping_add(MAX_TOTAL_EVS.wrapping_sub(ev_count.wrapping_add(ev_delta)));
+            }
+
+            // Update EVs and stats
+            data = data.wrapping_add(ev_delta);
+            let p = self.tmp_u32(data);
+            self.set_mon_data(mon, ev_field as i32, p);
+            self.calculate_mon_stats(mon);
+            *idx = idx.wrapping_add(1);
+            *ret_val = false;
+        }
+        Some(())
+    }
+
     /// The search loop of `HoennPokedexNumToSpecies`, `NationalPokedexNumToSpecies` and
     /// `NationalToHoennOrder` over a `u16[NUM_SPECIES - 1]` table of pokemon.c.
     fn dex_search(&self, table: &str, num: u16) -> u16 {
@@ -3039,8 +3299,13 @@ impl<'e> Battle<'e> {
 
     /// `UPDATE_FRIENDSHIP_FROM_ITEM()` of `PokemonUseItemEffects`.
     #[allow(clippy::too_many_arguments)]
+    ///
+    /// FireRed's (pokemon.c:3962): `if (retVal == 0 && friendshipChange == 0)`, and `retVal` is
+    /// left as it is.
     fn update_friendship_from_item(&mut self, mon: u32, ret_val: &mut bool, friendship_only: bool, friendship_change: &mut i8, item_effect: u32, item_effect_param: u8, hold_effect: u8) {
-        if (!*ret_val || friendship_only) && !self.should_skip_friendship_change() && *friendship_change == 0 {
+        let fr = self.firered();
+        let go = if fr { !*ret_val && *friendship_change == 0 } else { (!*ret_val || friendship_only) && !self.should_skip_friendship_change() && *friendship_change == 0 };
+        if go {
             *friendship_change = self.r8(item_effect + item_effect_param as u32) as i8;
             let mut friendship = self.get_mon_data(mon, MON_DATA_FRIENDSHIP) as i32;
             if *friendship_change > 0 && hold_effect as u32 == HOLD_EFFECT_FRIENDSHIP_UP {
@@ -3064,7 +3329,9 @@ impl<'e> Battle<'e> {
             }
             let p = self.tmp_u32(friendship as u32);
             self.set_mon_data(mon, MON_DATA_FRIENDSHIP as i32, p);
-            *ret_val = false;
+            if !fr {
+                *ret_val = false;
+            }
         }
     }
 
@@ -3128,8 +3395,11 @@ impl<'e> Battle<'e> {
     }
 
     /// `PokemonUseItemEffects`.
+    ///
+    /// FireRed's (pokemon.c:3987) differs in `IS_POKEMON_ITEM`, the EV items (raises only), PP Max
+    /// (no 5-PP minimum) and the friendship macro; marked `fr` below.
     fn pokemon_use_item_effects_impl(&mut self, mon: u32, item: u16, party_index: u8, move_index: u8, used_by_ai: bool) -> bool {
-        self.em_only("PokemonUseItemEffects");
+        let fr = self.firered();
         let mut data_unsigned: u32;
         let mut ret_val = true;
         let mut item_effect_param: u8 = ITEM_EFFECT_ARG_START as u8;
@@ -3151,7 +3421,7 @@ impl<'e> Battle<'e> {
                 let m = self.get(self.battler_in_menu_id());
                 self.get(self.enigma_berries(m as usize).hold_effect())
             } else {
-                self.r8(self.sb1() + SB1_ENIGMA_HOLD_EFFECT)
+                self.r8(self.sb1_enigma_hold_effect())
             }
         } else {
             self.item_id_get_hold_effect(held_item)
@@ -3179,7 +3449,11 @@ impl<'e> Battle<'e> {
         // Skip using the item if it won't do anything
         let has_effect = if self.e.encrypted {
             // pret: ITEM_HAS_EFFECT(item) is (item >= ITEM_POTION && item <= MAX_BERRY_INDEX)
+            // (FireRed's IS_POKEMON_ITEM the same)
             item as u32 >= ITEM_POTION && item as u32 <= ITEM_ENIGMA_BERRY
+        } else if fr {
+            // stp FireRed: IS_POKEMON_ITEM(item) is (item >= ITEM_POTION && item <= ITEMS_COUNT)
+            item as u32 >= ITEM_POTION && item as u32 <= firered::ITEMS_COUNT
         } else {
             // stp: (item >= ITEM_POTION && item < ITEMS_COUNT)
             item as u32 >= ITEM_POTION && (item as u32) < crate::consts::emerald::ITEMS_COUNT
@@ -3198,7 +3472,7 @@ impl<'e> Battle<'e> {
                 let a = self.get(self.active_battler());
                 self.enigma_berries(a as usize).item_effect(0).addr
             } else {
-                self.sb1() + SB1_ENIGMA_ITEM_EFFECT
+                self.sb1_enigma_item_effect()
             }
         } else {
             self.r32(table + 4 * (item as u32 - ITEM_POTION))
@@ -3338,9 +3612,16 @@ impl<'e> Battle<'e> {
                             match temp1 {
                                 0 | 1 => {
                                     // ITEM4_EV_HP, ITEM4_EV_ATK
-                                    let field = self.r8(ev_constants + temp1) as u32;
-                                    if self.item_ev_change(mon, field, item_effect, &mut item_effect_param, &mut friendship_only, &mut ret_val).is_none() {
-                                        return true;
+                                    if fr {
+                                        let field = self.r8(ev_constants + temp1) as u32;
+                                        if self.fr_item_ev_change(mon, field, item_effect, &mut item_effect_param, &mut ret_val).is_none() {
+                                            return true;
+                                        }
+                                    } else {
+                                        let field = self.r8(ev_constants + temp1) as u32;
+                                        if self.item_ev_change(mon, field, item_effect, &mut item_effect_param, &mut friendship_only, &mut ret_val).is_none() {
+                                            return true;
+                                        }
                                     }
                                 }
                                 2 => 'heal: {
@@ -3512,9 +3793,39 @@ impl<'e> Battle<'e> {
                             match temp1 {
                                 0..=3 => {
                                     // ITEM5_EV_DEF, ITEM5_EV_SPEED, ITEM5_EV_SPDEF, ITEM5_EV_SPATK
-                                    let field = self.r8(ev_constants + temp1 + 2) as u32;
-                                    if self.item_ev_change(mon, field, item_effect, &mut item_effect_param, &mut friendship_only, &mut ret_val).is_none() {
-                                        return true;
+                                    if fr {
+                                        let field = self.r8(ev_constants + temp1 + 2) as u32;
+                                        if self.fr_item_ev_change(mon, field, item_effect, &mut item_effect_param, &mut ret_val).is_none() {
+                                            return true;
+                                        }
+                                    } else {
+                                        let field = self.r8(ev_constants + temp1 + 2) as u32;
+                                        if self.item_ev_change(mon, field, item_effect, &mut item_effect_param, &mut friendship_only, &mut ret_val).is_none() {
+                                            return true;
+                                        }
+                                    }
+                                }
+                                4 if fr => {
+                                    // ITEM5_PP_MAX (FireRed: no 5-PP minimum; the PP read inside)
+                                    let mask = self.r8(pp_up_get_mask + move_index as u32) as u32;
+                                    data_unsigned = (self.get_mon_data(mon, MON_DATA_PP_BONUSES) & mask) >> (move_index as u32 * 2);
+                                    // Check if 3 PP Ups have been applied already
+                                    if data_unsigned < 3 {
+                                        let mv = self.get_mon_data(mon, MON_DATA_MOVE1 + move_index as u32) as u16;
+                                        let bonuses = self.get_mon_data(mon, MON_DATA_PP_BONUSES) as u8;
+                                        let ev_delta = self.calculate_pp_with_bonus(mv, bonuses, move_index) as u32;
+                                        data_unsigned = self.get_mon_data(mon, MON_DATA_PP_BONUSES);
+                                        data_unsigned &= self.r8(pp_up_clear_mask + move_index as u32) as u32;
+                                        data_unsigned = data_unsigned.wrapping_add(self.r8(pp_up_add_values + move_index as u32) as u32 * 3); // Apply 3 PP Ups (max)
+
+                                        let p = self.tmp_u32(data_unsigned);
+                                        self.set_mon_data(mon, MON_DATA_PP_BONUSES as i32, p);
+                                        let mv = self.get_mon_data(mon, MON_DATA_MOVE1 + move_index as u32) as u16;
+                                        data_unsigned = (self.calculate_pp_with_bonus(mv, data_unsigned as u8, move_index) as u32).wrapping_sub(ev_delta);
+                                        data_unsigned = self.get_mon_data(mon, MON_DATA_PP1 + move_index as u32).wrapping_add(data_unsigned);
+                                        let p = self.tmp_u32(data_unsigned);
+                                        self.set_mon_data(mon, (MON_DATA_PP1 + move_index as u32) as i32, p);
+                                        ret_val = false;
                                     }
                                 }
                                 4 => {

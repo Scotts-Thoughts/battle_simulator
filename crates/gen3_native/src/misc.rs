@@ -32,9 +32,16 @@ impl<'e> Battle<'e> {
 
     /// `bool32 IsNationalPokedexEnabled(void)` (event_data.c:74)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (event_data.c:107): `pokedex.nationalMagic` (byte 3) `== 0xB9`,
+    /// `VarGet(VAR_NATIONAL_DEX) == 0x6258`, `FlagGet(FLAG_SYS_NATIONAL_DEX)`, with its own ids.
     pub fn is_national_pokedex_enabled(&mut self) -> bool {
-        self.em_only("IsNationalPokedexEnabled");
         let sb2 = self.sb2();
+        if self.firered() {
+            return self.r8(sb2 + FR_SB2_POKEDEX_NATIONAL_MAGIC) == 0xB9
+                && self.var_get(firered::VAR_NATIONAL_DEX as u16) == 0x6258
+                && self.flag_get(firered::FLAG_SYS_NATIONAL_DEX as u16);
+        }
         self.r8(sb2 + SB2_POKEDEX_NATIONAL_MAGIC) == 0xDA && self.var_get(em::VAR_NATIONAL_DEX as u16) == 0x302 && self.flag_get(em::FLAG_SYS_NATIONAL_DEX as u16)
     }
 
@@ -83,8 +90,8 @@ impl<'e> Battle<'e> {
     /// `bool32 IsEnigmaBerryValid(void)` (berry.c:969)
     #[allow(unused_variables)]
     pub fn is_enigma_berry_valid(&mut self) -> bool {
-        self.em_only("IsEnigmaBerryValid");
-        let e = self.sb1() + SB1_ENIGMA_BERRY;
+        // (FireRed's berry.c:984: the same, at its own save-block offset)
+        let e = self.sb1() + self.off(SB1_ENIGMA_BERRY, FR_SB1_ENIGMA_BERRY);
         if self.r8(e + ENIGMA_STAGE_DURATION) == 0 {
             return false;
         }
@@ -119,10 +126,12 @@ impl<'e> Battle<'e> {
         self.unsupported("DisplayCaughtMonDexPage (catching)")
     }
 
-    /// `u16 GetPokedexHeightWeight(u16 dexNum, u8 data)` (pokedex.c:4244)
+    /// `u16 GetPokedexHeightWeight(u16 dexNum, u8 data)` (pokedex.c:4244; FireRed's pokedex.c:11,
+    /// whose `struct PokedexEntry` is 0x24 bytes)
     #[allow(unused_variables)]
     pub fn get_pokedex_height_weight(&mut self, dex_num: u16, data: u8) -> u16 {
-        let entry = self.sym_addr("gPokedexEntries") + POKEDEX_ENTRY_SIZE * dex_num as u32;
+        let size = self.off(POKEDEX_ENTRY_SIZE, FR_POKEDEX_ENTRY_SIZE);
+        let entry = self.sym_addr("gPokedexEntries") + size * dex_num as u32;
         match data {
             0 => self.r16(entry + 12), // height
             1 => self.r16(entry + 14), // weight
@@ -131,9 +140,13 @@ impl<'e> Battle<'e> {
     }
 
     /// `s8 GetSetPokedexFlag(u16 nationalDexNo, u8 caseID)` (pokedex.c:4257)
+    ///
+    /// FireRed's (pokedex.c:25) is `DexScreen_GetSetPokedexFlag(nationalDexNo, caseID, FALSE)`
+    /// (pokedex_screen.c:2222): when the copies disagree, the GET cases return 0 and write
+    /// nothing.
     #[allow(unused_variables)]
     pub fn get_set_pokedex_flag(&mut self, national_dex_no: u16, case_id: u8) -> i8 {
-        self.em_only("GetSetPokedexFlag");
+        let fr = self.firered();
         let n = national_dex_no.wrapping_sub(1);
         let index = (n / 8) as u8 as u32;
         let bit = (n % 8) as u8;
@@ -143,14 +156,14 @@ impl<'e> Battle<'e> {
         let sb2 = self.sb2();
         let seen = sb2 + SB2_POKEDEX_SEEN + index;
         let owned = sb2 + SB2_POKEDEX_OWNED + index;
-        let seen1 = sb1 + SB1_SEEN1 + index;
-        let seen2 = sb1 + SB1_SEEN2 + index;
+        let seen1 = sb1 + self.off(SB1_SEEN1, FR_SB1_SEEN1) + index;
+        let seen2 = sb1 + self.off(SB1_SEEN2, FR_SB1_SEEN2) + index;
         match case_id {
             FLAG_GET_SEEN => {
                 if self.r8(seen) & mask != 0 {
                     if (self.r8(seen) & mask) == (self.r8(seen1) & mask) && (self.r8(seen) & mask) == (self.r8(seen2) & mask) {
                         ret_val = 1;
-                    } else {
+                    } else if !fr {
                         let v = self.r8(seen) & !mask;
                         self.w8(seen, v);
                         let v = self.r8(seen1) & !mask;
@@ -168,7 +181,7 @@ impl<'e> Battle<'e> {
                         && (self.r8(owned) & mask) == (self.r8(seen2) & mask)
                     {
                         ret_val = 1;
-                    } else {
+                    } else if !fr {
                         let v = self.r8(owned) & !mask;
                         self.w8(owned, v);
                         let v = self.r8(seen) & !mask;
@@ -200,20 +213,22 @@ impl<'e> Battle<'e> {
 
     /// `void IncrementGameStat(u8 index)` (overworld.c:433)
     #[allow(unused_variables)]
+    /// (FireRed's overworld.c:361: the same, at its own save-block offsets.)
     pub fn increment_game_stat(&mut self, index: u8) {
-        self.em_only("IncrementGameStat");
+        let key_off = self.off(SB2_ENCRYPTION_KEY, FR_SB2_ENCRYPTION_KEY);
+        let stats_off = self.off(SB1_GAME_STATS, FR_SB1_GAME_STATS);
         if (index as u32) < NUM_USED_GAME_STATS {
             // GetGameStat / SetGameStat
-            let key = self.r32(self.sb2() + SB2_ENCRYPTION_KEY);
-            let at = self.sb1() + SB1_GAME_STATS + 4 * index as u32;
+            let key = self.r32(self.sb2() + key_off);
+            let at = self.sb1() + stats_off + 4 * index as u32;
             let mut stat_val = self.r32(at) ^ key;
             if stat_val < 0xFFFFFF {
                 stat_val += 1;
             } else {
                 stat_val = 0xFFFFFF;
             }
-            let key = self.r32(self.sb2() + SB2_ENCRYPTION_KEY);
-            let at = self.sb1() + SB1_GAME_STATS + 4 * index as u32;
+            let key = self.r32(self.sb2() + key_off);
+            let at = self.sb1() + stats_off + 4 * index as u32;
             self.w32(at, stat_val ^ key);
         }
     }
@@ -881,8 +896,13 @@ impl<'e> Battle<'e> {
 
     /// `bool8 IsMultiBattle(void)` (party_menu.c:1206)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (party_menu.c:1070) tests `BATTLE_TYPE_LINK` in place of `gMain.inBattle`.
     pub fn is_multi_battle(&mut self) -> bool {
         let f = self.get(self.battle_type_flags());
+        if self.firered() {
+            return f & BATTLE_TYPE_MULTI != 0 && f & BATTLE_TYPE_DOUBLE != 0 && f & BATTLE_TYPE_TRAINER != 0 && f & BATTLE_TYPE_LINK != 0;
+        }
         f & BATTLE_TYPE_MULTI != 0 && f & BATTLE_TYPE_DOUBLE != 0 && f & BATTLE_TYPE_TRAINER != 0 && self.get(self.main().in_battle()) != 0
     }
 
@@ -1062,7 +1082,9 @@ impl<'e> Battle<'e> {
                 self.w8(dest, c);
                 dest += 1;
             } else if state == WRITING_SPACES {
-                self.w8(dest, CHAR_SPACER);
+                // CHAR_SPACER (0x77) in Emerald; FireRed pads with CHAR_SPACE (0x00).
+                let pad = if self.firered() { 0x00 } else { CHAR_SPACER };
+                self.w8(dest, pad);
                 dest += 1;
             }
             value = temp;
@@ -1164,11 +1186,18 @@ impl<'e> Battle<'e> {
 
     /// `void BufferStringBattle(u16 stringID)` (battle_message.c:1965)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (battle_message.c:1523) keeps the pointer in the static `sBattleMsgDataPtr`;
+    /// the same writes.
     pub fn buffer_string_battle(&mut self, string_id: u16) {
-        self.em_only("BufferStringBattle");
         let active = self.get(self.active_battler());
         let msg = self.battle_buffer_a(active as usize, 4).addr;
-        self.set(self.battle_msg_data_ptr(), msg);
+        if self.firered() {
+            let p = self.sym_addr_in("sBattleMsgDataPtr", "battle_message.o");
+            self.w32(p, msg);
+        } else {
+            self.set(self.battle_msg_data_ptr(), msg);
+        }
         let v = self.r16(msg + BATTLE_MSG_LAST_ITEM);
         self.set(self.last_used_item(), v);
         let v = self.r8(msg + BATTLE_MSG_LAST_ABILITY);
@@ -1329,7 +1358,12 @@ impl<'e> Battle<'e> {
 
     /// `bool8 InTrainerHillChallenge(void)` (trainer_hill.c:554)
     #[allow(unused_variables)]
+    ///
+    /// Emerald only: FireRed has no Trainer Hill (false).
     pub fn in_trainer_hill_challenge(&mut self) -> bool {
+        if self.firered() {
+            return false;
+        }
         if self.var_get(em::VAR_TRAINER_HILL_IS_ACTIVE as u16) == 0 {
             return false;
         }
@@ -1356,8 +1390,12 @@ impl<'e> Battle<'e> {
 
     /// `u8 InBattlePyramid(void)` (battle_pyramid.c:1422)
     #[allow(unused_variables)]
+    ///
+    /// Emerald only: FireRed has no Battle Pyramid (0).
     pub fn in_battle_pyramid(&mut self) -> u8 {
-        self.em_only("InBattlePyramid");
+        if self.firered() {
+            return 0;
+        }
         let id = self.r16(self.sym_addr("gMapHeader") + crate::pokemon::MAP_HEADER_LAYOUT_ID);
         if id == LAYOUT_BATTLE_FRONTIER_BATTLE_PYRAMID_FLOOR {
             1
@@ -1486,8 +1524,12 @@ impl<'e> Battle<'e> {
 
     /// `bool8 InBattlePike(void)` (battle_pike.c:1326)
     #[allow(unused_variables)]
+    ///
+    /// Emerald only: FireRed has no Battle Pike (false).
     pub fn in_battle_pike(&mut self) -> bool {
-        self.em_only("InBattlePike");
+        if self.firered() {
+            return false;
+        }
         let id = self.r16(self.sym_addr("gMapHeader") + crate::pokemon::MAP_HEADER_LAYOUT_ID);
         id == LAYOUT_BATTLE_FRONTIER_BATTLE_PIKE_THREE_PATH_ROOM
             || id == LAYOUT_BATTLE_FRONTIER_BATTLE_PIKE_ROOM_NORMAL
@@ -1699,7 +1741,12 @@ impl<'e> Battle<'e> {
 
     /// `u8 GetMoveSlotToReplace(void)` (pokemon_summary_screen.c:2313)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (pokemon_summary_screen.c:3392) returns `sMoveSwapCursorPos`.
     pub fn get_move_slot_to_replace(&mut self) -> u8 {
+        if self.firered() {
+            return self.r8(self.sym_addr_in("sMoveSwapCursorPos", "pokemon_summary_screen.o"));
+        }
         self.r8(self.sym_addr_in("sMoveSlotToReplace", "pokemon_summary_screen.o"))
     }
 
@@ -1774,8 +1821,10 @@ impl<'e> Battle<'e> {
 
     /// `bool8 IsBattlerSpritePresent(u8 battlerId)` (battle_anim_mons.c:871)
     #[allow(unused_variables)]
+    ///
+    /// FireRed's (battle_anim_mons.c) has no contest test.
     pub fn is_battler_sprite_present(&mut self, battler_id: u8) -> bool {
-        if self.get(self.main().in_battle()) == 0 {
+        if !self.firered() && self.get(self.main().in_battle()) == 0 {
             // IsContest()
             self.unsupported("IsBattlerSpritePresent outside a battle (contests)");
         }
@@ -1843,8 +1892,6 @@ pub(crate) const SB1_VARS: u32 = 0x139C;
 pub(crate) const SB1_GAME_STATS: u32 = 0x159C;
 pub(crate) const SB1_TV_SHOWS: u32 = 0x27CC;
 pub(crate) const SB1_ENIGMA_BERRY: u32 = 0x31F8;
-pub(crate) const SB1_ENIGMA_ITEM_EFFECT: u32 = SB1_ENIGMA_BERRY + 28;
-pub(crate) const SB1_ENIGMA_HOLD_EFFECT: u32 = SB1_ENIGMA_BERRY + 46;
 pub(crate) const SB1_SEEN2: u32 = 0x3B24;
 /// `gSaveBlock1Ptr->location` (`struct WarpData`: `s8 mapGroup, mapNum`).
 pub(crate) const SB1_LOCATION: u32 = 4;
@@ -1862,6 +1909,24 @@ pub(crate) const SB2_POKEDEX_SEEN: u32 = 24 + 68;
 pub(crate) const SB2_ENCRYPTION_KEY: u32 = 0xAC;
 /// `struct PokedexEntry`'s size (`height` at 12, `weight` at 14).
 const POKEDEX_ENTRY_SIZE: u32 = 32;
+// --- FireRed's save blocks (include/global.h; the stp build and the cartridge) -----------------
+pub(crate) const FR_SB1_SEEN1: u32 = 0x5F8;
+pub(crate) const FR_SB1_FLAGS: u32 = 0xEE0;
+pub(crate) const FR_SB1_VARS: u32 = 0x1000;
+pub(crate) const FR_SB1_GAME_STATS: u32 = 0x1200;
+pub(crate) const FR_SB1_ENIGMA_BERRY: u32 = 0x30EC;
+pub(crate) const FR_SB1_SEEN2: u32 = 0x3A18;
+/// `pokedex.nationalMagic` (byte 3 of `struct Pokedex`; byte 2 is `unused`).
+pub(crate) const FR_SB2_POKEDEX_NATIONAL_MAGIC: u32 = 24 + 3;
+pub(crate) const FR_SB2_ENCRYPTION_KEY: u32 = 0xF20;
+/// FireRed's `struct PokedexEntry` (an extra `unusedDescription` pointer).
+const FR_POKEDEX_ENTRY_SIZE: u32 = 0x24;
+/// FireRed's `struct EnigmaBerry`: `itemEffect` and `holdEffect` (the same layout as Emerald's).
+const ENIGMA_ITEM_EFFECT: u32 = 28;
+const ENIGMA_HOLD_EFFECT: u32 = 46;
+/// FireRed's quest log (quest_log.h, event_data.c).
+const QL_PLAYBACK_STATE_RUNNING: u8 = 1;
+const QL_PLAYBACK_STATE_RECORDING: u8 = 2;
 /// `struct BattleMsgData`.
 const BATTLE_MSG_CURRENT_MOVE: u32 = 0;
 const BATTLE_MSG_LAST_ITEM: u32 = 4;
@@ -1913,40 +1978,172 @@ const SPRITE_INVISIBLE: u32 = 62;
 
 /// The other files' helpers the ported functions use.
 impl<'e> Battle<'e> {
-    /// `gSaveBlock1Ptr` (Emerald).
+    /// `gSaveBlock1Ptr` (the offsets into it differ between the games: see [`Battle::off`]).
     #[inline]
     pub(crate) fn sb1(&self) -> u32 {
-        self.em_only("gSaveBlock1Ptr");
         self.get(self.save_block1_ptr())
     }
 
-    /// `gSaveBlock2Ptr` (Emerald).
+    /// `gSaveBlock2Ptr`.
     #[inline]
     pub(crate) fn sb2(&self) -> u32 {
-        self.em_only("gSaveBlock2Ptr");
         self.get(self.save_block2_ptr())
     }
 
-    /// event_data.c's `GetVarPointer`.
-    fn get_var_pointer(&self, id: u16) -> u32 {
+    /// A save-block offset: Emerald's or FireRed's.
+    #[inline]
+    pub(crate) fn off(&self, emerald: u32, firered: u32) -> u32 {
+        if self.firered() { firered } else { emerald }
+    }
+
+    /// `gSaveBlock1Ptr->enigmaBerry.itemEffect`.
+    pub(crate) fn sb1_enigma_item_effect(&self) -> u32 {
+        self.sb1() + self.off(SB1_ENIGMA_BERRY, FR_SB1_ENIGMA_BERRY) + ENIGMA_ITEM_EFFECT
+    }
+
+    /// `&gSaveBlock1Ptr->enigmaBerry.holdEffect`.
+    pub(crate) fn sb1_enigma_hold_effect(&self) -> u32 {
+        self.sb1() + self.off(SB1_ENIGMA_BERRY, FR_SB1_ENIGMA_BERRY) + ENIGMA_HOLD_EFFECT
+    }
+
+    /// event_data.c's `GetVarPointer` (FireRed's, event_data.c:186, with the quest log's
+    /// branches first).
+    fn get_var_pointer(&mut self, id: u16) -> u32 {
         if (id as u32) < VARS_START {
             0
         } else if (id as u32) < SPECIAL_VARS_START {
-            self.sb1() + SB1_VARS + 2 * (id as u32 - VARS_START)
+            if self.firered() {
+                self.fr_quest_log_flag_or_var(false, id);
+            }
+            self.sb1() + self.off(SB1_VARS, FR_SB1_VARS) + 2 * (id as u32 - VARS_START)
         } else {
             self.r32(self.sym_addr("gSpecialVars") + 4 * (id as u32 - SPECIAL_VARS_START))
         }
     }
 
-    /// event_data.c's `GetFlagPointer`.
-    fn get_flag_pointer(&self, id: u16) -> u32 {
+    /// event_data.c's `GetFlagPointer` (FireRed's `GetFlagAddr`, event_data.c:257, with the
+    /// quest log's branches first).
+    fn get_flag_pointer(&mut self, id: u16) -> u32 {
         if id == 0 {
             0
         } else if (id as u32) < SPECIAL_FLAGS_START {
-            self.sb1() + SB1_FLAGS + id as u32 / 8
+            if self.firered() {
+                self.fr_quest_log_flag_or_var(true, id);
+            }
+            self.sb1() + self.off(SB1_FLAGS, FR_SB1_FLAGS) + id as u32 / 8
         } else {
             self.sym_addr_in("sSpecialFlags", "event_data.o") + (id as u32 - SPECIAL_FLAGS_START) / 8
         }
+    }
+
+    /// FireRed's `GetFlagAddr` / `GetVarPointer`: `switch (gQuestLogPlaybackState)`. RUNNING
+    /// (quest-log playback) copies the recorded value into the save block; RECORDING records the
+    /// flag's byte or the var when the quest log keeps it.
+    fn fr_quest_log_flag_or_var(&mut self, is_flag: bool, idx: u16) {
+        let state = self.r8(self.sym_addr("gQuestLogPlaybackState"));
+        match state {
+            QL_PLAYBACK_STATE_RUNNING => {
+                let ptr = self.quest_log_get_flag_or_var_ptr(is_flag, idx);
+                if ptr != 0 {
+                    if is_flag {
+                        // gSaveBlock1Ptr->flags[idx / 8] = *(u8 *)ptr
+                        let v = self.r8(ptr);
+                        let at = self.sb1() + FR_SB1_FLAGS + idx as u32 / 8;
+                        self.w8(at, v);
+                    } else {
+                        // gSaveBlock1Ptr->vars[idx - VARS_START] = *(u16 *)ptr
+                        let v = self.r16(ptr);
+                        let at = self.sb1() + FR_SB1_VARS + 2 * (idx as u32 - VARS_START);
+                        self.w16(at, v);
+                    }
+                }
+            }
+            QL_PLAYBACK_STATE_RECORDING => {
+                let i = if is_flag { idx } else { idx.wrapping_sub(VARS_START as u16) };
+                if self.is_flag_or_var_stored_in_quest_log(i, !is_flag) {
+                    let last = self.sym_addr("gLastQuestLogStoredFlagOrVarIdx");
+                    self.w16(last, i);
+                    let value = if is_flag {
+                        self.r8(self.sb1() + FR_SB1_FLAGS + idx as u32 / 8) as u16
+                    } else {
+                        self.r16(self.sb1() + FR_SB1_VARS + 2 * i as u32)
+                    };
+                    self.quest_log_set_flag_or_var(is_flag, idx, value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// event_data.c's `IsFlagOrVarStoredInQuestLog` (FireRed).
+    fn is_flag_or_var_stored_in_quest_log(&self, idx: u16, is_var: bool) -> bool {
+        let idx = idx as u32;
+        if !is_var {
+            if idx < firered::STORY_FLAGS_START {
+                return false;
+            }
+            if idx >= firered::SYS_FLAGS && idx < firered::PERMA_SYS_FLAGS_START {
+                return false;
+            }
+        } else {
+            if idx < firered::VAR_ICE_STEP_COUNT - VARS_START {
+                return false;
+            }
+            if idx >= firered::VAR_MAP_SCENE_PALLET_TOWN_OAK - VARS_START && idx < firered::VAR_PORTHOLE - VARS_START {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// quest_log.c's `struct FlagOrVarRecord *` at `sFlagOrVarPlayhead` when the record can be
+    /// read or written: `gQuestLogCurActionIdx` within the scene and the playhead before the end.
+    fn quest_log_record_at_playhead(&self) -> Option<u32> {
+        let cur = self.r16(self.sym_addr("gQuestLogCurActionIdx"));
+        if cur == 0 {
+            return None;
+        }
+        if cur >= self.r16(self.sym_addr("sMaxActionsInScene")) {
+            return None;
+        }
+        let playhead = self.r16(self.sym_addr_in("sFlagOrVarPlayhead", "quest_log.o"));
+        if playhead >= self.r16(self.sym_addr_in("sNumFlagsOrVars", "quest_log.o")) {
+            return None;
+        }
+        let records = self.r32(self.sym_addr_in("sFlagOrVarRecords", "quest_log.o"));
+        Some(records + 4 * playhead as u32) // { u16 idx:15; u16 isFlag:1; u16 value; }
+    }
+
+    /// `sFlagOrVarPlayhead++`.
+    fn quest_log_advance_playhead(&mut self) {
+        let at = self.sym_addr_in("sFlagOrVarPlayhead", "quest_log.o");
+        let v = self.r16(at).wrapping_add(1);
+        self.w16(at, v);
+    }
+
+    /// quest_log.c's `QuestLogGetFlagOrVarPtr` (an address, or 0).
+    fn quest_log_get_flag_or_var_ptr(&mut self, is_flag: bool, idx: u16) -> u32 {
+        let Some(rec) = self.quest_log_record_at_playhead() else { return 0 };
+        let h = self.r16(rec);
+        if h & 0x7FFF == idx && (h >> 15) as u8 == is_flag as u8 {
+            self.quest_log_advance_playhead();
+            rec + 2 // &value
+        } else {
+            0
+        }
+    }
+
+    /// quest_log.c's `QuestLogSetFlagOrVar`.
+    fn quest_log_set_flag_or_var(&mut self, is_flag: bool, idx: u16, value: u16) {
+        let Some(rec) = self.quest_log_record_at_playhead() else { return };
+        // .idx = idx (15 bits); .isFlag = isFlag; .value = value
+        let h = self.r16(rec);
+        let h = (h & 0x8000) | (idx & 0x7FFF);
+        self.w16(rec, h);
+        let h = (h & 0x7FFF) | ((is_flag as u16) << 15);
+        self.w16(rec, h);
+        self.w16(rec + 2, value);
+        self.quest_log_advance_playhead();
     }
 
     /// event_data.c's `FlagSet`.
@@ -2082,7 +2279,9 @@ impl<'e> Battle<'e> {
         }
     }
 
-    /// stp_vars.c's `Stp_UpdateCallback2` (the stp builds only).
+    /// stp_vars.c's `Stp_UpdateCallback2` (the stp builds only). Emerald's `sStpCallbackMap2` is
+    /// `{u32 value, void *addr}` pairs (the result is `value`); FireRed's is a NULL-terminated
+    /// `const void *[]` (the result is the index + 1).
     fn stp_update_callback2(&mut self) {
         let Some(map) = self.e.sym_in("sStpCallbackMap2", Some("stp_vars.o")).map(|s| s.addr) else {
             return; // not in this build (SetMainCallback2 has no call)
@@ -2090,6 +2289,18 @@ impl<'e> Battle<'e> {
         let cb = self.get(self.main().callback2());
         let mut result: u32 = 0;
         let mut i: u32 = 0;
+        if self.firered() {
+            while self.r32(map + 4 * i) != 0 {
+                if self.r32(map + 4 * i) == cb {
+                    result = i + 1;
+                    break;
+                }
+                i += 1;
+            }
+            let at = self.sym_addr_in("sStpCallback2", "stp_vars.o");
+            self.w32(at, result);
+            return;
+        }
         while self.r32(map + 8 * i) != 0 {
             if self.r32(map + 8 * i + 4) == cb {
                 result = self.r32(map + 8 * i);

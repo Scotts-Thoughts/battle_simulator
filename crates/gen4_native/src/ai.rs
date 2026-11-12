@@ -3216,8 +3216,12 @@ impl<'e> Battle<'e> {
             }
         }
 
+        // HeartGold/SoulSilver (ov10_022206B0): the slot gate has no `+ 1`, and the first item
+        // used ends the search.
+        let hgss = self.engine.rom.game.hgss();
+        let gate = if hgss { 0 } else { 1 };
         for i in 0..MAX_TRAINER_ITEMS {
-            if i == 0 || alive_mons as i32 <= self.ctx.ai_context.trainer_item_counts[side] as i32 - i + 1 {
+            if i == 0 || alive_mons as i32 <= self.ctx.ai_context.trainer_item_counts[side] as i32 - i + gate {
                 let item = self.ctx.ai_context.trainer_items[side][i as usize];
 
                 if item as i32 == ITEM_NONE {
@@ -3322,6 +3326,9 @@ impl<'e> Battle<'e> {
                 if result == true {
                     self.ctx.ai_context.used_item[side] = item;
                     self.ctx.ai_context.trainer_items[side][i as usize] = 0;
+                    if hgss {
+                        break;
+                    }
                 }
             }
         }

@@ -13,9 +13,39 @@ use crate::consts::*;
 /// A command, as an index into [`table::PLATINUM`] (the Rust function that runs it).
 pub type CmdFn = u16;
 
+/// HeartGold/SoulSilver's two commands Platinum lacks (inserted before End), as indices after
+/// [`table::PLATINUM`]'s.
+pub const HGSS_EXTRA: [&str; 2] = ["BtlCmd_222", "BtlCmd_223"];
+
+/// HeartGold/SoulSilver's command table: Platinum's 222 commands before End, the two of its
+/// own, then End.
+pub fn hgss_command_names() -> Vec<String> {
+    let p = table::PLATINUM;
+    let mut v: Vec<String> = p[..p.len() - 1].iter().map(|s| s.to_string()).collect();
+    v.extend(HGSS_EXTRA.iter().map(|s| s.to_string()));
+    v.push(p[p.len() - 1].to_string());
+    v
+}
+
 /// The dispatch table for a ROM: opcode -> command index.
 pub fn dispatch_table(names: &[String]) -> Result<Vec<CmdFn>, String> {
-    names.iter().map(|n| table::index_of(n).ok_or_else(|| format!("the port has no battle command {n}"))).collect()
+    names
+        .iter()
+        .map(|n| {
+            table::index_of(n)
+                .or_else(|| HGSS_EXTRA.iter().position(|x| x == n).map(|i| (table::PLATINUM.len() + i) as u16))
+                .ok_or_else(|| format!("the port has no battle command {n}"))
+        })
+        .collect()
+}
+
+/// Run command `i` (an index from [`dispatch_table`]).
+fn exec(b: &mut Battle, i: CmdFn) -> bool {
+    match i as usize {
+        n if n < table::PLATINUM.len() => table::exec(b, i),
+        n if n == table::PLATINUM.len() => b.hgss_btl_cmd_222(),
+        _ => b.hgss_btl_cmd_223(),
+    }
 }
 
 impl<'e> Battle<'e> {
@@ -28,7 +58,7 @@ impl<'e> Battle<'e> {
             let Some(&cmd) = self.engine.battle_commands.get(op as usize) else {
                 self.unsupported(format!("battle script opcode {op}"));
             };
-            result = table::exec(self, cmd);
+            result = exec(self, cmd);
             self.watch_hp();
             if self.ctx.battle_progress_flag() != 0 || self.bs.battle_type & u::BATTLE_TYPE_LINK != 0 {
                 break;
@@ -36,6 +66,25 @@ impl<'e> Battle<'e> {
         }
         self.ctx.set_battle_progress_flag(0);
         result
+    }
+
+    /// HeartGold/SoulSilver's `BtlCmd_222`: `msgTemp` is the message id if the battler's trainer
+    /// has that mid-battle message, else 0.
+    pub(crate) fn hgss_btl_cmd_222(&mut self) -> bool {
+        self.battle_script_iter(1);
+        let side = self.battle_script_read();
+        let msg = self.battle_script_read();
+        let battler = self.battle_script_battler(side);
+        let trainer = self.battler_get_trainer_id(battler);
+        self.ctx.msg_temp = if self.engine.rom.trainer_messages.contains(&(trainer, msg as u16)) { msg } else { 0 };
+        false
+    }
+
+    /// HeartGold/SoulSilver's `BtlCmd_223`: a screen and music fade (display).
+    pub(crate) fn hgss_btl_cmd_223(&mut self) -> bool {
+        self.battle_script_iter(1);
+        let _ = self.battle_script_read();
+        false
     }
 
     /// `BattleScript_Read`.

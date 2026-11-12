@@ -2796,7 +2796,18 @@ impl<'e> Battle<'e> {
             match self.ctx.switch_in_check_state {
                 SWITCH_IN_CHECK_STATE_FIELD_WEATHER => {
                     if self.ctx.field_weather_checked == 0 {
-                        match self.battle_system_get_field_weather() {
+                        // HeartGold/SoulSilver number the overworld weather differently
+                        // (TryAbilityOnEntry): 1-3 rain, 4-6 hail, 7 sand, 9-10 fog.
+                        let weather = match (self.engine.rom.game.hgss(), self.battle_system_get_field_weather()) {
+                            (true, 1..=3) => OVERWORLD_WEATHER_RAINING,
+                            (true, 4..=6) => OVERWORLD_WEATHER_SNOWING,
+                            (true, 7) => OVERWORLD_WEATHER_SANDSTORM,
+                            (true, 9 | 10) => OVERWORLD_WEATHER_FOG,
+                            (true, w @ (1001 | 1002)) => w,
+                            (true, _) => 0,
+                            (false, w) => w,
+                        };
+                        match weather {
                             OVERWORLD_WEATHER_RAINING | OVERWORLD_WEATHER_HEAVY_RAIN | OVERWORLD_WEATHER_THUNDERSTORM => {
                                 subscript = subscript_overworld_rain;
                                 result = SWITCH_IN_CHECK_RESULT_BREAK;

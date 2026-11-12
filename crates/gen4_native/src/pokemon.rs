@@ -273,16 +273,31 @@ impl Pokemon {
         std::array::from_fn(|i| if i == 7 { 0xFFFF } else { le16(&self.blocks, 96 + 2 * i) })
     }
 
+    /// HeartGold/SoulSilver's `ApplyMonMoodModifier`: the mood (block D 0x1F, s8) moves by `by`
+    /// within -127..127, for a Pokémon that is not an egg.
+    pub fn apply_mood_modifier(&mut self, engine: &Engine, by: i32) {
+        let species = self.get_value(engine, MON_DATA_SPECIES_OR_EGG) as i32;
+        if species != SPECIES_NONE && species != SPECIES_EGG {
+            let mood = self.blocks[96 + 0x1F] as i8 as i32;
+            self.blocks[96 + 0x1F] = (mood + by).clamp(-127, 127) as i8 as u8;
+        }
+    }
+
     /// `Pokemon_GetNature`.
     pub fn nature(&self) -> u8 {
         (self.personality % 25) as u8
     }
 }
 
-/// HeartGold/SoulSilver's `Pokemon_GetFormNarcIndex` (not yet ported: base forms only).
+/// HeartGold/SoulSilver's `ResolveMonForm`: the same mapping as Platinum's.
 pub fn hgss_form_index(species: i32, form: i32) -> i32 {
-    if form != 0 {
-        std::panic::panic_any(crate::battle::UnsupportedPanic(format!("HeartGold/SoulSilver form {form} of species {species}")));
-    }
-    species
+    let base = match species {
+        SPECIES_DEOXYS if form != 0 && form <= DEOXYS_FORM_COUNT - 1 => 496 - 1,
+        SPECIES_WORMADAM if form != 0 && form <= WORMADAM_FORM_COUNT - 1 => 499 - 1,
+        SPECIES_GIRATINA if form != 0 && form <= GIRATINA_FORM_COUNT - 1 => 501 - 1,
+        SPECIES_SHAYMIN if form != 0 && form <= SHAYMIN_FORM_COUNT - 1 => 502 - 1,
+        SPECIES_ROTOM if form != 0 && form <= ROTOM_FORM_COUNT - 1 => 503 - 1,
+        _ => return species,
+    };
+    base + form
 }

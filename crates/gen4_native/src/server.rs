@@ -2086,7 +2086,12 @@ impl<'e> Battle<'e> {
         let mut rand2: i32;
         let mut max_level: u8 = 0;
         let battle_type = self.battle_system_get_battle_type();
-        let badges = trainer_info_badge_count(self.battle_system_get_trainer_info(0));
+        let hgss = self.engine.rom.game.hgss();
+        let info = *self.battle_system_get_trainer_info(0);
+        // HeartGold/SoulSilver: `PlayerProfile_CountBadges` counts the Johto and Kanto badges
+        // (`kantoBadges` is the byte at 0x1F).
+        let kanto = (info.padding >> 8) as u32;
+        let badges = trainer_info_badge_count(&info) + if hgss { kanto.count_ones() as i32 } else { 0 };
         let attacker = self.ctx.attacker;
         let a = attacker as usize;
 
@@ -2114,14 +2119,31 @@ impl<'e> Battle<'e> {
         }
 
         max_level = 10;
-        if badges >= 2 {
-            max_level = 30;
-        }
-        if badges >= 4 {
-            max_level = 50;
-        }
-        if badges >= 6 {
-            max_level = 70;
+        if hgss {
+            // HeartGold/SoulSilver: one badge 20, two 30, the Fog Badge (Johto 3) 50, the
+            // Mineral Badge (Johto 5) 70.
+            if badges >= 1 {
+                max_level = 20;
+            }
+            if badges >= 2 {
+                max_level = 30;
+            }
+            if info.badge_mask & (1 << 3) != 0 {
+                max_level = 50;
+            }
+            if info.badge_mask & (1 << 5) != 0 {
+                max_level = 70;
+            }
+        } else {
+            if badges >= 2 {
+                max_level = 30;
+            }
+            if badges >= 4 {
+                max_level = 50;
+            }
+            if badges >= 6 {
+                max_level = 70;
+            }
         }
 
         if self.ctx.battle_mons[a].level <= max_level {

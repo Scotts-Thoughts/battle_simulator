@@ -1064,6 +1064,10 @@ impl<'e> Battle<'e> {
 
                         let map_id = self.battle_system_get_map_header() as u16;
                         pokemon_update_friendship(engine, &mut self.parties[mon_party].mons[s], FRIENDSHIP_EVENT_LEVEL_UP as u8, map_id);
+                        if engine.rom.game.hgss() {
+                            // HeartGold/SoulSilver: ApplyMonMoodModifier(mon, 0), +40 mood.
+                            self.parties[mon_party].mons[s].apply_mood_modifier(engine, 40);
+                        }
                         pokemon_calc_stats(engine, &mut self.parties[mon_party].mons[s]);
 
                         if active {

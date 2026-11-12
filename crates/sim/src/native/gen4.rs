@@ -55,13 +55,13 @@ fn file<'a>(rom: &NdsRom<'a>, paths: &[&str]) -> Result<&'a [u8]> {
 /// The ROM data the engine reads, through the `gen4` crate.
 pub fn read_rom(g: &Gen4) -> Result<Rom> {
     let version = g.data.version.ok_or_else(|| anyhow!("not a Generation 4 ROM"))?;
-    if version.hgss() {
-        bail!("the native engine covers Platinum; HeartGold/SoulSilver are not ported yet");
-    }
+    let hgss = version.hgss();
+    // (Platinum path, HeartGold/SoulSilver path)
+    let pick = |pt: &'static str, hg: &'static str| if hgss { hg } else { pt };
     let rom = NdsRom::parse(&g.rom)?;
     let code = gen4::rom::Code::load(&rom, version.battle_overlay())?;
 
-    let moves = narc(file(&rom, &["poketool/waza/pl_waza_tbl.narc"])?)?
+    let moves = narc(file(&rom, &[pick("poketool/waza/pl_waza_tbl.narc", "a/0/1/1")])?)?
         .iter()
         .map(|m| {
             let b = |i: usize| m.get(i).copied().unwrap_or(0);
@@ -80,31 +80,32 @@ pub fn read_rom(g: &Gen4) -> Result<Rom> {
             }
         })
         .collect();
-    let item_records: Vec<Vec<u8>> = narc(file(&rom, &["itemtool/itemdata/pl_item_data.narc"])?)?.iter().map(|r| r.to_vec()).collect();
-    let item_record_of = code.bytes(g.syms.require("sItemArchiveIDs")?)?.chunks_exact(8).map(|e| le16(e, 0)).collect();
-    let personal = narc(file(&rom, &["poketool/personal/pl_personal.narc"])?)?.iter().map(|r| r.to_vec()).collect();
+    let item_records: Vec<Vec<u8>> = narc(file(&rom, &[pick("itemtool/itemdata/pl_item_data.narc", "a/0/1/7")])?)?.iter().map(|r| r.to_vec()).collect();
+    let item_record_of = code.bytes(g.syms.require(pick("sItemArchiveIDs", "sItemNarcIds"))?)?.chunks_exact(8).map(|e| le16(e, 0)).collect();
+    let personal = narc(file(&rom, &[pick("poketool/personal/pl_personal.narc", "a/0/0/2")])?)?.iter().map(|r| r.to_vec()).collect();
     let exp_tables = g.data.exp_tables.clone();
-    let learnsets = narc(file(&rom, &["poketool/personal/wotbl.narc"])?)?
+    let learnsets = narc(file(&rom, &[pick("poketool/personal/wotbl.narc", "a/0/3/3")])?)?
         .iter()
         .map(|t| t.chunks_exact(2).map(|v| le16(v, 0)).take_while(|&e| e != 0xFFFF).collect())
         .collect();
-    let type_chart = code.bytes(g.syms.require("sTypeMatchupMultipliers")?)?.chunks_exact(3).map(|r| [r[0], r[1], r[2]]).collect();
+    let type_chart = code.bytes(g.syms.require(pick("sTypeMatchupMultipliers", "sTypeEffectiveness"))?)?.chunks_exact(3).map(|r| [r[0], r[1], r[2]]).collect();
     let words = |f: &[u8]| f.chunks_exact(4).map(|w| le32(w, 0) as i32).collect::<Vec<i32>>();
     let mut scripts = HashMap::new();
     for (id, path) in [
-        (gen4_native::consts::NARC_INDEX_BATTLE__SKILL__WAZA_SEQ, "battle/skill/waza_seq.narc"),
-        (gen4_native::consts::NARC_INDEX_BATTLE__SKILL__SUB_SEQ, "battle/skill/sub_seq.narc"),
-        (gen4_native::consts::NARC_INDEX_BATTLE__SKILL__BE_SEQ, "battle/skill/be_seq.narc"),
+        // The same NARC ids in both games.
+        (gen4_native::consts::NARC_INDEX_BATTLE__SKILL__WAZA_SEQ, pick("battle/skill/waza_seq.narc", "a/0/0/0")),
+        (gen4_native::consts::NARC_INDEX_BATTLE__SKILL__SUB_SEQ, pick("battle/skill/sub_seq.narc", "a/0/0/1")),
+        (gen4_native::consts::NARC_INDEX_BATTLE__SKILL__BE_SEQ, pick("battle/skill/be_seq.narc", "a/0/3/0")),
     ] {
         scripts.insert(id, narc(file(&rom, &[path])?)?.iter().map(|f| words(f)).collect());
     }
     // The AI script: gTrainerAITable to the end of its overlay.
-    let ai = g.syms.require("gTrainerAITable")?;
+    let ai = g.syms.require(pick("gTrainerAITable", "ov10_02220AAC"))?;
     let ai_overlay = ai.overlay.ok_or_else(|| anyhow!("gTrainerAITable is not in an overlay"))? as u32;
     let (ovl, data) = rom.overlay(ai_overlay)?;
     let off = (ai.start() - ovl.ram_address) as usize;
     let ai_script = data.get(off..).ok_or_else(|| anyhow!("gTrainerAITable lies outside its overlay"))?.chunks_exact(4).map(|w| le32(w, 0)).collect();
-    let trainer_messages = narc(file(&rom, &["poketool/trmsg/trtbl.narc"])?)?
+    let trainer_messages = narc(file(&rom, &[pick("poketool/trmsg/trtbl.narc", "a/0/5/7")])?)?
         .first()
         .map(|t| t.chunks_exact(4).map(|e| (le16(e, 0), le16(e, 2))).collect())
         .unwrap_or_default();
@@ -114,7 +115,11 @@ pub fn read_rom(g: &Gen4) -> Result<Rom> {
     };
     let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     Ok(Rom {
-        game: gen4_native::Game::Platinum,
+        game: match g.kind {
+            crate::game::GameKind::HeartGold => gen4_native::Game::HeartGold,
+            crate::game::GameKind::SoulSilver => gen4_native::Game::SoulSilver,
+            _ => gen4_native::Game::Platinum,
+        },
         moves,
         item_records,
         item_record_of,
@@ -123,14 +128,14 @@ pub fn read_rom(g: &Gen4) -> Result<Rom> {
         learnsets,
         type_chart,
         scripts,
-        battle_command_names: names(gen4_native::script::table::PLATINUM),
+        battle_command_names: if hgss { gen4_native::script::hgss_command_names() } else { names(gen4_native::script::table::PLATINUM) },
         ai_script,
         ai_script_base: ai.start(),
         ai_command_names: names(gen4_native::ai_table::PLATINUM),
         trainer_messages,
         weights: [
-            weights("application/zukanlist/zkn_data/zukan_data.narc")?,
-            weights("application/zukanlist/zkn_data/zukan_data_gira.narc")?,
+            weights(pick("application/zukanlist/zkn_data/zukan_data.narc", "a/0/7/4"))?,
+            weights(pick("application/zukanlist/zkn_data/zukan_data_gira.narc", "a/2/1/4"))?,
         ],
         encrypted_mons: g.addrs.mon_codec == gen4::mon::Codec::Encrypted,
     })
@@ -160,9 +165,32 @@ pub struct Start {
     pub ram: Arc<Vec<u8>>,
 }
 
+/// HeartGold/SoulSilver insert a server state at 21 (the Bug-Catching Contest's ball throw): their
+/// states from 22 on are Platinum's minus one. The engine runs on Platinum's numbers; the
+/// context's state fields are converted on the way in (`to_pt`) and out.
+fn renumber_states(ctx: &mut BattleContext, to_pt: bool) {
+    let f = |v: i32| -> i32 {
+        if to_pt {
+            if v > 21 { v - 1 } else { v }
+        } else if v >= 21 {
+            v + 1
+        } else {
+            v
+        }
+    };
+    ctx.command = f(ctx.command);
+    ctx.command_next = f(ctx.command_next);
+    for b in 0..4 {
+        ctx.battler_actions[b][0] = f(ctx.battler_actions[b][0] as i32) as u32;
+    }
+}
+
 /// The engine's structures from main RAM `n` (the battle at `p`).
-pub fn read_battle(n: &impl NdsMem, p: BattlePtrs, encrypted: bool) -> (Box<BattleContext>, Bs, [Party; 4], [u32; 4]) {
-    let ctx = BattleContext::from_bytes(&n.read_bytes(p.ctx, BATTLE_CONTEXT_SIZE));
+pub fn read_battle(n: &impl NdsMem, p: BattlePtrs, encrypted: bool, hgss: bool) -> (Box<BattleContext>, Bs, [Party; 4], [u32; 4]) {
+    let mut ctx = BattleContext::from_bytes(&n.read_bytes(p.ctx, BATTLE_CONTEXT_SIZE));
+    if hgss {
+        renumber_states(&mut ctx, true);
+    }
     let mut bs = Bs {
         battle_type: n.read_u32(p.bs + BS_BATTLE_TYPE),
         max_battlers: n.read_u32(p.bs + BS_MAX_BATTLERS) as i32,
@@ -224,7 +252,7 @@ impl Start {
         let ram = main_ram_of(driver.snapshot).ok_or_else(|| anyhow!("the snapshot is not a Nintendo DS state"))?.to_vec();
         let mem = Ram(&ram);
         let ptrs = gen4::state::battle_ptrs(&mem, &native.gen4.addrs).filter(|p| p.ctx != 0).ok_or_else(|| anyhow!("the snapshot is not in a battle"))?;
-        let (ctx, bs, parties, party_addrs) = read_battle(&mem, ptrs, native.engine.rom.encrypted_mons);
+        let (ctx, bs, parties, party_addrs) = read_battle(&mem, ptrs, native.engine.rom.encrypted_mons, native.engine.rom.game.hgss());
         if bs.battle_type & (BATTLE_TYPE_DOUBLES | BATTLE_TYPE_TAG | BATTLE_TYPE_2VS2) != 0 {
             bail!("double battles are not ported to the native engine");
         }
@@ -596,6 +624,7 @@ pub fn emulator_run(native: &Native, driver: &Driver, index: u64) -> Result<(Run
     let mut m = driver.emulator();
     let addrs = native.gen4.addrs.clone();
     let encrypted = native.engine.rom.encrypted_mons;
+    let hgss = native.engine.rom.game.hgss();
     let mut turns: Vec<TurnMemory> = Vec::new();
     let mut last_total: Option<i32> = None;
     let start_turn = |n: &emu::nds::Nds| -> Option<(BattlePtrs, i32)> {
@@ -612,7 +641,7 @@ pub fn emulator_run(native: &Native, driver: &Driver, index: u64) -> Result<(Run
             && last_total != Some(total)
         {
             last_total = Some(total);
-            let (ctx, bs, parties, _) = read_battle(n, p, encrypted);
+            let (ctx, bs, parties, _) = read_battle(n, p, encrypted, hgss);
             turns.push(turn_memory(&ctx, &bs, &parties, 0));
         }
     };

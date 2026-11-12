@@ -59,6 +59,18 @@ pub struct Engine {
     pub stp: bool,
 }
 
+/// Names the port uses (the stp builds') and pret's newer names for the same symbols.
+pub const RENAMES: &[(&str, &str)] = &[
+    ("gTakenDmg", "gBideDmg"),
+    ("gTakenDmgByBattler", "gBideTarget"),
+    ("gBattleTerrain", "gBattleEnvironment"),
+    ("sTerrainToType", "sEnvironmentToType"),
+    ("Cmd_callterrainattack", "Cmd_callenvironmentattack"),
+    ("Cmd_settypetoterrain", "Cmd_settypetoenvironment"),
+    ("Cmd_cureifburnedparalysedorpoisoned", "Cmd_cureifburnedparalyzedorpoisoned"),
+    ("AtkCanceller_UnableToUseMove", "AtkCanceler_UnableToUseMove"),
+];
+
 /// Parse a `.syms` list (`ADDRESS SIZE KIND NAME [FILE]`).
 pub fn parse_syms(text: &str) -> Vec<Sym> {
     let mut out = Vec::new();
@@ -89,6 +101,14 @@ impl Engine {
                 fn_names.entry(s.start()).or_insert_with(|| s.name.clone());
             }
             syms.entry(s.name.clone()).or_default().push(s);
+        }
+        // The port uses the stp builds' names; pret renamed some since (the cartridges' symbols).
+        for (ours, theirs) in RENAMES {
+            if !syms.contains_key(*ours)
+                && let Some(v) = syms.get(*theirs).cloned()
+            {
+                syms.insert(ours.to_string(), v);
+            }
         }
         let l: &'static Layout = match game {
             Game::Emerald => &EMERALD,

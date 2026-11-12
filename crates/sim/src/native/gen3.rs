@@ -313,7 +313,9 @@ pub fn emulator_run(native: &Native, driver: &Driver, start: &Start, index: u64,
         .filter(|c| c.taken)
         .map(|c| {
             let n = native.gen3.function_at(c.lr);
-            n.split('+').next().unwrap_or(&n).to_string()
+            let n = n.split('+').next().unwrap_or(&n);
+            // The port's tags are the stp builds' names.
+            gen3_native::rom::RENAMES.iter().find(|(_, theirs)| *theirs == n).map_or(n, |(ours, _)| ours).to_string()
         })
         .collect();
     Ok((rec, turns.into_inner(), calls))

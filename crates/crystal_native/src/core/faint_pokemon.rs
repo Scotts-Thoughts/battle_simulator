@@ -102,7 +102,8 @@ impl Battle<'_> {
         if ratio == GENDER_F100 {
             return (false, 0);
         }
-        (false, (b < ratio) as u8)
+        // cp b / jr c, .Male: male when the ratio is below the DVs.
+        (false, (ratio < b) as u8)
     }
 
     // --- base data and the temp mon -------------------------------------------------------------

@@ -136,6 +136,7 @@ impl<'e> Battle<'e> {
         let mut steps = 0u32;
         let trace = std::env::var_os("GEN4_NATIVE_TRACE").is_some();
         let mut foe_seen = u32::MAX;
+        let mut verdict_seen = false;
         loop {
             if let Some(s) = self.stop.take() {
                 return s;
@@ -169,6 +170,14 @@ impl<'e> Battle<'e> {
             }
             self.battle_context_main();
             self.watch_hp();
+            // The game's verdict: the controller reads the result now.
+            if self.bs.tail.result_mask != 0 && !verdict_seen {
+                verdict_seen = true;
+                self.emit(native_core::Event::Changed);
+                if let Some(s) = self.stop.take() {
+                    return s;
+                }
+            }
             // The enemy's controller has its command (FIGHT): its move, as the emulator's driver
             // reads it then.
             if foe_seen != self.turns

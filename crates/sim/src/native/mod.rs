@@ -242,7 +242,9 @@ impl<'a, B> Recorder<'a, B> {
             self.outcome = Some(Outcome::Loss);
             return false;
         }
-        if left == 0 && my_hp > 0 {
+        // As the driver: a game that gives its own verdict (Generations 3 and 4) is won when it
+        // says so, after what the last knockout still sets off (experience, Aftermath...).
+        if left == 0 && my_hp > 0 && !self.game.backend.waits_for_verdict() {
             self.outcome = Some(Outcome::Win);
             return false;
         }

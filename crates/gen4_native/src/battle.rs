@@ -229,6 +229,9 @@ impl<'e> Battle<'e> {
 
     /// Tell the controller something happened; it may stop the battle.
     pub(crate) fn emit(&mut self, event: Event) {
+        if std::env::var_os("GEN4_NATIVE_TRACE").is_some() {
+            eprintln!("[native] event {event:?} (command {}, attacker {}, move {})", self.ctx.command, self.ctx.attacker, self.ctx.move_cur);
+        }
         let go_on = self.with_controller(|c, b| c.event(b, &event));
         if !go_on && self.stop.is_none() {
             self.stop = Some(Stop::Controller);

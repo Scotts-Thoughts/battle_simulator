@@ -504,6 +504,12 @@ fn ctx_ignored() -> Vec<std::ops::Range<usize>> {
         f(offset_of!(BattleContext, link_battle_timeout), 4),
         f(offset_of!(BattleContext, waiting_battlers), 4),
         f(offset_of!(BattleContext, recorded_command_flags), 4),
+        // The AI's bag answer (`Task_TrainerShowBagMenu`) sets only `item` of its BattleItemUse;
+        // the other two bytes are stack leftovers the server copies into battlerActions[b][2].
+        f(offset_of!(BattleContext, battler_actions) + 0x0A, 2),
+        f(offset_of!(BattleContext, battler_actions) + 0x1A, 2),
+        f(offset_of!(BattleContext, battler_actions) + 0x2A, 2),
+        f(offset_of!(BattleContext, battler_actions) + 0x3A, 2),
     ]
 }
 
@@ -653,17 +659,6 @@ pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Res
         let why = unsupported.unwrap_or_default();
         return Ok(Checked::Unsupported(format!("{why} (after {} matching turns, {} draws)", emu_turns.len().min(nat_turns.len()), nat_calls.len())));
     };
-    let key = |r: &RunRecord| (r.outcome, r.turns, r.my_hp, r.foe_slot, r.foes_left);
-    if key(&emu_rec) != key(&nat_rec) {
-        return differ(
-            nat_rec.turns,
-            format!(
-                "result: game {:?} in {} turns ({} HP left, foe #{} out, {} left), native {:?} in {} turns ({} HP, foe #{}, {} left)",
-                emu_rec.outcome, emu_rec.turns, emu_rec.my_hp, emu_rec.foe_slot + 1, emu_rec.foes_left,
-                nat_rec.outcome, nat_rec.turns, nat_rec.my_hp, nat_rec.foe_slot + 1, nat_rec.foes_left
-            ),
-        );
-    }
     for (a, b) in emu_rec.log.iter().zip(nat_rec.log.iter()) {
         let hits = |l: &TurnLog| l.hits.iter().map(|h| (h.on_me, h.damage, h.crit, h.move_id)).collect::<Vec<_>>();
         if (a.my_move, a.foe_move) != (b.my_move, b.foe_move) || hits(a) != hits(b) {
@@ -677,6 +672,17 @@ pub fn check(native: &Native, driver: &Driver, start: &Start, index: u64) -> Res
                 ),
             );
         }
+    }
+    let key = |r: &RunRecord| (r.outcome, r.turns, r.my_hp, r.foe_slot, r.foes_left);
+    if key(&emu_rec) != key(&nat_rec) {
+        return differ(
+            nat_rec.turns,
+            format!(
+                "result: game {:?} in {} turns ({} HP left, foe #{} out, {} left), native {:?} in {} turns ({} HP, foe #{}, {} left)",
+                emu_rec.outcome, emu_rec.turns, emu_rec.my_hp, emu_rec.foe_slot + 1, emu_rec.foes_left,
+                nat_rec.outcome, nat_rec.turns, nat_rec.my_hp, nat_rec.foe_slot + 1, nat_rec.foes_left
+            ),
+        );
     }
     Ok(Checked::Same { turns: nat_rec.turns, calls: nat_calls.len() })
 }

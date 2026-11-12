@@ -119,6 +119,13 @@ impl<'e> Battle<'e> {
             // Task_TrainerShowYesNoMenu answers nothing.
             return;
         }
+        // `BtlCmd_YesNoMenu` (no prompt of its own): the Shift style's "Will you switch your
+        // Pokémon?" after a knockout. The simulator's player keeps its Pokémon in, as the
+        // emulator's driver answers: no.
+        if prompt_msg == 0 {
+            self.io_answer(battler, PLAYER_INPUT_CANCEL);
+            return;
+        }
         self.unsupported(format!("the player's yes/no question {prompt_msg}"));
     }
 

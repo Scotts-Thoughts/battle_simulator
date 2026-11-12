@@ -234,6 +234,96 @@ passes. Added after review:
 
 (Each game's section is added below as it passes.)
 
+## Gen 1 results
+
+Red, Blue and Yellow, the stp builds (Red/Blue v2 and v1.0.1, Yellow v2 and v1.0.1) and the
+cartridges, play natively (2026-11-11/12, branch `native-gen1-4`).
+
+**Emulator.** Parity mode is real now (it was ideal mode): a hook on `Random`'s `ret` gives every
+battle call the next stream value in `hRandomAdd` (what Gen 1's `Random` returns) and the second
+byte in `hRandomSub`; the call VBlank makes every frame (found as the `call Random` inside
+`VBlank`) is left alone (`emu::RandomOptions`). Timing gate (`examples/gen1_random_calls.rs`):
+the same 24 battles with no waits, waits up to 120 and up to 37 frames at the menus, and with the
+game's own text speed, animations and battle style (`prepare` without `fast`) give the same
+`Random` values from the same routines and the same records, on stp Red v2, original Red and
+original Yellow (Lorelei, 2,177 calls each). Every call in a battle is battle logic (about 12 a
+turn; the damage roll's rejection loop is two thirds of them).
+
+**Builds.** The cartridges are known ROMs (`syms/red.sym`, `blue.sym`, `yellow.sym`: the pret builds
+of 2026-01-06, byte for byte the carts). `wStatsBattleTurns` is optional; without it the host counts
+`MainInBattleLoop.noLinkBattle`, where the stp builds count a turn (`set_pc_counter`, as for the
+Crystal cartridge). Yellow v2 is a known ROM too: stp-pokeyellow 7f946233 rebuilt from `git
+archive` with rgbds 0.7.0 is byte for byte `1-Yellow v2.gbc` (`syms/yellow-v2.sym`); it is now the
+default Yellow. `fixture`, `trainers` and runs in all three modes work on each.
+
+**Engine** (`crates/gen1_native`, about 5,500 lines). Ported routine by routine from pret
+pokered/pokeyellow: the turn loop and turn order, `ExecutePlayerMove`/`ExecuteEnemyMove` (as
+label loops, so the status checks' continuations and the enemy's level swaps are the game's),
+damage, critical hits, accuracy, Counter, substitutes, Rage, Mirror Move, Metronome; every routine
+in `MoveEffectPointerTable` (mapped by name from the ROM's own table); the AI's move-choice
+layers; `TrainerAI` with the class routines (Brock, Koga, ...) **interpreted from the ROM's code**
+(a dozen opcodes), so Red/Blue's and Yellow's odds, HP checks and items need no switch; fainting,
+experience (EXP. ALL, stat experience, traded boosts), level-ups with Gen 1's stat recalculation,
+move learning through the controller, the next enemy and the Shift prompt (answered no). Switches,
+all found from the ROM or symbols: the Yellow engine (`IsThisPartyMonStarterPikachu`: the PP mask
+in the no-PP check), Lorelei's Dewgong roll (`AIGetTypeEffectiveness` calls `BattleRandom`),
+Yellow's `TrainerAI` early return (it reads `wEnemyBattleStatus1`), `MewBaseStats`, Struggle's id
+(`DecrementPP+2`: $A5, $AD in Yellow v2), the Stadium flag (read from RAM where it exists). stp
+Yellow's `ALWAYS_SP_DOWN2_EFFECT` is ported unconditionally (vanilla's pointer for it is null).
+
+**Checks.** `native-check` compares the `Random` callers in order, the battle memory at the top of
+every turn (display, sound, menus, text buffers, the stp statistics and timing noise masked; a
+union byte is skipped when any of its names is such, unless one names battle state), and the
+records. Sweep over every trainer (`examples/gen1_native_sweep.rs`, a fixture from a new game, the
+player's Pokémon 3 levels above the trainer's best, `default: best`, 3 battles each):
+
+| Build | default | random party | random party, boundary streams |
+|---|---|---|---|
+| Red v2 (stp) | 1,248/1,248 | 1,245/1,248 | 1,245/1,248 |
+| Blue v2 (stp) | 1,248/1,248 | 1,245/1,248 | 1,245/1,248 |
+| Red v1.0.1 (stp) | 1,248/1,248 | 1,245/1,248 | 1,245/1,248 |
+| Yellow v2 (stp) | 1,272/1,272 | 1,263/1,272 (3\*) | 1,263/1,272 (3\*) |
+| Yellow v1.0.1 (stp) | 1,272/1,272 | 1,264/1,272 (5\*) | 1,264/1,272 (5\*) |
+| Red (cartridge) | 1,245/1,245 | 1,242/1,245 | 1,242/1,245 |
+| Blue (cartridge) | 1,245/1,245 | 1,242/1,245 | 1,242/1,245 |
+| Yellow (cartridge) | 1,260/1,260 | 1,252/1,260 (5\*) | 1,252/1,260 (5\*) |
+
+The rest were handed over (Mimic). \* Two Yellow-only display bytes left behind by the sprite
+loads of a substitute or an AI switch (`wHandshakeFrameDelay`, `wFarCopyDataSavedROMBank`), masked
+after this sweep; the two trainers involved (Chief 27:9, Agatha 46:1) then matched on all three
+Yellow builds. In all, 30,114 battles, none different in the battle.
+
+- *default*: a Nidoking (Thrash, Double Kick, Thunderbolt, Earthquake). *random*: a different
+  random species with four random moves for every trainer (the player's side). *edges*: the same
+  with boundary streams (`boundary_roll`: a quarter of all `Random` values replaced by 0, 1, 2,
+  254, 255, the percentage thresholds ± 1, Dewgong's $66, and the damage roll's 217 edges, on both
+  sides).
+- Handed over: only Mimic on the player's side (it opens a menu).
+- Moves used in matching battles cover every effect but Conversion, Fly (`ChargeEffect` via
+  FLY_EFFECT), Transform and Mimic; the effects port was checked separately on about 45 fixtures
+  with Metronome, Transform, Conversion, Substitute, Fly, Dig, Bide and the rest on the player's
+  side (all the same once the harness issues below were fixed).
+- With the game's own text speed, animations and Shift style (`--no-fast`), original Red and Yellow
+  against Misty with a two-Pokémon party: 20/20 each.
+- Thunder (Raichu L100 at 1 HP, poisoned, against a lone Rattata): 13,906 wins of 20,000 natively = 69.53%, exactly the accuracy byte's 178/256 (z 0.00; the battles checked against the emulator first).
+- Win rates: Jolteon L40 against Lorelei (Red v2): native 59.4% (58.7–60.1) over 20,000 battles, emulator ideal mode 59.3% (57.6–61.1) over 3,000; the intervals overlap.
+- Speed: Jolteon against Lorelei (9.2 turns a battle) 10,500 battles a second on one thread and 43,600 on four; Brock (3 turns) 34,800 and 110,000. The emulator plays the Lorelei battle at about 1.7 a second on four threads in parity mode (with another agent's sweep running; 2.6 a second on eight in ideal mode): the native engine is about 25,000 times faster on the same threads.
+- `cargo test --release --workspace --test native_gen1`: Red (Brock, Lorelei with a two-Pokémon
+  party), Yellow (Lorelei), and the native Thunder test.
+
+What the sweeps fixed (beyond the port): the emulator's driver got stuck when the move menu's
+cursor rested on a disabled move ("disabled!" replaces the TYPE/ box); `SelectEnemyMove` calls the
+AI with one move too; the record must take the battle at the moment the simulator decides it (the
+routine runs on: recoil, Explosion's own faint) and must log the enemy's move when it is chosen;
+the move menu's `PrintMenuItem` leaves the move's data and its max PP; the substitute animation
+redraws the mon (`ChangeMonPic` loads its base data).
+
+**Not covered (handed to the emulator):** wild, link and Safari battles; the player's Pokémon
+fainting with others left (the run is decided anyway); Mimic on the player's side; a traded
+Pokémon that may disobey; Psywave with no possible damage and divisions by zero (the game hangs).
+Not done: exports to Super Shuckie replays of native Gen 1 battles (`--export-shuckie` is
+Crystal's); the authentic damage-roll bias.
+
 ## Vanilla Crystal results
 
 The original cartridge (`originals/2-Crystal.gbc`, SHA-1 f4cd194b…, pret pokecrystal c01409be5,

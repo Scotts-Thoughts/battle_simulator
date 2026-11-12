@@ -101,8 +101,8 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim check --state S --strategy F` | Validate a strategy against that battle without running it. |
 | `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `--accurate-time` times the battles as played and prints the expected time to win (see *Expected time to win* below; `--reset-seconds R` gives the reset for a state saved in battle). `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
 | `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer, `--turn T` starts playback at turn *T*. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
-| `battlesim run ... --native` | Crystal: play the battles on the native engine instead of the emulator, thousands of times faster (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. |
-| `battlesim native-check --state S --strategy F [--runs N] [--first I] [--threads T]` | Crystal: play each battle on the emulator (parity mode) and on the native engine from the same random stream, and report the first place any of them part: a `Random` call from a different routine, a byte of battle memory at the top of a turn, or the battle's record. |
+| `battlesim run ... --native` | Red, Blue, Yellow, Crystal (and Generation 4): play the battles on the native engine instead of the emulator, thousands of times faster (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. |
+| `battlesim native-check --state S --strategy F [--runs N] [--first I] [--threads T]` | Red, Blue, Yellow and Crystal (Generation 4 likewise): play each battle on the emulator (parity mode) and on the native engine from the same random stream, and report the first place any of them part: a `Random` call from a different routine, a byte of battle memory at the top of a turn, or the battle's record. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
@@ -598,10 +598,12 @@ A save state is deterministic, so each battle needs fresh entropy. Two modes:
   wait; results do not depend on it (below).
 - **ideal**: every call of the game's `Random` gets fresh, independent host randomness: the
   textbook model.
-- **parity** (Crystal; `--mode parity`, and what `--native` uses): ideal mode with another way in.
+- **parity** (Red, Blue, Yellow, Crystal; `--mode parity`, and what `--native` uses): ideal mode with another way in.
   Each call of `Random` returns the next value of a host stream seeded from (seed, battle), so the
   native engine, drawing from the same stream, plays the same battle roll for roll. Its odds are
-  ideal mode's. Elsewhere it is ideal mode (Generation 4: authentic, whose RNG is already a stream).
+  ideal mode's. In Generation 1 VBlank also calls `Random` every frame; that call is left alone,
+  so only the battle's own calls take the stream and menu timing changes nothing. Elsewhere it is
+  ideal mode (Generation 4: authentic, whose RNG is already a stream).
 
 Per game:
 
@@ -766,6 +768,34 @@ the ROM. It does not draw, play sound or wait for frames.
   3 minutes on 8 threads (turn 1 exact; turn 2's damage roll and added effect could not both be
   matched).
 
+## The native engine (Red, Blue, Yellow)
+
+`crates/gen1_native` is Generation 1's battle engine in Rust, ported routine by routine from pret
+pokered and pokeyellow (PLAN-native-gen1-4.md, *Gen 1 results*): the turn loop, move execution,
+damage, every move effect, the trainer AI's move choice and its items and switching (the class
+routines are read from the ROM and interpreted), fainting, experience, level-ups, move learning
+and the next Pokémon. Like Crystal's, it plays in the game's own memory from the emulator's RAM at
+the top of turn 1, reads its tables from the ROM, and draws its random numbers from parity mode's
+stream (Generation 1's VBlank `Random` call every frame is left out of the stream), so a native
+battle is the emulator's parity battle of the same seed. One engine serves the stp builds (Red/Blue
+v2 and v1.0.1, Yellow v2 and v1.0.1) and the cartridges; what differs (Yellow's engine changes,
+Lorelei's Dewgong, Struggle's id in Yellow v2, the trainers' AI routines) is found from the ROM.
+
+- **How to use it:** `run --native` (`native-check` to compare), or *native* in the app's run
+  settings. Trainer battles; a battle that reaches something not covered (Mimic on your side, a
+  traded Pokémon that may disobey, wild, link or Safari battles) is played on the emulator, the
+  same battle.
+- **Speed:** Jolteon against Lorelei (about 9 turns): 10,500 battles a second on one thread, 43,600
+  on four; Brock (3 turns): 34,800 and 110,000 (the emulator: under 2 a second on four).
+- **Odds:** ideal mode's: Jolteon L40 against Lorelei, native 59.4% (58.7–60.1) over 20,000
+  battles, ideal mode 59.3% (57.6–61.1) over 3,000. Thunder: 69.53% natively, the accuracy byte's
+  178/256.
+- **Checked against the game:** every trainer in every build, three battles each with a Nidoking,
+  with a random Pokémon and moves for each trainer, and with boundary-heavy random streams: 30,114 battles over Red/Blue v2, Red v1.0.1, Yellow v2 and
+  v1.0.1 and the three cartridges, none different in the battle; only Mimic on your side was
+  handed over.
+  `cargo test --release --workspace --test native_gen1` checks a few battles and the Thunder test.
+
 ## The native engine (Platinum, HeartGold, SoulSilver)
 
 `crates/gen4_native` is Generation 4's battle engine in Rust, a line-by-line port of the
@@ -907,6 +937,10 @@ crates/
              one Machine trait
   gen1/      Red/Blue/Yellow: .sym lookups, ROM tables, battle state, menu detection, damage
              calculator, fixture builder
+  gen1_native/  Red, Blue and Yellow's battle engine in Rust (the native engine): core/ (turn
+             loop, move execution, damage), effects/ (move effects, stat routines), ai/ (move
+             choice layers, the trainer classes' item and switch routines read from the ROM),
+             faint/ (fainting, experience, level-ups, the next enemy)
   crystal/   Crystal: the same
   crystal_native/  Crystal's battle engine in Rust (the native engine): core/ (turn loop,
              residual effects, fainting and switching, experience), effects/ (the battle

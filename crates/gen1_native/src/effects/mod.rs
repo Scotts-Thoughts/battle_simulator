@@ -5,6 +5,8 @@
 //! port by name ([`handler_for`]), so a build that points an effect elsewhere (stp Yellow's
 //! `ALWAYS_SP_DOWN2_EFFECT`) gets the right routine, and an effect with no port is handed over.
 
+mod effects;
+mod move_effects;
 mod stats;
 
 use crate::{Battle, Engine};
@@ -16,13 +18,53 @@ syms! {
     /// The symbols the effects use.
     EffectSyms: crystal::Sym, |s| s;
     MoveEffectPointerTable,
+    // RAM (the address is `.addr`).
+    wPlayerMonMinimized, wEnemyMonMinimized, wChargeMoveNum, wTransformedEnemyMonOriginalDVs,
+    wPayDayMoney = "wPayDayMoney" | "wcd6d",
+    wEnemyMon1Status, wPartyMon1Status, wChangeMonPicPlayerTurnSpecies, wChangeMonPicEnemyTurnSpecies,
+    wBattleMonSpecies2, wSpriteFlipped,
 }
 
 /// The port of the effect routine named `name` (a global label in the ROM's `.sym`).
 fn handler_for(name: &str) -> Option<Handler> {
-    Some(match name {
+    let h: Handler = match name {
+        "SleepEffect" => |b| b.sleep_effect(),
+        "PoisonEffect" => |b| b.poison_effect(),
+        "DrainHPEffect" => |b| b.drain_hp_effect(),
+        "ExplodeEffect" => |b| b.explode_effect(),
+        "FreezeBurnParalyzeEffect" => |b| b.freeze_burn_paralyze_effect(),
+        "StatModifierUpEffect" => |b| b.stat_modifier_up_effect(),
+        "StatModifierDownEffect" => |b| b.stat_modifier_down_effect(),
+        "BideEffect" => |b| b.bide_effect(),
+        "ThrashPetalDanceEffect" => |b| b.thrash_petal_dance_effect(),
+        "SwitchAndTeleportEffect" => |b| b.switch_and_teleport_effect(),
+        "TwoToFiveAttacksEffect" => |b| b.two_to_five_attacks_effect(),
+        "FlinchSideEffect" => |b| b.flinch_side_effect(),
+        "OneHitKOEffect" => |b| b.one_hit_ko_effect(),
+        "ChargeEffect" => |b| b.charge_effect(),
+        "TrappingEffect" => |b| b.trapping_effect(),
+        "MistEffect" => |b| b.mist_effect(),
+        "FocusEnergyEffect" => |b| b.focus_energy_effect(),
+        "RecoilEffect" => |b| b.recoil_effect(),
+        "ConfusionSideEffect" => |b| b.confusion_side_effect(),
+        "ConfusionEffect" => |b| b.confusion_effect(),
+        "ParalyzeEffect" => |b| b.paralyze_effect(),
+        "SubstituteEffect" => |b| b.substitute_effect(),
+        "HyperBeamEffect" => |b| b.hyper_beam_effect(),
+        "RageEffect" => |b| b.rage_effect(),
+        "MimicEffect" => |b| b.mimic_effect(),
+        "LeechSeedEffect" => |b| b.leech_seed_effect(),
+        "SplashEffect" => |b| b.splash_effect(),
+        "DisableEffect" => |b| b.disable_effect(),
+        "PayDayEffect" => |b| b.pay_day_effect(),
+        "ConversionEffect" => |b| b.conversion_effect(),
+        "HazeEffect" => |b| b.haze_effect(),
+        "HealEffect" => |b| b.heal_effect(),
+        "TransformEffect" => |b| b.transform_effect(),
+        "ReflectLightScreenEffect" => |b| b.reflect_light_screen_effect(),
         _ => return None,
-    })
+    };
+    Some(h)
 }
 
 impl Engine {
@@ -60,10 +102,5 @@ impl Battle<'_> {
             }
         }
         1
-    }
-
-    /// `StatModifierUpEffect` (Rage calls it from the core).
-    pub(crate) fn stat_modifier_up_effect(&mut self) {
-        self.unsupported("StatModifierUpEffect");
     }
 }

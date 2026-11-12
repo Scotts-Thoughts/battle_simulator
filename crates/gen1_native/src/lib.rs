@@ -48,6 +48,9 @@ pub struct Variant {
     /// The stp builds' game statistics (`wStatsData`..): memory the battle writes that the
     /// cartridges do not have.
     pub game_stats: bool,
+    /// Yellow's `wUnknownSerialFlag_d499` (Stadium/link paths in `SleepEffect` and
+    /// `FreezeBurnParalyzeEffect` read it); only Yellow's symbols have it.
+    pub stadium_flag: Option<u16>,
 }
 
 /// Move and species ids the engine needs, by name from the ROM (ids before Struggle are the same
@@ -68,6 +71,10 @@ pub struct Ids {
     pub SONICBOOM: u8,
     pub DRAGON_RAGE: u8,
     pub POUND: u8,
+    pub TOXIC: u8,
+    pub MINIMIZE: u8,
+    pub DIG: u8,
+    pub REST: u8,
     pub MEW: u8,
     pub DEWGONG: u8,
     /// Trainer class LORELEI.
@@ -128,6 +135,10 @@ impl Engine {
             SONICBOOM: mv("SONICBOOM")?,
             DRAGON_RAGE: mv("DRAGON RAGE")?,
             POUND: mv("POUND")?,
+            TOXIC: mv("TOXIC")?,
+            MINIMIZE: mv("MINIMIZE")?,
+            DIG: mv("DIG")?,
+            REST: mv("REST")?,
             MEW: sp("MEW")?,
             DEWGONG: sp("DEWGONG")?,
             LORELEI: lorelei,
@@ -144,6 +155,7 @@ impl Engine {
             dewgong_roll,
             mew_base_stats: syms.get("MewBaseStats"),
             game_stats: syms.get("wStatsData").is_some(),
+            stadium_flag: syms.get("wUnknownSerialFlag_d499").map(|s| s.addr),
         };
         let list = |s: Sym| -> Vec<u8> { rom[s.rom_offset()..].iter().take_while(|&&b| b != 0xff).copied().collect() };
         let mut e = Engine {

@@ -80,8 +80,9 @@ impl Tilemap {
             let cursor = [(9, 14), (15, 14), (9, 16), (15, 16)].iter().position(|&(x, y)| self.at(x, y) == CURSOR);
             return Screen::BattleMenu { cursor: cursor.map(|c| c as u8) };
         }
-        // Move list: TYPE/ box at (1,9); moves at (6, 13..16), cursor in column 5.
-        if self.has(1, 9, "TYPE/") {
+        // Move list: TYPE/ box at (1,9), or "disabled!" at (1,10) when the cursor is on a
+        // disabled move; moves at (6, 13..16), cursor in column 5.
+        if self.has(1, 9, "TYPE/") || self.has(1, 10, "disabled!") || self.has(1, 10, "Disabled!") {
             let cursor = (0..4).find(|&i| self.at(5, 13 + i) == CURSOR);
             return Screen::MoveMenu { cursor: cursor.map(|c| c as u8) };
         }

@@ -222,6 +222,8 @@ pub struct Battle<'e> {
     pub max_turns: u32,
     /// Called at the top of every turn with the battle's memory (for `native-check`).
     pub on_turn: Option<Box<dyn FnMut(&Battle) + 'e>>,
+    /// The memory when the controller stopped the battle.
+    frozen: Option<Box<[u8; 0x10000]>>,
 }
 
 impl<'e> Battle<'e> {
@@ -246,6 +248,7 @@ impl<'e> Battle<'e> {
             turns: 0,
             max_turns: 300,
             on_turn: None,
+            frozen: None,
         }
     }
 
@@ -272,6 +275,10 @@ impl<'e> Battle<'e> {
         self.ctl = Some(ctl);
         self.main_loop();
         self.flush();
+        // The battle as it was when the controller stopped it (the routine it stopped in ran on).
+        if let Some(m) = self.frozen.take() {
+            self.m = m;
+        }
         let ctl = self.ctl.take().expect("the controller");
         (self.stop.clone().unwrap_or(Stop::Ended), ctl)
     }
@@ -304,8 +311,14 @@ impl<'e> Battle<'e> {
         let Some(mut ctl) = self.ctl.take() else { return };
         let events = std::mem::take(&mut self.events);
         for ev in &events {
-            if !ctl.event(self, ev) && self.stop.is_none() {
+            // Once the battle is decided (or handed over), what the routine still does is not
+            // part of it.
+            if self.stop.is_some() {
+                break;
+            }
+            if !ctl.event(self, ev) {
                 self.stop = Some(Stop::Controller);
+                self.frozen = Some(self.m.clone());
             }
         }
         self.ctl = Some(ctl);

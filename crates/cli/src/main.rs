@@ -71,7 +71,7 @@ struct SetupArgs {
 enum Mode {
     Authentic,
     Ideal,
-    /// Crystal: every `Random` call returns the next value of a host stream (what the native
+    /// Red, Blue, Yellow, Crystal: every battle `Random` call returns the next value of a host stream (what the native
     /// engine is checked against; otherwise the same as ideal).
     Parity,
 }
@@ -109,7 +109,7 @@ struct RunArgs {
     /// state saved in battle; a state in front of the trainer has it measured.
     #[arg(long)]
     reset_seconds: Option<f64>,
-    /// Crystal: play battles on the native engine instead of the emulator (much faster; parity
+    /// Red, Blue, Yellow, Crystal (and Generation 4): play battles on the native engine instead of the emulator (much faster; parity
     /// RNG mode, which is ideal mode's statistics). Battles it does not cover yet are played on
     /// the emulator, the same battles.
     #[arg(long)]
@@ -170,7 +170,7 @@ enum Cmd {
         #[arg(long)]
         export_shuckie: Option<PathBuf>,
     },
-    /// Crystal: play battles both on the emulator (parity mode) and on the native engine from the
+    /// Red, Blue, Yellow, Crystal (and Generation 4): play battles both on the emulator (parity mode) and on the native engine from the
     /// same random stream, and report where they differ (PLAN-native-gen2.md).
     NativeCheck {
         #[command(flatten)]

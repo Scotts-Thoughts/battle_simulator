@@ -66,7 +66,7 @@ impl TestSpec {
             keep_log: true,
             turbo: self.turbo && !self.accurate_time && game.backend.turbo_supported(),
             accurate_time: self.accurate_time,
-            native: self.native && !self.accurate_time && game.generation() == 2,
+            native: self.native && !self.accurate_time && matches!(game.generation(), 1 | 2),
             ..Default::default()
         }
     }

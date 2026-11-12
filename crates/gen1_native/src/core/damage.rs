@@ -683,9 +683,40 @@ impl Battle<'_> {
         }
         self.res(s2, HAS_SUBSTITUTE_UP);
         self.note_status_change();
+        // HideSubstituteShowMonAnim with the turn flipped (the target's picture).
+        self.flip_turn();
+        self.hide_substitute_show_mon_anim();
+        self.flip_turn();
         let effect_at = if self.player_turn() { r.wPlayerMoveEffect } else { r.wEnemyMoveEffect };
         self.w(effect_at, 0);
         self.draw_huds();
+    }
+
+    /// What `HideSubstituteShowMonAnim` leaves outside the screen: unless the mon is minimized,
+    /// `AnimationFlashMonPic` redraws it through `ChangeMonPic`, which loads its base data
+    /// (`GetMonHeader`) and, for the player, `LoadMonBackPic` sets `wCurPartySpecies`.
+    pub(crate) fn hide_substitute_show_mon_anim(&mut self) {
+        let r = &self.e.ram;
+        let f = &self.e.effects_syms;
+        let minimized = if self.player_turn() { f.wPlayerMonMinimized.addr } else { f.wEnemyMonMinimized.addr };
+        if self.r(minimized) != 0 {
+            return;
+        }
+        let (player_sp, enemy_sp) = (self.r(r.wBattleMonSpecies), self.r(r.wEnemyMonSpecies));
+        self.w(f.wChangeMonPicPlayerTurnSpecies.addr, player_sp);
+        self.w(f.wChangeMonPicEnemyTurnSpecies.addr, enemy_sp);
+        let cur_party = self.e.faint_syms.wCurPartySpecies.addr;
+        if self.player_turn() {
+            self.w(r.wCurSpecies, player_sp);
+            self.get_mon_header();
+            // LoadMonBackPic, with wBattleMonSpecies2 set to the drawn species for the call.
+            self.w(cur_party, player_sp);
+        } else {
+            self.w(cur_party, enemy_sp);
+            self.w(r.wCurSpecies, enemy_sp);
+            self.w(f.wSpriteFlipped.addr, 0);
+            self.get_mon_header();
+        }
     }
 
     /// `PrintMoveFailureText`: a missed Jump Kick or Hi Jump Kick crashes for 1 HP (wDamage is

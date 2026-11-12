@@ -141,6 +141,9 @@ impl Battle<'_> {
                 }
                 P::AnimType => P::PlayAnim,
                 P::PlayAnim => {
+                    if self.bit(r.wPlayerBattleStatus2, HAS_SUBSTITUTE_UP) {
+                        self.hide_substitute_show_mon_anim();
+                    }
                     self.draw_player_hud();
                     P::MirrorCheck
                 }
@@ -313,6 +316,9 @@ impl Battle<'_> {
                     E::PlayAnim
                 }
                 E::PlayAnim => {
+                    if self.bit(r.wEnemyBattleStatus2, HAS_SUBSTITUTE_UP) {
+                        self.hide_substitute_show_mon_anim();
+                    }
                     self.draw_enemy_hud();
                     E::MirrorCheck
                 }

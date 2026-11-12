@@ -58,11 +58,11 @@ fn main() -> anyhow::Result<()> {
         trainers
             .par_iter()
             .enumerate()
-            .map(|(ti, t)| {
+            .map(|(_, t)| {
                 let name = format!("{}:{} {}", t.class, t.id, data.trainer_class_name(t.class));
                 let level = t.party.iter().map(|m| m.0).max().unwrap_or(10).saturating_add(3).min(100);
                 let mons: Vec<String> = if party == "random" {
-                    let mut s = 0x5eed_0000 + ti as u64 + first as u64 * 7919;
+                    let mut s = 0x5eed_0000 + ((t.class as u64) << 8 | t.id as u64);
                     let sp = species[(splitmix(&mut s) % species.len() as u64) as usize];
                     let mut ms: Vec<u8> = Vec::new();
                     while ms.len() < 4 {

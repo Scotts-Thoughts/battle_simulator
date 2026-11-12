@@ -1788,8 +1788,9 @@ impl App {
             ui.end_row();
             ui.label("RNG");
             ui.horizontal(|ui| {
-                // Crystal also has the native engine: much faster, with ideal mode's statistics.
-                let crystal = self.game.as_ref().is_some_and(|g| g.generation() == 2);
+                // Red, Blue, Yellow and Crystal also have the native engine: much faster, with
+                // ideal mode's statistics.
+                let crystal = self.game.as_ref().is_some_and(|g| matches!(g.generation(), 1 | 2));
                 if !crystal && self.mode == RngMode::Parity {
                     self.mode = RngMode::Ideal;
                 }

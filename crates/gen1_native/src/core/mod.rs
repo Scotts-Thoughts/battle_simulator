@@ -359,7 +359,8 @@ impl Battle<'_> {
             if self.r(r.wEnemyMonMoves + 1) == 0 && self.r(r.wEnemyDisabledMove) != 0 {
                 chosen = self.e.ids.STRUGGLE;
             } else {
-                if self.r(r.wEnemyMonMoves + 1) != 0 && self.r(r.wIsInBattle) != 1 {
+                // .atLeastTwoMovesAvailable (also reached with one move, not disabled).
+                if self.r(r.wIsInBattle) != 1 {
                     hl = self.ai_enemy_trainer_choose_moves();
                     if self.halted() {
                         return;

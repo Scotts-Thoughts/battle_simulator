@@ -167,7 +167,7 @@ pub(crate) fn ignored(name: &str) -> bool {
         "wVBlankSavedROMBank", "wTempPic", "wGBCPal", "wLastOBP", "wFBTileCounter", "wNumFBTiles", "wSubAnim",
         "wTileMapBackup", "wSurfingMinigame", "wcd6d", "wHoF", "wOaksAide", "wPlayerSpinInPlace", "wPlayerSpinWhileMoving",
         "wAnimatedObject", "wCurrentAnimatedObject", "wSerialPartyMonsPatchList", "wSlotMachine", "wChangeMonPic", "wUnusedNamePointer",
-        "wExpAmountGained", "wEvosMovesEnd", "wEvoDataBuffer", "wMoveData", "wPPUpCountAndMaxPP", "wBattleMenuCurrentPP",
+        "wExpAmountGained", "wPlayTime", "wSavedVolume", "wIgnoreInputCounter", "wAIItem", "wUsedItemOnWhichPokemon", "wEvosMovesEnd", "wEvoDataBuffer", "wMoveData", "wPPUpCountAndMaxPP", "wBattleMenuCurrentPP",
         // Rewritten before every read: the AI's scores and the yes/no box's saved tiles.
         "wBuffer",
         // The stack and what follows the boxes.
@@ -184,6 +184,11 @@ pub(crate) fn ignored(name: &str) -> bool {
 pub(crate) fn ignored_at(syms: &crystal::Symbols, addr: u16) -> bool {
     if addr >= 0xFF80 {
         return syms.get("hWhoseTurn").is_none_or(|s| s.addr != addr);
+    }
+    // wBuffer's 30 bytes, whatever their other names: the AI's scores and the yes/no box's saved
+    // screen tiles, each written before it is read.
+    if syms.get("wBuffer").is_some_and(|s| (s.addr..s.addr + 30).contains(&addr)) {
+        return true;
     }
     // Union bytes have many names: skip the byte when any of them is display or scratch, unless
     // one of them is battle state.
@@ -363,7 +368,18 @@ pub fn check_with(native: &Native, driver: &Driver, start: &Start, mask: &Mask, 
         }
     }
     if nat_calls.len() > emu_calls.len() {
-        return differ(0, format!("{} Random calls natively, {} in the game", nat_calls.len(), emu_calls.len()));
+        return differ(
+            0,
+            format!(
+                "{} Random calls natively, {} in the game (the game's run: {:?} in {} turns{}; native next: {})",
+                nat_calls.len(),
+                emu_calls.len(),
+                emu_rec.outcome,
+                emu_rec.turns,
+                emu_rec.stall_reason.as_deref().map(|s| format!(", {s}")).unwrap_or_default(),
+                nat_calls[emu_calls.len()]
+            ),
+        );
     }
     for (t, (a, b)) in emu_turns.iter().zip(nat_turns.iter()).enumerate() {
         let diffs = mask.diffs(syms, a, b, 12);

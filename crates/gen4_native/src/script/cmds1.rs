@@ -260,6 +260,20 @@ impl<'e> Battle<'e> {
                 // BTLSCR_ALL_BATTLERS and default: display only
             }
         }
+        // BattleController_EmitShowEncounter / EmitShowPokemon mark the shown battlers' party
+        // slots in battleParticipantMask.
+        let shown: Vec<i32> = match battler_in {
+            BTLSCR_PLAYER => (0..max_battlers).filter(|&i| !self.is_solo_enemy(i)).collect(),
+            BTLSCR_ENEMY => (0..max_battlers).filter(|&i| self.is_solo_enemy(i)).collect(),
+            BTLSCR_ATTACKER => vec![self.ctx.attacker],
+            BTLSCR_DEFENDER => vec![self.ctx.defender],
+            BTLSCR_SWITCHED_MON => vec![self.ctx.switched_mon],
+            _ => (0..max_battlers).collect(),
+        };
+        for b in shown {
+            let slot = self.ctx.selected_party_slot[b as usize & 3] as i32;
+            self.battle_system_get_battle_participant_mask(b, slot);
+        }
     }
 
     /// `BtlCmd_PokemonSlideIn` (battle_script.c:437).
@@ -445,7 +459,9 @@ impl<'e> Battle<'e> {
     /// `BtlCmd_PrintBufferedMessage` (battle_script.c:1505).
     pub(crate) fn btl_cmd_print_buffered_message(&mut self) -> bool {
         self.battle_script_iter(1);
-        // display: BattleController_EmitPrintMessage(&battleCtx->msgBuffer)
+        // BattleController_EmitPrintMessage(&battleCtx->msgBuffer) marks the message as a print
+        // command (the rest is display).
+        self.ctx.msg_buffer.command_code = BATTLE_COMMAND_PRINT_MESSAGE as u8;
         false
     }
 

@@ -265,12 +265,12 @@ impl Pokemon {
 
     /// The nickname (`MON_DATA_NICKNAME`), 11 characters.
     pub fn nickname(&self) -> [u16; 11] {
-        std::array::from_fn(|i| le16(&self.blocks, 64 + 2 * i))
+        std::array::from_fn(|i| if i == 10 { 0xFFFF } else { le16(&self.blocks, 64 + 2 * i) })
     }
 
     /// The original trainer's name (`MON_DATA_OT_NAME`), 8 characters.
     pub fn ot_name(&self) -> [u16; 8] {
-        std::array::from_fn(|i| le16(&self.blocks, 96 + 2 * i))
+        std::array::from_fn(|i| if i == 7 { 0xFFFF } else { le16(&self.blocks, 96 + 2 * i) })
     }
 
     /// `Pokemon_GetNature`.

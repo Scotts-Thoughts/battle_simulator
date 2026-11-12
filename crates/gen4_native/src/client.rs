@@ -133,15 +133,43 @@ impl<'e> Battle<'e> {
             let Some(req) = self.pending[battler] else { continue };
             self.pending[battler] = None;
             match req {
-                Request::Command => self.io_answer(battler as i32, PLAYER_INPUT_FIGHT),
-                Request::Move => match self.choose_move() {
-                    Some(c) => self.io_answer(battler as i32, c.slot as i32 + 1),
-                    None => {
-                        if self.stop.is_none() {
-                            self.stop = Some(native_core::Stop::Controller);
+                Request::Command => {
+                    // The strategy decides at the battle menu, as the emulator's driver does (a
+                    // move it then cannot pick, under Encore, is logged but not used).
+                    let c = self.choose_move();
+                    if std::env::var_os("GEN4_NATIVE_TRACE").is_some() {
+                        eprintln!("[native] turn {}: the player chooses {c:?}", self.turns);
+                    }
+                    match c {
+                        Some(c) => {
+                            self.player_choice = Some(c);
+                            self.io_answer(battler as i32, PLAYER_INPUT_FIGHT);
+                        }
+                        None => {
+                            if self.stop.is_none() {
+                                self.stop = Some(native_core::Stop::Controller);
+                            }
                         }
                     }
-                },
+                }
+                Request::Move => {
+                    let c = match self.player_choice.take() {
+                        Some(c) => Some(c),
+                        None => self.choose_move(),
+                    };
+                    match c {
+                        Some(c) => {
+                            self.io_answer(battler as i32, c.slot as i32 + 1);
+                            // Task_PlayerShowMoveSelectMenu's last step.
+                            self.bs.tail.catching_tutorial_low_hp = 1;
+                        }
+                        None => {
+                            if self.stop.is_none() {
+                                self.stop = Some(native_core::Stop::Controller);
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -157,6 +157,9 @@ pub struct Battle<'e> {
     pub stop: Option<Stop>,
     /// A request of the server the player's side has not answered yet (see `client.rs`).
     pub pending: [Option<crate::client::Request>; 4],
+    /// The player's choice for the turn, made at the battle menu (as the emulator's driver
+    /// decides there) and given when the move menu asks.
+    pub player_choice: Option<Choice>,
     /// HP as last seen, for the damage events.
     pub(crate) seen_hp: [i32; 2],
     pub(crate) seen_personality: [u32; 2],
@@ -180,6 +183,7 @@ impl<'e> Battle<'e> {
             on_turn: None,
             stop: None,
             pending: [None; 4],
+            player_choice: None,
             seen_hp,
             seen_personality,
         }
@@ -415,6 +419,11 @@ impl<'e> Battle<'e> {
 
     pub fn battle_system_get_trainer_item(&self, battler: i32, item_idx: i32) -> u16 {
         self.bs.trainers[battler as usize & 3].items[item_idx as usize & 3]
+    }
+
+    /// `BattleSystem_GetBattleParticipantMask` (it sets the bit).
+    pub fn battle_system_get_battle_participant_mask(&mut self, battler: i32, party_slot: i32) {
+        self.bs.tail.battle_participant_mask[battler as usize & 3] |= flag_index(party_slot) as u8;
     }
 
     pub fn battle_system_get_visited_contest_hall(&self) -> i32 {

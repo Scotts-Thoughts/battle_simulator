@@ -134,6 +134,8 @@ impl<'e> Battle<'e> {
     fn run_inner(&mut self) -> Stop {
         let mut last_turn_counter = None;
         let mut steps = 0u32;
+        let trace = std::env::var_os("GEN4_NATIVE_TRACE").is_some();
+        let mut foe_seen = u32::MAX;
         loop {
             if let Some(s) = self.stop.take() {
                 return s;
@@ -149,6 +151,9 @@ impl<'e> Battle<'e> {
                     hook(self);
                     self.on_turn = Some(hook);
                 }
+                if trace {
+                    eprintln!("[native] turn {} starts (draws {})", self.turns, self.draws);
+                }
                 self.emit(native_core::Event::TurnStart);
                 if let Some(s) = self.stop.take() {
                     return s;
@@ -158,8 +163,25 @@ impl<'e> Battle<'e> {
             if let Some(s) = self.stop.take() {
                 return s;
             }
+            let before = self.ctx.command;
+            if trace && before == BATTLE_CONTROL_COMMAND_SELECTION_INPUT {
+                eprintln!("[native]   selection states {:?} io {:?}/{:?} pending {:?}", self.ctx.cur_command_state, &self.ctx.io_buffer[0][..4], &self.ctx.io_buffer[1][..4], self.pending);
+            }
             self.battle_context_main();
             self.watch_hp();
+            // The enemy's controller has its command (FIGHT): its move, as the emulator's driver
+            // reads it then.
+            if foe_seen != self.turns
+                && (13..=14).contains(&self.ctx.cur_command_state[1])
+                && self.ctx.battler_actions[1][0] == BATTLE_CONTROL_FIGHT as u32
+            {
+                foe_seen = self.turns;
+                let mv = self.ctx.move_selected[1];
+                self.emit(native_core::Event::FoeChose { move_id: mv });
+            }
+            if trace && before != self.ctx.command {
+                eprintln!("[native] command {before} -> {} (total turns {}, draws {})", self.ctx.command, self.ctx.total_turns, self.draws);
+            }
             if self.ctx.command == BATTLE_CONTROL_END_WAIT || self.ctx.command == BATTLE_CONTROL_SCREEN_WIPE {
                 return Stop::Ended;
             }

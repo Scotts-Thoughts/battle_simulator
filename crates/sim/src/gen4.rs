@@ -699,6 +699,61 @@ impl Gen4 {
         t.party.iter().map(|m| format!("{} L{}", self.data.species_name(m.species), m.level)).collect::<Vec<_>>().join(", ")
     }
 
+    /// The battle as the strategy sees it, from memory `n` with the battle at `ptrs` (the native
+    /// engine serves its own memory through [`NdsMem`]).
+    pub fn state_at(&self, n: &impl NdsMem, ptrs: Option<BattlePtrs>) -> BattleState {
+        let st = ptrs.map(|p| Snapshot::read(n, p)).unwrap_or_default();
+        let w = st.field;
+        let weather = if w & field::RAIN != 0 {
+            WeatherKind::Rain
+        } else if w & field::SUNNY != 0 {
+            WeatherKind::Sun
+        } else if w & field::SANDSTORM != 0 {
+            WeatherKind::Sand
+        } else if w & field::HAIL != 0 {
+            WeatherKind::Hail
+        } else if w & field::FOG != 0 {
+            WeatherKind::Fog
+        } else {
+            WeatherKind::None
+        };
+        let weather_turns = match weather {
+            WeatherKind::None => 0,
+            WeatherKind::Fog => WEATHER_FOREVER,
+            _ if w & field::PERMANENT != 0 => WEATHER_FOREVER,
+            _ => st.weather_turns.min(WEATHER_FOREVER as u32 - 1) as u8,
+        };
+        let (hp, species) = match ptrs {
+            Some(p) => {
+                let party = battle_party(n, &self.addrs, p.bs, 1);
+                // The battler's live HP for its own slot (not while a switch is half done).
+                let hp = party
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        if i == st.foe_slot as usize && m.personality == st.mons[1].personality {
+                            st.mons[1].hp.clamp(0, u16::MAX as i32) as u16
+                        } else {
+                            m.hp
+                        }
+                    })
+                    .collect();
+                (hp, party.iter().map(|m| m.species).collect())
+            }
+            None => (vec![], vec![]),
+        };
+        BattleState {
+            me: self.side_state(&st, 0),
+            foe: self.side_state(&st, 1),
+            weather,
+            weather_turns,
+            foe_slot: st.foe_slot,
+            foe_party_hp: hp,
+            foe_party_species: species,
+            raw: Arc::new(st),
+        }
+    }
+
     fn fixture_builder<'e>(&'e self, nds: &'e mut Nds) -> FixtureBuilder<'e> {
         FixtureBuilder {
             nds,
@@ -1004,56 +1059,7 @@ impl Backend for Gen4 {
 
     fn state(&self, m: &dyn Machine) -> BattleState {
         let n = nds(m);
-        let st = self.read_state(n).unwrap_or_default();
-        let w = st.field;
-        let weather = if w & field::RAIN != 0 {
-            WeatherKind::Rain
-        } else if w & field::SUNNY != 0 {
-            WeatherKind::Sun
-        } else if w & field::SANDSTORM != 0 {
-            WeatherKind::Sand
-        } else if w & field::HAIL != 0 {
-            WeatherKind::Hail
-        } else if w & field::FOG != 0 {
-            WeatherKind::Fog
-        } else {
-            WeatherKind::None
-        };
-        let weather_turns = match weather {
-            WeatherKind::None => 0,
-            WeatherKind::Fog => WEATHER_FOREVER,
-            _ if w & field::PERMANENT != 0 => WEATHER_FOREVER,
-            _ => st.weather_turns.min(WEATHER_FOREVER as u32 - 1) as u8,
-        };
-        let (hp, species) = match self.ptrs(n) {
-            Some(p) => {
-                let party = battle_party(n, &self.addrs, p.bs, 1);
-                // The battler's live HP for its own slot (not while a switch is half done).
-                let hp = party
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| {
-                        if i == st.foe_slot as usize && m.personality == st.mons[1].personality {
-                            st.mons[1].hp.clamp(0, u16::MAX as i32) as u16
-                        } else {
-                            m.hp
-                        }
-                    })
-                    .collect();
-                (hp, party.iter().map(|m| m.species).collect())
-            }
-            None => (vec![], vec![]),
-        };
-        BattleState {
-            me: self.side_state(&st, 0),
-            foe: self.side_state(&st, 1),
-            weather,
-            weather_turns,
-            foe_slot: st.foe_slot,
-            foe_party_hp: hp,
-            foe_party_species: species,
-            raw: Arc::new(st),
-        }
+        self.state_at(n, self.ptrs(n))
     }
 
     fn battle_menu_press(&self, _cursor: u8) -> Buttons {

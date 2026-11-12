@@ -93,6 +93,7 @@ for f in files:
         continue
     text = p.read_text(encoding="utf-8", errors="replace")
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
     # Object-like #defines (one line, or continued).
     text_join = text.replace("\\\n", " ")
     for m in re.finditer(r"^\s*#define\s+([A-Za-z_]\w*)[ \t]+(.+)$", text_join, flags=re.M):

@@ -9,6 +9,9 @@
 //! NIDOKING:EARTHQUAKE,ICE BEAM,THUNDERBOLT,TOXIC:LEFTOVERS. Several, joined with `+`, make a
 //! party (each at the trainer's level).
 //!
+//! BATTLESIM_SWEEP_EDGES=1 draws boundary values half the time on both sides
+//! (`sim::native::gen2::boundary_rolls`).
+//!
 //! BATTLESIM_SWEEP_ROM=PATH sweeps another Crystal ROM (for example the cartridge,
 //! `originals/2-Crystal.gbc`) instead of the default build.
 
@@ -62,7 +65,8 @@ fn main() -> anyhow::Result<()> {
                     let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 1 };
                     let start = Start::of(&driver);
                     let m = sim::native::gen2::check_mask(&native, &driver, &[0])?;
-                    (0..runs).map(|i| sim::native::gen2::check(&native, &driver, &start, &m, i)).collect()
+                    let map = std::env::var_os("BATTLESIM_SWEEP_EDGES").map(|_| sim::native::gen2::boundary_rolls as fn(u8, u8) -> u8);
+                    (0..runs).map(|i| sim::native::gen2::check_with(&native, &driver, &start, &m, i, map)).collect()
                 })();
                 let r = res.map_err(|e| format!("{e:#}"));
                 match &r {

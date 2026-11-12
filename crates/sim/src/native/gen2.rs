@@ -101,17 +101,41 @@ pub fn run(native: &Native, driver: &Driver, start: &Start, index: u64) -> Resul
     run_with(native, driver, start, index, |_| {}).map(|(r, _)| r)
 }
 
+/// A map for [`check_with`]: half the values `Random` returns become one of the values the
+/// battle code compares with (0, 1, 255, the percentages' thresholds and their neighbours, the
+/// damage roll's 217), the other half stay as drawn. Boundary cases then come up every battle.
+pub fn boundary_rolls(value: u8, other: u8) -> u8 {
+    const EDGES: [u8; 32] = [
+        0, 1, 2, 0x18, 0x19, 0x1a, 0x32, 0x33, 0x34, 0x3f, 0x40, 0x41, 0x4c, 0x4d, 0x7f, 0x80, 0x81, 0x99, 0xb2, 0xb3,
+        0xbf, 0xc0, 0xcc, 0xcd, 0xd8, 0xd9, 0xda, 0xe5, 0xe6, 0xfd, 0xfe, 0xff,
+    ];
+    if other & 1 == 0 { EDGES[(other >> 1) as usize % EDGES.len()] } else { value }
+}
+
 /// [`run`], with a hook at the top of every turn, returning the battle's `Random` call log.
 pub fn run_with(
     native: &Native,
     driver: &Driver,
     start: &Start,
     index: u64,
+    on_turn: impl FnMut(&Battle) + 'static,
+) -> Result<(RunRecord, Vec<&'static str>), Unsupported> {
+    run_mapped(native, driver, start, index, None, on_turn)
+}
+
+/// [`run_with`], every `Random` value passed through `roll_map` (see [`boundary_rolls`]).
+pub fn run_mapped(
+    native: &Native,
+    driver: &Driver,
+    start: &Start,
+    index: u64,
+    roll_map: Option<fn(u8, u8) -> u8>,
     mut on_turn: impl FnMut(&Battle) + 'static,
 ) -> Result<(RunRecord, Vec<&'static str>), Unsupported> {
     let seed = stream_seed(driver.master_seed, index);
     let mut battle = Battle::new(&native.engine, &start.wram, &start.hram, seed);
     battle.max_turns = driver.config.max_turns;
+    battle.roll_map = roll_map;
     battle.log_random();
     battle.on_turn = Some(Box::new(move |b: &Battle| on_turn(b)));
     let recorder = Rc::new(RefCell::new(Recorder::new(native, driver, index)));
@@ -290,12 +314,25 @@ fn routine(name: &str) -> String {
 /// The emulator's run in parity mode: the record, its memory at each turn's start (the
 /// breakpoint at `BattleTurn`), and its `Random` callers.
 pub fn emulator_run(native: &Native, driver: &Driver, index: u64) -> Result<(RunRecord, Vec<TurnMemory>, Vec<String>)> {
+    emulator_run_mapped(native, driver, index, None)
+}
+
+/// [`emulator_run`], every `Random` value passed through `roll_map`.
+pub fn emulator_run_mapped(
+    native: &Native,
+    driver: &Driver,
+    index: u64,
+    roll_map: Option<fn(u8, u8) -> u8>,
+) -> Result<(RunRecord, Vec<TurnMemory>, Vec<String>)> {
     if driver.config.rng != RngMode::Parity {
         bail!("the comparison needs a parity-mode driver");
     }
     let mut m = driver.emulator();
     let e = m.as_any_mut().downcast_mut::<emu::Emulator>().expect("a Game Boy machine");
     e.set_random_override(Some(native.gen2.random_override(true)?));
+    if roll_map.is_some() {
+        e.set_random_options(emu::RandomOptions { roll_map, ..Default::default() });
+    }
     let bt = native.gen2.addrs.BattleTurn;
     e.set_breakpoints(vec![emu::Breakpoint { bank: bt.bank, addr: bt.addr }], 0x1d);
     let rec = driver.run(m.as_mut(), index, None);
@@ -323,14 +360,19 @@ pub fn attribute(syms: &crystal::Symbols, c: &emu::RandomCall) -> String {
 
 /// Compare run `index` played both ways.
 pub fn check(native: &Native, driver: &Driver, start: &Start, mask: &Mask, index: u64) -> Result<Checked> {
-    let (emu_rec, emu_turns, emu_calls) = emulator_run(native, driver, index)?;
+    check_with(native, driver, start, mask, index, None)
+}
+
+/// [`check`] with every `Random` value passed through `roll_map` on both sides.
+pub fn check_with(native: &Native, driver: &Driver, start: &Start, mask: &Mask, index: u64, roll_map: Option<fn(u8, u8) -> u8>) -> Result<Checked> {
+    let (emu_rec, emu_turns, emu_calls) = emulator_run_mapped(native, driver, index, roll_map)?;
     let native_turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::<TurnMemory>::new()));
     let sink = native_turns.clone();
     let hook = move |b: &Battle| {
         let m = b.memory();
         sink.lock().unwrap().push(TurnMemory { wram: m[0xC000..0xE000].to_vec(), hram: m[0xFF80..0xFFFF].to_vec() });
     };
-    let (nat_rec, nat_calls, unsupported) = match run_with(native, driver, start, index, hook) {
+    let (nat_rec, nat_calls, unsupported) = match run_mapped(native, driver, start, index, roll_map, hook) {
         Ok((rec, calls)) => (Some(rec), calls, None),
         Err(Unsupported(why, calls)) => (None, calls, Some(why)),
     };

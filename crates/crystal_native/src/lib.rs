@@ -164,6 +164,9 @@ pub struct Battle<'e> {
     /// Turns begun (the top of `BattleTurn` reached).
     pub turns: u32,
     pub max_turns: u32,
+    /// Pass each value `Random` returns through this, with the stream's second byte (test
+    /// streams that favour boundary values; the emulator's `RandomOptions::roll_map` the same).
+    pub roll_map: Option<fn(u8, u8) -> u8>,
     /// Called at the top of every turn with the battle's memory (for `native-check`).
     pub on_turn: Option<Box<dyn FnMut(&Battle) + 'e>>,
 }
@@ -190,6 +193,7 @@ impl<'e> Battle<'e> {
             ctl: None,
             turns: 0,
             max_turns: 300,
+            roll_map: None,
             on_turn: None,
         }
     }
@@ -273,7 +277,10 @@ impl<'e> Battle<'e> {
     /// The game's `Random` (parity mode): the next value of the stream in `hRandomSub` (returned)
     /// and `hRandomAdd`. `from` names the routine that called it, for `native-check`.
     pub(crate) fn random(&mut self, from: &'static str) -> u8 {
-        let (sub, add) = emu::parity_draw(&mut self.rng);
+        let (mut sub, add) = emu::parity_draw(&mut self.rng);
+        if let Some(f) = self.roll_map {
+            sub = f(sub, add);
+        }
         let r = &self.e.ram;
         self.m[r.hRandomAdd as usize] = add;
         self.m[r.hRandomSub as usize] = sub;

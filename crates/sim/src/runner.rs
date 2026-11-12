@@ -146,7 +146,9 @@ impl Runner<'_> {
         if !d.config.native || d.config.accurate_time || !crate::native::Native::supports(d.game) {
             return None;
         }
-        if d.config.rng != crate::driver::RngMode::Parity {
+        // Generation 4's parity mode is authentic mode (its battle RNG is a seeded stream).
+        let same_battles = d.config.rng == crate::driver::RngMode::Parity || (d.game.generation() == 4 && d.config.rng == crate::driver::RngMode::Authentic);
+        if !same_battles {
             // A battle handed to the emulator must be the same battle: that needs parity mode.
             eprintln!("the native engine needs the parity RNG mode; playing on the emulator");
             return None;

@@ -766,6 +766,35 @@ the ROM. It does not draw, play sound or wait for frames.
   3 minutes on 8 threads (turn 1 exact; turn 2's damage roll and added effect could not both be
   matched).
 
+## The native engine (Platinum, HeartGold, SoulSilver)
+
+`crates/gen4_native` is Generation 4's battle engine in Rust, a line-by-line port of the
+pokeplatinum decompilation's battle server, battle library, battle script commands and trainer
+AI (PLAN-native-gen1-4.md, *Gen 4 results*). Its state is the game's own `BattleContext`, byte for
+byte, plus the battle's parties and the `BattleSystem` fields the battle reads, taken from the
+emulator's snapshot at the top of turn 1; the move, sub- and effect scripts and the AI script are
+read from the ROM and interpreted. Generation 4's battle has its own random number generator,
+seeded once (the simulator seeds it, and Quick Claw's first rolls, per run) and moved only by the
+battle, so a native battle is the very battle the emulator plays in authentic mode from the same
+seed, draw for draw: the native engine's odds are authentic mode's, and a native run's replay is
+simply the emulator's run of the same seed.
+
+- **How to use it:** `run --native` (`native-check` to compare). Platinum (the stp build and the
+  cartridge), HeartGold and SoulSilver (likewise). Single trainer battles; double battles, the
+  player's own switching, catching and a few moves and items the game itself leaves undefined
+  (Weather Ball's type with no weather, Chatter without a recorded cry) are played on the
+  emulator, the same battle.
+- **Speed:** a one-turn battle about 23,000 a second on one thread; an 8-turn battle against Roark
+  about 1,700 a second on one thread and 6,700 on four (the emulator: 0.63 a second on four,
+  about 10,000 times slower).
+- **Checked against the game:** at every turn start the battle context, the battle LCG and the
+  rest of the `BattleSystem` fields, and both parties (decrypted) must be the emulator's, and each
+  turn's moves and hits the same. Every single trainer in Platinum, two battles each: 1,795 of
+  1,798 the same, 3 handed over, none different. Thunder: 69.9% (69.3–70.5) over 20,000 battles,
+  the game's 70.0%. Monferno against Roark, 2,000 battles with the same seed on the emulator in
+  authentic mode and natively: all 2,000 the same (66.5%). `cargo test --release --workspace
+  --test native_gen4` checks a few battles.
+
 ## Verification
 
 - Unit tests: symbol parsing (`.sym` and GBA symbol lists), the charmaps, ROM tables, the Pokémon

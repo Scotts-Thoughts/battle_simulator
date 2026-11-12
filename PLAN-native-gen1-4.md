@@ -294,6 +294,105 @@ emulator when the player has another Pokémon (`OfferSwitch` is not ported); `pr
 Set style unless `--no-fast`, so this only matters with `--no-fast`. A vanilla battery save and
 `--accurate-time` resets on the cartridge were not tried (no vanilla `.sav` here).
 
+## Gen 4 results
+
+Platinum (stp v6 and the cartridge), HeartGold v6 and SoulSilver (cartridge) play natively
+(2026-11-11/12, branch `native-gen1-4`). The varied-party Platinum sweep and a full HeartGold
+sweep were still running when this was written; see the report for their final numbers.
+
+**How it was built.** `crates/gen4_native` is a line-by-line port of pokeplatinum's
+`battle_controller_player.c` (the server, 45 states), `battle_lib.c`, `battle_script.c` (223
+battle script commands) and `trainer_ai.c` (the AI interpreter's 109 commands, item use and
+switching): about 25,000 lines of Rust, ported in parallel by seven agents, each owning one part,
+on a framework written first:
+
+- `ctx.rs`: `BattleContext` (0x3158 bytes), `BattleMon`, `MoveEffectsData`, `AIContext` (with its
+  copy of the move table) and the flag structs as `#[repr(C)]` Rust structs, offsets asserted at
+  compile time against the simulator's own (`gen4::addrs`). C bitfields are their storage word
+  with a getter and setter each. Importing is one copy of the snapshot's bytes; comparing is a
+  byte comparison.
+- `battle.rs`: the `BattleSystem` fields the battle reads (battle type, trainers, the player's
+  `TrainerInfo`, options, and 0x23FC–0x2484 including the LCG at 0x2448), the parties (decrypted
+  on import; compared decrypted, so the cartridges' encryption and checksum need not be redone),
+  the LCG (`rand_next("<C function>")`, every draw tagged), `unsupported()` (a panic caught by the
+  run loop: the battle is handed to the emulator), and the server loop (`BattleContext_Main`).
+- `client.rs`: what the clients answer when the server asks (`battle_display.c`'s tasks): the AI
+  at once (`TrainerAI_PickCommand`, `TrainerAI_Main`, the post-KO switch-in), the player at the
+  next server step, as a frame later in the game. The strategy decides at the battle menu, as the
+  emulator's driver does (under Encore its choice is logged and not used).
+- Scripts: the move, sub- and effect script NARCs and the AI script (`gTrainerAITable`) are read
+  from the ROM and interpreted; the command tables are built per game by name.
+- Generated: `consts.rs` (every decomp constant under its C name, `tools/gen_consts.py`), the
+  stubs every part started from (`tools/gen_stubs.py`, one per C function, so each part compiled
+  alone), the dispatch tables (`tools/gen_tables.py`).
+
+`sim::native::gen4` builds the ROM data, starts each run from the snapshot with the seed and the
+four Quick Claw rolls `Gen4::seed` writes (`Rng::for_run`), lets the strategy read the battle
+through the backend's own reader (`Gen4::state_at` over the engine's memory) and plays it.
+
+**The random numbers.** Nothing to inject: authentic mode on Generation 4 writes the seed once,
+and the battle LCG moves only on battle logic, so the native battle and the emulator's authentic
+battle of the same (seed, index) are the same battle. Parity mode on Generation 4 is authentic
+mode; the runner plays both natively. Ideal mode cannot be matched (it reseeds every frame).
+
+**native-check** (`sim::native::gen4::check`, the CLI's `native-check`). melonDS has no
+execution hook, so instead of a call log the check compares, at the first frame of every turn
+(the server about to start, or just starting, command selection): the whole `BattleContext`
+(masked: client I/O buffers, the selection states, two heap pointers, wait counters, and the two
+stack bytes the AI's bag answer leaves in `battlerActions[b][2]`), the `BattleSystem` fields
+including the LCG state (masked: display, link and recording fields), and both parties; then the
+turn logs (moves, every hit's damage, crit and move) and the result. A difference is reported
+with the field's name and the native draws of the turn before, by C function.
+
+**Results.**
+
+| Check | Battles | Same | Handed over | Different |
+|---|---|---|---|---|
+| Platinum v6, every single trainer (899), Staraptor 3 levels above the trainer's best, `default: best`, 2 each | 1,798 | 1,795 | 3 | 0 |
+| Platinum v6, every single trainer, 8 parties in turn (Gengar, Scizor, Blissey, Gyarados, Alakazam, Machamp, Skarmory, Infernape + Luxray; Leftovers, Choice Band, Focus Sash, Lum Berry, Life Orb, Quick Claw, Shed Shell, Expert Belt), 2 each: first 338 trainers (running) | 676 | 660 | 16 | 0 |
+| Platinum cartridge, 4 trainers incl. Roark, 2 each | 8 | 8 | 0 | 0 |
+| HeartGold v6, 6 trainers, 2 each | 12 | 12 | 0 | 0 |
+| SoulSilver cartridge, 12 trainers, 2 each | 24 | 24 | 0 | 0 |
+| `cargo test --release --workspace --test native_gen4` (Youngster Michael, Roark) | 6 | 6 | 0 | 0 |
+
+- Handed over: a division by zero the C does (`BtlCmd_CalcExpGain` when the last knockout also
+  fells the player: no party member gains experience; the ARM runtime's result is not modelled),
+  Chatter without a recorded cry, the player's own party menu (U-turn).
+- Fixed on the way (all in the glue, none in the ported logic): the participant mask the Show*
+  emits set, the move menu's tutorial flag, the print command's message code, the name
+  terminators `Pokemon_GetValue` writes, `FlagIndex` for negative indices, the enemy's move logged
+  when the AI picks it, and the win taken at the game's verdict (Generation 4's driver
+  `waits_for_verdict`: experience, level-ups and Aftermath after the last knockout count; the
+  shared recorder now honours it).
+- **Thunder:** 69.9% (69.3–70.5) natively over 20,000 battles; the game's odds 70.0%.
+- **Win rates, native vs emulator:** Monferno L14 vs Roark, `default: best`, seed 5, 2,000 battles
+  each: emulator (authentic mode, 4 threads, 53 minutes) 66.5% (64.4–68.5), native 66.5%
+  (64.4–68.5), and every one of the 2,000 records the same (outcome, turns, HP left, foe). On
+  Generation 4 that is the expected result, not just overlapping intervals: they are the same
+  battles. Over 10,000 battles natively: 67.0% (66.0–67.9).
+- **Speed** (this PC): a one-turn battle 23,000/s on one thread; Roark, 8 turns: 1,700/s on one
+  thread, 6,700/s on four. The emulator: 0.6/s on four (4,540 frames a battle): about 10,000 times
+  faster.
+- **Coverage:** the sweep counts the battle and AI commands the native battles ran (printed at
+  its end), to list what no battle has exercised yet.
+
+**HeartGold/SoulSilver.** A gate came first: HG's battle commands, library and server compared
+function by function with Platinum's, its assembled AI with Platinum's compiled AI (133 of 134
+functions byte-identical), and both games' battle and AI scripts disassembled and diffed. Same
+RNG calls in the same order everywhere; the differences the engine now switches on:
+two commands inserted before End (`BtlCmd_222`, a mid-battle trainer message check; `BtlCmd_223`,
+a fade), a server state inserted at 21 (the Bug-Catching Contest; the engine runs on Platinum's
+numbers and converts the context's state fields on import), obedience by Johto + Kanto badges
+(20 with one, 30 with two, 50 with the Fog Badge, 70 with the Mineral Badge), the overworld
+weather numbering, `TrainerAI_ShouldUseItem` (no `+1` in the slot gate; stops at the first item),
+and the mood change on a level-up. The "acid rain" weather glitch is in both (the Pursuit
+subscript is identical). The `LCRandom` in stp-pokeheartgold's `overlay_12_02266024.s` is the
+party-gauge wobble (display, global LCRNG). Not ported (they run after the battle is decided):
+HG's prize table search, money to Mom, its Pickup tables.
+
+**Open.** The app's *native* choice is still Crystal's only (`gui/library.rs`); the command line
+plays Generation 4 natively. Double battles hand over. A full HeartGold sweep was not run.
+
 ## 5. Review
 
 The plan was reviewed independently on 2026-11-11 against the decomps and the simulator's code.

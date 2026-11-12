@@ -827,6 +827,43 @@ simply the emulator's run of the same seed.
   authentic mode and natively: all 2,000 the same (66.5%). `cargo test --release --workspace
   --test native_gen4` checks a few battles.
 
+## The native engine (Emerald, FireRed)
+
+`crates/gen3_native` is Generation 3's battle engine in Rust, a statement-by-statement port of the
+decompilations' battle files (`battle_main.c`, `battle_util.c`, `battle_script_commands.c`, the
+AI's two files, the controllers' logic and the battle parts of `pokemon.c`), Emerald and FireRed in
+one code base with the games' differences switched on the game (PLAN-native-gen1-4.md, *Gen 3
+results*). It runs on a byte image of the game's own EWRAM and IWRAM, taken from the emulator's
+snapshot at the top of turn 1, with every struct and global reached through accessors generated
+from the decomps' headers (both games' layouts); the battle scripts, AI scripts and data tables
+are read from the ROM, and the command and callback tables are the ROM's own, resolved by name.
+
+Generation 3 has one random number generator, which the game also advances twice a frame
+(VBlank) and in some animations, so a battle depends on frame timing. Parity mode removes that:
+a hook on `Random`'s load of its state gives every call from the battle logic (the functions of
+the battle files, by symbol) the next value of a stream, and leaves the frame's calls alone; the
+native engine draws the same stream. The same parity stream with different waits at the menus
+gives the same battle on the emulator (`gen3_parity_gate`).
+
+- **How to use it:** `run --native` (parity mode; `native-check` to compare). Emerald and FireRed,
+  the stp builds and the cartridges. Single trainer battles; double battles, the player's party
+  menu and bag, catching, link and Frontier battles, FireRed's tutorial, Old Man and Pokédude
+  battles are played on the emulator, the same battle.
+- **Speed:** a one-turn battle about 8,750 a second on one thread; a 15-turn battle against
+  Roxanne 374 a second on one thread and 1,437 on four (the emulator: 1.24 a second on four,
+  about 1,150 times slower).
+- **Checked against the game:** the battle-logic `Random` callers call by call, and at every
+  turn start the battle's variables, its heap blocks and both parties byte for byte (display state
+  masked), then each turn's moves and hits. Every single trainer (a Pokémon 3 levels above their
+  best): Emerald 1,553 of 1,554 battles the same (stp, 2 each), 776 of 777 with eight other parties
+  in turn, 777 of 777 with boundary-heavy random streams, 776 of 777 on the cartridge; FireRed
+  1,417 of 1,418, 708 of 709 with the eight parties (one recorder difference, fixed), 709 of 709
+  with boundary streams, 709 of 709 on the cartridge. The rest were handed over (a division by
+  zero the game does), none different. Thunder: 69.9% (69.3–70.4) over 20,000 battles, the
+  game's 70.0%. Combusken against Roxanne: 82.8% (82.2–83.3) natively over 20,000 battles,
+  84.1% (82.4–85.6) on the emulator in ideal mode over 2,000. `cargo test --release --workspace
+  --test native_gen3` checks a few battles of each game.
+
 ## Verification
 
 - Unit tests: symbol parsing (`.sym` and GBA symbol lists), the charmaps, ROM tables, the Pokémon

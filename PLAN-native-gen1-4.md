@@ -498,6 +498,139 @@ a Shift-style switch) and catching hand over. HeartGold's prize table, money to 
 tables run after the verdict and are not ported; `replay --native --export-shuckie` on
 Generation 4 was not tried (a native battle's replay is the emulator's run of the same seed).
 
+## Gen 3 results
+
+Emerald and FireRed, the stp v1.6.0 builds and the cartridges, play natively (2026-11-12, branch
+`native-gen1-4`).
+
+**Parity mode and the timing gate (1.1).** The hook sits on `Random+2`, the `ldr r1, [r2]` that
+loads `gRngValue` (checked in all four ROMs), as a new shim hook kind (`HOOK_PARITY`): when the
+return address lies in one of the battle-logic functions, `gRngValue` is replaced with the next
+value of the run's SplitMix64 stream (the hook RNG, so the stream is `stream_seed(master, index)`
+as in Crystal) and the call logged; any other caller keeps the LCG and is only counted. The
+whitelist is generated (`gen3_native/tools/gen_callers.py`): every function the object files
+`battle_main.o`, `battle_util.o`, `battle_script_commands.o`, `battle_util2.o`,
+`battle_controllers.o`, the player's and opponent's controllers, `battle_ai_*.o` and `pokemon.o`
+define in the stp and pret builds, minus `VBlankCB_Battle` (in `battle_main.c`, the frame's call);
+the simulator turns the names into address ranges with the build's symbols. `gRngValue` (and
+Emerald's `sRandCount`) are masked in comparisons. The first real-battle log of every caller
+showed the battle functions and only `VBlankIntr`/`VBlankCB_Battle` outside them (no raindrop
+calls appeared in FireRed with animations off, even under Rain Dance). Gate (`gen3_parity_gate`,
+the emulator alone): the same stream with waits of 0, 120 and 37 frames at the menus gives the
+same battle-logic calls (caller and value, in order) and the same records: Emerald stp 6/6,
+FireRed stp 6/6 (and 6/6 with Rain Dance), both cartridges 4/4.
+
+**The Emerald/FireRed diff gate (2.3).** Done before FireRed's port, with a script that extracts
+every function of the battle files of both games (and the helpers the port uses), normalises the
+renames, and diffs; every function still differing was reviewed by hand. 1,007 function pairs: 651
+identical after normalisation, 356 reviewed: **44 change normal trainer battles**, 45 only special
+battle types, 267 no behaviour change; 171 functions only in Emerald (Frontier, TV, recorded
+battles, Wally), about 9 genuinely FireRed-only pieces (Poké Flute, Safari bait and rock, the
+Ghost/Old Man/Pokédude branches, FireRed's AI commands). The `Random()` differences in normal
+battles: the AI's tie-break (FireRed does not skip empty slots and tests `<` before `==`: same
+draw, other modulus and candidates); FireRed's broken `if_has_move_with_effect` on the target
+(changes which later AI draws happen); `Cmd_seteffectwithchance` `<=`; Pokérus at the battle's end
+(FireRed draws none); Focus Punch disobedience; the doubles Struggle target. Confirmed from the
+review list: the crit roll's order (same in normal battles), the first-battle/Pokédude accuracy
+skip, Destiny Bond and the Truant hack cleared on switch-in only in Emerald, Amulet Coin's side,
+King's Rock's parameter (FireRed reads battler 0's), Future Sight's side flag (never set in
+FireRed), CHECK_FIELD_EXCEPT_BATTLER's order, the AI's memory (never cleared in FireRed), the
+AI's switch-in slot (by flank in FireRed), the Ghost battle's weather damage. Corrected: Roar draws
+the same in both; the escape-prevention clearing and Focus Punch's obedience check are identical;
+SetMoveEffect's leftover effect byte has no reachable effect (its Sticky Hold branch does). Found
+besides: the battle-type bits 15–19 mean different battles in the two games (FireRed's Ghost,
+Pokédude, scripted wild, legendary, Trainer Tower; Emerald's two opponents and Frontier
+facilities), FireRed's action-selection states and canceller stages are numbered differently
+(`CANCELLER_GHOST`), and the badge flags, friendship events, `VARIOUS_*` numbers and save-block
+offsets differ. stp FireRed vs pret FireRed: 24 functions differ, only plain party storage, the
+Pickup TM10 flag and the blackout counter change a battle.
+
+**How it was built.** `crates/gen3_native`, a statement-by-statement port of both games' battle
+files, about 30,000 lines of Rust, by eight agents on a framework written first, then four more
+for FireRed's differences:
+
+- A **byte image** of EWRAM and IWRAM (from the snapshot) and the ROM, by bus address
+  (`mem.rs`); battle scripts' pointer operands are real addresses, so `setbyte`-like commands and
+  the AI's pointer reads need no translation.
+- **Generated layouts** (`tools/gen_layout.py`): the decomps' headers compiled with
+  `arm-none-eabi-gcc -g -mstructure-size-boundary=32` (agbcc pads every struct to 4 bytes), the
+  DWARF read back, one handle type per struct with an accessor per field (both games' fields; each
+  game's offsets; a field one game lacks hands the battle over), and every global. Checked against
+  the simulator's known offsets and the symbols' sizes.
+- **Generated constants** (`tools/gen_consts.py`): values the games disagree on live only in
+  `consts::emerald` / `consts::firered`.
+- **Dispatch by name**: the ROM's `gBattleScriptingCommandsTable`, `sBattleAICmdTable`, the
+  turn-action and end-turn tables and every `gBattleMainFunc` value are mapped to the ports through
+  the symbols (`tools/gen_stubs.py` generated a stub per C function and the registry); pret's newer
+  names for the cartridge's symbols are aliased (`rom::RENAMES`).
+- **Controllers natively** (`ctrl.rs`): the commands the battle sends each battler are carried out
+  at once (party data in and out, experience, the AI's and the strategy's choices, the replies);
+  display commands just complete. The player answers the action menu only after the AI has chosen,
+  as the game's frames order it (that showed in `gPotentialItemEffectBattler`).
+- Every draw is tagged with its C function; `unsupported()` hands a battle to the emulator.
+
+`sim::native::gen3` builds the start from the snapshot (doubles refused), writes turn 1's Quick
+Claw roll as `Gen3::seed` does, and plays. **native-check** compares, call by call, the
+battle-logic `Random` callers (the emulator's by return address, names normalised to the stp
+builds'), at every turn start the battle files' variables, the battle's heap blocks
+(`gBattleStruct` and what `gBattleResources` points at) and both parties (raw: the cartridges'
+encryption and checksums included), masking display state, timing noise and the switch-in's two
+stack bytes (`gBattleMons[].unknown` and the nickname's tail come from an uninitialised local in
+the controller), then the turn logs and the result.
+
+**Results** (`native_sweep_gen3`, every single trainer with a Pokémon 3 levels above their best):
+
+| Check | Battles | Same | Handed over | Different |
+|---|---|---|---|---|
+| Emerald v1.6.0, every single trainer (777), Swampert, `default: best`, 2 each | 1,554 | 1,553 | 1 | 0 |
+| Emerald v1.6.0, 8 parties in turn (Gengar, Blissey, Gyarados, Alakazam, Machamp, Skarmory, Blaziken, Jolteon + Snorlax; King's Rock, Leftovers, Chesto Berry, TwistedSpoon, Quick Claw, Shell Bell, Salac Berry, BrightPowder), 1 each | 777 | 776 | 1 | 0 |
+| Emerald v1.6.0, boundary-heavy streams (`BATTLESIM_SWEEP_EDGES`), 1 each | 777 | 777 | 0 | 0 |
+| Emerald cartridge, the 8 parties, 1 each | 777 | 776 | 1 | 0 |
+| FireRed v1.6.0, every single trainer (709), Venusaur, 2 each | 1,418 | 1,417 | 1 | 0 |
+| FireRed v1.6.0, the 8 parties, 1 each | 709 | 708 | 0 | 1, then 0 |
+| FireRed v1.6.0, boundary-heavy streams, 1 each | 709 | 709 | 0 | 0 |
+| FireRed cartridge, the 8 parties, 1 each | 709 | 709 | 0 | 0 |
+| `cargo test --release --workspace --test native_gen3` (Roxanne, Wattson, Brock, Misty) | 8 | 8 | 0 | 0 |
+
+Before the full sweeps, a first Emerald sweep (777 trainers, 1 each) gave 745 the same and 32
+different, all one byte (`gPotentialItemEffectBattler` after a Protect turn): the ordering fix
+below. The boundary streams make half of all `Random()` values one of 50 edges (0–3, 0xFFFF,
+0xFF/0x100, 0x7FFF/0x8000, the `% 100` and `% 16` thresholds and their neighbours), on both sides
+(`emu::gba::parity_state`, the shim's identical arithmetic).
+
+- Handed over: only a division by zero the C does (`Cmd_getexp` when the last knockout also fells
+  the player: no Pokémon earns experience), as in Generation 4.
+- Fixed on the way: the accuracy table's 4-byte entries (agbcc's padding), the recorded-battle
+  bookkeeping every battle runs (`RecordedBattle_CheckMovesetChanges` in playback mode,
+  `RecordedBattle_BufferNewBattlerData`), registry entries the stub generator missed (comments
+  after a signature), `SPECIES_EGG` off by one, the player's answer before the AI's, and the
+  recorder taking a switch-in's HP change for a hit (FireRed, Jolteon + Snorlax party).
+- Coverage: Emerald 180 of 250 battle commands and 57 of 99 AI commands ran (the varied sweep;
+  165 and 56 with Swampert); FireRed 171 of 249 and 52 of 94. The sweep prints the ones that never
+  ran (catching, link, rarer moves: Metronome, Transform, Mimic, Sketch, Beat Up, Snatch...):
+  checked by reading only.
+- **Thunder:** 69.9% (69.3–70.4) natively over 20,000 battles (Jolteon against a Poochyena,
+  28,631 Thunders); the game's odds 70.0% (70.02% with `Random() % 100`).
+- **Win rates, native vs emulator:** Combusken L16 (Ember, Peck, Scratch, Growl, Oran Berry) vs
+  Roxanne, `default: best`, seed 5: natively 82.8% (82.2–83.3) over 20,000 battles (parity
+  streams), on the emulator in ideal mode 84.1% (82.4–85.6) over 2,000 (4 threads): the intervals
+  overlap. (Parity mode is the same battles natively and on the emulator; ideal mode is the
+  independent reference.)
+- **Speed** (this PC): a one-turn battle (Jolteon vs Poochyena, 1.4 turns) 8,750 a second on one
+  thread; Combusken vs Roxanne (15.3 turns) 374 a second on one thread, 1,437 on four. The
+  emulator: 1.24 a second on four (8,770 frames a battle): about 1,150 times faster. Slower per
+  turn than Generation 4: the game's message and pause waits (`Cmd_waitmessage`, `Cmd_pause`)
+  are played step by step as the C has them, each step a pass of the main loop, and every run
+  copies the whole 288 KB of EWRAM and IWRAM (room for an optimisation: skip the waits' empty
+  steps, copy only the touched pages).
+
+**Open.** The app's *native* choice is still Crystal's only (`gui/library.rs`); the command line
+plays Generation 3 natively. Double battles, the player's party menu and bag, catching, link,
+Frontier, and FireRed's tutorial, Old Man and Pokédude battles hand over. `replay --native
+--export-shuckie` on Generation 3 was not tried. A cartridge battery save (the Shift style) was
+not tried: the fixtures come from new games, and the engine answers the Shift-style "switch?"
+prompt no, as the driver does (`Cmd_yesnobox`).
+
 ## 5. Review
 
 The plan was reviewed independently on 2026-11-11 against the decomps and the simulator's code.

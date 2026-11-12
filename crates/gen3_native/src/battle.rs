@@ -82,7 +82,7 @@ pub struct Battle<'e> {
     pub player_choice: Option<Choice>,
     /// Main-loop steps so far.
     pub steps: u64,
-    seen: Option<(u16, u16, u16)>,
+    seen: Option<(u16, u16, u16, u32)>,
     seen_foe_move: u16,
     verdict_seen: bool,
     /// `GEN3_NATIVE_TRACE` is set: log every step, command and draw.
@@ -442,7 +442,11 @@ impl<'e> Battle<'e> {
         let my_hp = self.get(self.battle_mons(0).hp());
         let foe_hp = self.get(self.battle_mons(1).hp());
         let foe_slot = self.get(self.battler_party_indexes(1));
-        if let Some((pm, ps, pf)) = self.seen {
+        // A switch-in changes the slot first and the Pokémon's data a step later: HP is compared
+        // for the same Pokémon only (the emulator's driver waits for a steady reading).
+        let foe_pid = self.get(self.battle_mons(1).personality());
+        if let Some((pm, ps, pf, pp)) = self.seen {
+            let ps = if pp == foe_pid { ps } else { u16::MAX - 1 };
             let by_me = self.get(self.battler_attacker()) == 0;
             let mv = self.get(self.current_move());
             let damage = (self.get(self.battle_move_damage()) as i32).clamp(0, u16::MAX as i32) as u16;
@@ -460,11 +464,11 @@ impl<'e> Battle<'e> {
                 self.emit(Event::Damage { on_player: false, amount: dmg, hp_after: foe_hp, by_move: if attack { mv } else { 0 }, crit: attack && crit });
             } else if ps == foe_slot && foe_hp > pf {
                 self.emit(Event::Heal { on_player: false, hp_after: foe_hp });
-            } else if ps != foe_slot {
+            } else if ps != foe_slot && ps != u16::MAX - 1 {
                 self.emit(Event::FoeSentOut { slot: foe_slot as u8 });
             }
         }
-        self.seen = Some((my_hp, foe_slot, foe_hp));
+        self.seen = Some((my_hp, foe_slot, foe_hp, foe_pid));
         // The enemy's move once its choice is taken in (`Gen3::foe_choice`).
         let fm = self.get(self.chosen_move_by_battler(1));
         if fm != self.seen_foe_move {

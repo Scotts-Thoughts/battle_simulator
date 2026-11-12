@@ -1870,7 +1870,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "melonds-rs"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cc",
 ]
@@ -3066,7 +3066,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "supershuckie-replay-recorder"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "blake3",
  "jpeg-encoder",

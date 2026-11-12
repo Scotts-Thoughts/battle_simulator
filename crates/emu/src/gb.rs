@@ -354,10 +354,36 @@ pub struct Emulator {
 /// in 8 MiHz ticks, so a lost vblank cannot hang the caller).
 const TICKS_PER_FRAME: u64 = 70224 * 2;
 
+/// The value Super Shuckie seeds SameBoy's random generator with right before every hard reset
+/// (`RESET_RANDOM_SEED` in `supershuckie-core/src/emulator/game_boy_color.rs`), so a reset fills
+/// RAM with the same garbage live, in a replay's `ResetConsole`, and here.
+pub const RESET_RANDOM_SEED: u64 = 0x5375_7065_7253_6875;
+
+/// SameBoy keeps one random generator for the whole process, and creating or resetting a console
+/// draws from it. Seeding and drawing must not interleave between threads.
+static SAMEBOY_RANDOM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Emulator {
     /// A fresh emulator with `rom` inserted, configured like Super Shuckie's Game Boy Color core.
     pub fn new(rom: &[u8], boot_rom: &[u8]) -> Emulator {
         Self::with_model(rom, boot_rom, MODEL)
+    }
+
+    /// [`Emulator::with_model`] with the power-on RAM filled from [`RESET_RANDOM_SEED`], so every
+    /// console switched on this way starts identically whatever other threads are doing (plain
+    /// construction draws from whatever state the process-wide generator is in).
+    pub fn power_on(rom: &[u8], boot_rom: &[u8], model: Model) -> Emulator {
+        let _random = SAMEBOY_RANDOM.lock().unwrap_or_else(|e| e.into_inner());
+        safeboy::seed_random(RESET_RANDOM_SEED);
+        Self::with_model(rom, boot_rom, model)
+    }
+
+    /// Turn the console off and on as Super Shuckie's hard reset does (and as its replays'
+    /// `ResetConsole` packet is played back).
+    pub fn hard_reset(&mut self) {
+        let _random = SAMEBOY_RANDOM.lock().unwrap_or_else(|e| e.into_inner());
+        safeboy::seed_random(RESET_RANDOM_SEED);
+        self.gb.reset();
     }
 
     /// A fresh emulator of `model` (give it the boot ROM Super Shuckie pairs with that model, see

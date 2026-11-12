@@ -220,6 +220,8 @@ struct Shared {
     div_overrides: AtomicU64,
     hits: std::sync::Mutex<Vec<(usize, RamCopy)>>,
     random_calls: std::sync::Mutex<Vec<RandomCall>>,
+    /// Times the CPU has reached the [`Emulator::set_pc_counter`] instruction.
+    pc_count: AtomicU64,
 }
 
 struct Callbacks {
@@ -227,6 +229,7 @@ struct Callbacks {
     div_override: Option<DivOverride>,
     random_override: Option<RandomOverride>,
     breakpoints: Vec<Breakpoint>,
+    pc_counter: Option<Breakpoint>,
     profile: Option<Arc<std::sync::Mutex<Profile>>>,
     /// HRAM offset of the game's current-ROM-bank variable.
     rom_bank_hram: usize,
@@ -287,6 +290,13 @@ impl GameboyCallbacks for Callbacks {
                 self.shared.random_calls.lock().unwrap().push(call);
             }
         }
+        if let Some(pc) = &self.pc_counter
+            && pc.addr == address
+            && (address < 0x4000
+                || instance.direct_access(DirectAccessRegion::HRAM).data.get(self.rom_bank_hram).copied() == Some(pc.bank))
+        {
+            self.shared.pc_count.fetch_add(1, Ordering::Relaxed);
+        }
         for (i, bp) in self.breakpoints.iter().enumerate() {
             if bp.addr != address {
                 continue;
@@ -346,6 +356,7 @@ pub struct Emulator {
     div_override: Option<DivOverride>,
     random_override: Option<RandomOverride>,
     breakpoints: Vec<Breakpoint>,
+    pc_counter: Option<Breakpoint>,
     profile: Option<Arc<std::sync::Mutex<Profile>>>,
     rom_bank_hram: usize,
 }
@@ -403,6 +414,7 @@ impl Emulator {
             div_overrides: AtomicU64::new(0),
             hits: std::sync::Mutex::new(Vec::new()),
             random_calls: std::sync::Mutex::new(Vec::new()),
+            pc_count: AtomicU64::new(0),
         });
         let mut emu = Emulator {
             gb,
@@ -413,6 +425,7 @@ impl Emulator {
             div_override: None,
             random_override: None,
             breakpoints: Vec::new(),
+            pc_counter: None,
             profile: None,
             rom_bank_hram: 0x1d,
         };
@@ -426,11 +439,12 @@ impl Emulator {
             div_override: self.div_override.clone(),
             random_override: self.random_override.clone(),
             breakpoints: self.breakpoints.clone(),
+            pc_counter: self.pc_counter.clone(),
             profile: self.profile.clone(),
             rom_bank_hram: self.rom_bank_hram,
         };
         self.gb.set_callbacks(Some(Box::new(callbacks)));
-        let any = self.div_override.is_some() || self.random_override.is_some() || !self.breakpoints.is_empty() || self.profile.is_some();
+        let any = self.div_override.is_some() || self.random_override.is_some() || !self.breakpoints.is_empty() || self.pc_counter.is_some() || self.profile.is_some();
         self.gb.set_memory_callbacks_enabled(any);
     }
 
@@ -460,6 +474,21 @@ impl Emulator {
         self.breakpoints = breakpoints;
         self.rom_bank_hram = rom_bank_hram;
         self.install_callbacks();
+    }
+
+    /// Count, on the host, every time the CPU reaches one instruction (`None` stops counting):
+    /// for example a game's turn loop, in a build that keeps no turn counter in RAM. Nothing in
+    /// the game changes (no ROM patch, no cycles), but the count is not part of a save state.
+    /// `rom_bank_hram` is the HRAM offset of the game's current-ROM-bank variable.
+    pub fn set_pc_counter(&mut self, at: Option<Breakpoint>, rom_bank_hram: usize) {
+        self.pc_counter = at;
+        self.rom_bank_hram = rom_bank_hram;
+        self.install_callbacks();
+    }
+
+    /// How many times the [`Emulator::set_pc_counter`] instruction has run.
+    pub fn pc_count(&self) -> u64 {
+        self.shared.pc_count.load(Ordering::Relaxed)
     }
 
     /// Take the RAM copies made at breakpoints since the last call: (breakpoint index, copy).

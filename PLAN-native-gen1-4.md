@@ -37,10 +37,13 @@ The Crystal design carries over unchanged:
 |---|---|---|---|
 | Red/Blue/Yellow | `Random` (home) → `Random_`: adds/subtracts `rDIV`, returns `hRandomAdd` | VBlank, every frame | Hook `Random`'s `ret`; skip the VBlank caller by return address |
 | Crystal | `Random` (home), returns `hRandomSub` | none in battle (VBlank has its own copy of the arithmetic) | Done (`emu::RandomOverride`) |
-| Emerald/FireRed | `Random()`: LCG on `gRngValue`, no separate battle RNG | `VBlankIntr` and `VBlankCB_Battle` every frame; FireRed's rain animation (`AnimTask_CreateRaindrops`, even with animations off) | Hook `Random`; battle callers (by LR) take the stream, frame and animation callers are left alone. Matching from a seed does not work: the LCG advances every frame, so the draws depend on text and menu timing |
+| Emerald/FireRed | `Random()`: LCG on `gRngValue`, no separate battle RNG | `VBlankIntr` and `VBlankCB_Battle` every frame; FireRed's rain animation (`AnimTask_CreateRaindrops`, even with animations off) | Hook `Random` (at the load of `gRngValue`, so a VBlank cannot slip in between); a **whitelist**: only callers inside the battle logic (`battle_*.c` logic files, `pokemon.c`) take the stream, every other caller is left alone and logged. `gRngValue` itself is masked in comparisons (the frame calls keep moving it). Matching from a seed does not work: the LCG advances every frame, so the draws depend on text and menu timing |
 | Platinum/HGSS | see 1.2 | | |
 
-Gen 1 and Gen 3 therefore work like Crystal: a stream, not a seed.
+Gen 1 and Gen 3 therefore work like Crystal: a stream, not a seed. That rests on the battle's
+draws not depending on frame timing, so the first acceptance step for each is an emulator-only
+gate: the same stream with different menu waits and text speeds must give the same caller list
+and the same record.
 
 ### 1.2 Generation 4
 
@@ -138,7 +141,15 @@ Code that reaches battles:
 **Emerald vs FireRed (switches).** The critical-hit roll's order (FireRed draws before its
 first-battle check), the AI's tie-break and flag setup, a few AI script commands, clearing the
 AI's memory on switch-in, Truant on switch-in, escape-prevention clearing, Focus Punch obedience,
-King's Rock, Future Sight's side flag, Struggle's target, Roar's loop. About 22,000 lines of
+King's Rock, Future Sight's side flag, Struggle's target, Roar's loop; and, found in review,
+the secondary-effect chance (`Cmd_seteffectwithchance`: Emerald `< chance`, FireRed `<= chance`),
+Destiny Bond cleared on switch-in (Emerald only), `SetMoveEffect` leaving the move-effect byte set
+in FireRed (Emerald resets it) and its item-steal branch, the field-ability search order, FireRed's
+first-battle/Pokédude accuracy skip, Amulet Coin's side, and the Ghost battle's weather damage.
+**This list is not exhaustive**: about 116 of 281 shared functions in `battle_script_commands.c`
+and 72 of 117 in `battle_util.c`/`battle_main.c` differ textually, mostly renames. The FireRed
+switches are driven by a per-function diff of the two decomps (normalised for renames), with every
+differing function reviewed, before the FireRed port. About 22,000 lines of
 battle C per game plus 7,800 lines of battle and AI scripts, which are interpreted from the ROM.
 
 **Shape of the port.** A sparse byte image (10–20 KB: the battle globals, the heap blocks behind
@@ -159,7 +170,12 @@ rolls (no change in the number of draws) and never in a trainer battle. The item
 stp and vanilla alike.**
 
 **Platinum vs HeartGold/SoulSilver.** The same engine design with identical battle-context
-offsets and the same RNG call sites. HeartGold has 225 battle-script commands to Platinum's 223 (a
+offsets, and per-file RNG call counts that match (34/34, 24/23+1, 24/23+1, 14/14), so the same
+call sites are *expected*; that is to be confirmed, before the HeartGold port, by a per-function
+diff of HeartGold's C against Platinum's and a byte diff of the battle and AI scripts (the review
+recalls the "acid rain" weather glitch being fixed in HGSS, a server-logic difference, unconfirmed;
+and one `LCRandom` call in HeartGold's battle assembly, probably the touch screen's ball wobble, is
+to be confirmed as display only). HeartGold has 225 battle-script commands to Platinum's 223 (a
 mid-battle trainer message check and a display call), so the command table is built per ROM by
 name, as for Crystal; it has one more server state (the Bug-Catching Contest).
 
@@ -171,7 +187,9 @@ are still assembly; the AI is ported from Platinum's C and verified on HeartGold
 
 **Shape of the port.** Rust structs laid out exactly like the C structs (`#[repr(C)]`, cast to and
 from the bytes of the snapshot's battle context, about 0x3160 bytes, plus the parties and trainer
-data), so importing is one copy and native-check is a byte comparison with a mask. Battle and AI
+data), so importing is one copy and native-check is a byte comparison with a mask. The cartridges
+keep party data encrypted with a checksum (the stp builds do not), so every party write re-encrypts
+on the cartridges, as the game does. Battle and AI
 scripts are interpreted from the ROM (the effect scripts from the NARCs, the AI script from its
 overlay by symbol).
 
@@ -185,16 +203,44 @@ build, its symbols need regenerating.
 1. Shared plumbing (`native_core`, the generic recorder): done.
 2. Generation 1 (Red/Blue, Yellow; stp and cartridges), and in parallel vanilla Crystal (C1–C3
    switches, the emulator's turn count, the cartridge in the ROM list).
-3. Generation 3: parity mode on the GBA emulator, then Emerald and FireRed, stp and cartridges.
-4. Generation 4: Platinum, HeartGold/SoulSilver, stp and cartridges.
+3. Generation 4: Platinum, then HeartGold/SoulSilver after the Platinum/HG diff gate (2.4); stp
+   and cartridges. Its RNG is the cheapest to validate (no hook).
+4. Generation 3: parity mode on the GBA emulator and its timing gate (1.1), the Emerald/FireRed
+   per-function diff (2.3), then Emerald and FireRed, stp and cartridges.
 5. Everywhere: `run --native` and the app's *native* choice for every game, `native-check`, a
    sweep over every trainer, results in this file and the README.
 
 Each game is checked the same way: native-check on the strategies in `strategies/` and on a sweep
 of every trainer (`fixture`), the Thunder-accuracy test, native win rates inside ideal mode's
 intervals, and speed on one and four threads. A game's branch state is pushed when its engine
-passes.
+passes. Added after review:
+
+- **Boundary rolls.** An off-by-one (`<` against `<=`) shows only when a roll lands exactly on a
+  threshold, which the Thunder test and win rates cannot see. Where the stream is the host's (Gens
+  1–3), native-check also runs streams biased towards 0, 255/65535 and the thresholds ± 1. In
+  Generation 4, volume is the lever.
+- **The player's side.** The trainer sweep exercises the trainers' moves; the player's moves,
+  abilities and held items only through `strategies/`. Native-check also runs battles with random
+  player parties (fixtures with random species, moves and items), and the sweep counts how often
+  each battle command, ability, item and effect was checked, so the untested ones are listed.
+- **Options and party format on the cartridges.** A vanilla save may have animations on and the
+  Shift battle style (a "switch?" prompt after each knockout, a player decision). The engine reads
+  the options from the snapshot and models the prompt (answering no), or hands over.
+- **Vanilla Crystal.** The stp GAME STATS hooks clobber registers in places
+  (`FaintYourPokemon`, `DoTurn`, `BattleCommand_CheckTurn`); the engine was checked only on stp,
+  so native-check on the cartridge decides whether any register the engine carries differs.
 
 ## 4. Results
 
 (Each game's section is added below as it passes.)
+
+## 5. Review
+
+The plan was reviewed independently on 2026-11-11 against the decomps and the simulator's code.
+Confirmed: Gen 1's RNG reasoning (no battle code reads `hRandomAdd`/`hRandomSub` directly; skipping
+the VBlank caller by its return address is enough), the stp Gen 1 and Crystal inventories, Gen 3's
+two per-frame `Random()` calls and FireRed's rain animation, and Gen 4's battle LCG, its single
+seeding and the backend's seed and Quick Claw writes. Corrected above: the Emerald/FireRed switch
+list (incomplete; now driven by a per-function diff), Platinum/HGSS equivalence (now a gate), the
+Gen 3 caller filter (a whitelist, `gRngValue` masked), and the checks (boundary rolls, the player's
+side, timing gates, cartridge options and encryption).

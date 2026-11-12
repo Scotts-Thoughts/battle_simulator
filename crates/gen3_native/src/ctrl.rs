@@ -46,27 +46,31 @@ impl<'e> Battle<'e> {
 
     /// Battler `battler`'s controller runs the command in `gBattleBufferA[battler]` to the end.
     pub fn controller_exec(&mut self, battler: u8) {
-        if !self.emerald() {
-            let cmd = self.get(self.battle_buffer_a(battler as usize, 0));
-            self.unsupported(format!("FireRed's controllers are not ported (command {cmd} for battler {battler})"));
-        }
         let flags = self.get(self.battle_type_flags());
         // The battle types whose battlers have other controllers (InitBattleControllers:
         // link, recorded, safari, Wally, the in-game partner, multi battles) and the Frontier.
-        let other = BATTLE_TYPE_LINK
-            | BATTLE_TYPE_MULTI
-            | BATTLE_TYPE_SAFARI
-            | emerald::BATTLE_TYPE_WALLY_TUTORIAL
-            | emerald::BATTLE_TYPE_INGAME_PARTNER
-            | emerald::BATTLE_TYPE_TOWER_LINK_MULTI
-            | emerald::BATTLE_TYPE_RECORDED
-            | emerald::BATTLE_TYPE_RECORDED_LINK
-            | emerald::BATTLE_TYPE_FRONTIER;
+        // FireRed (InitBattleControllers, InitSinglePlayerBtlControllers): link and multi
+        // battles; Safari; the Old Man's tutorial and the first (rival) battle (battler 0 runs
+        // SetControllerToOakOrOldMan); the Pokédude's battles (every battler runs
+        // SetControllerToPokedude). Those controllers are not ported.
+        let other = if self.firered() {
+            BATTLE_TYPE_LINK | BATTLE_TYPE_MULTI | BATTLE_TYPE_SAFARI | BATTLE_TYPE_FIRST_BATTLE | firered::BATTLE_TYPE_OLD_MAN_TUTORIAL | firered::BATTLE_TYPE_POKEDUDE
+        } else {
+            BATTLE_TYPE_LINK
+                | BATTLE_TYPE_MULTI
+                | BATTLE_TYPE_SAFARI
+                | emerald::BATTLE_TYPE_WALLY_TUTORIAL
+                | emerald::BATTLE_TYPE_INGAME_PARTNER
+                | emerald::BATTLE_TYPE_TOWER_LINK_MULTI
+                | emerald::BATTLE_TYPE_RECORDED
+                | emerald::BATTLE_TYPE_RECORDED_LINK
+                | emerald::BATTLE_TYPE_FRONTIER
+        };
         if flags & other != 0 {
             self.unsupported(format!("the controllers of battle type {flags:#x}"));
         }
         // InitSinglePlayerBtlControllers: the player's side has the player's controller, the
-        // opponent's side the opponent's (GetBattlerSide).
+        // opponent's side the opponent's (GetBattlerSide); in both games.
         let side = self.get(self.battler_positions(battler as usize)) as u32 & BIT_SIDE;
         if side == B_SIDE_PLAYER {
             self.player_buffer_run_command();

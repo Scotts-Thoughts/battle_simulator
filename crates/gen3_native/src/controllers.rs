@@ -716,8 +716,14 @@ impl<'e> Battle<'e> {
     /// `void BtlController_EmitEndLinkBattle(u8 bufferId, u8 battleOutcome)` (battle_controllers.c:1507)
     ///
     /// Only link battles send it (Emerald's also reads the save block's frontier record flag and
-    /// the recorded battle): not ported.
+    /// the recorded battle): not ported. FireRed's (battle_controllers.c:1210) is the two bytes
+    /// [CONTROLLER_ENDLINKBATTLE, battleOutcome].
     pub fn btl_controller_emit_end_link_battle(&mut self, buffer_id: u8, battle_outcome: u8) {
+        if self.firered() {
+            self.tb(0, CONTROLLER_ENDLINKBATTLE);
+            self.tb(1, battle_outcome as u32);
+            return self.tb_send(buffer_id, 2);
+        }
         let _ = (buffer_id, battle_outcome);
         self.unsupported("BtlController_EmitEndLinkBattle (link battles) is not ported")
     }

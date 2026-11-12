@@ -50,6 +50,8 @@ impl<'e> Battle<'e> {
                     CONTROLLER_PRINTSTRING => self.opponent_handle_print_string(),
                     CONTROLLER_PRINTSTRINGPLAYERONLY => self.opponent_handle_print_selection_string(),
                     CONTROLLER_CHOOSEACTION => self.opponent_handle_choose_action(),
+                    // CONTROLLER_YESNOBOX (Emerald) / CONTROLLER_UNKNOWNYESNOBOX (FireRed's
+                    // OpponentHandleUnknownYesNoBox: the same completion)
                     emerald::CONTROLLER_YESNOBOX => self.opponent_handle_yes_no_box(),
                     CONTROLLER_CHOOSEMOVE => self.opponent_handle_choose_move(),
                     CONTROLLER_OPENBAG => self.opponent_handle_choose_item(),
@@ -75,6 +77,7 @@ impl<'e> Battle<'e> {
                     CONTROLLER_HITANIMATION => self.opponent_handle_hit_animation(),
                     CONTROLLER_CANTSWITCH => self.opponent_handle_cant_switch(),
                     CONTROLLER_PLAYSE => self.opponent_handle_play_se(),
+                    // CONTROLLER_PLAYFANFAREORBGM / CONTROLLER_PLAYFANFARE (FireRed): sound
                     emerald::CONTROLLER_PLAYFANFAREORBGM => self.opponent_handle_play_fanfare_or_bgm(),
                     CONTROLLER_FAINTINGCRY => self.opponent_handle_fainting_cry(),
                     CONTROLLER_INTROSLIDE => self.opponent_handle_intro_slide(),
@@ -86,6 +89,7 @@ impl<'e> Battle<'e> {
                     CONTROLLER_BATTLEANIMATION => self.opponent_handle_battle_animation(),
                     CONTROLLER_LINKSTANDBYMSG => self.opponent_handle_link_standby_msg(),
                     CONTROLLER_RESETACTIONMOVESELECTION => self.opponent_handle_reset_action_move_selection(),
+                    // FireRed's OpponentHandleCmd55: the same
                     CONTROLLER_ENDLINKBATTLE => self.opponent_handle_end_link_battle(),
                     _ => self.opponent_cmd_end(), // CONTROLLER_TERMINATOR_NOP
                 }
@@ -208,7 +212,8 @@ impl<'e> Battle<'e> {
         let ab = self.ab();
         let f = self.sym_addr_in("OpponentBufferRunCommand", "battle_controller_opponent.o");
         self.set(self.battler_controller_funcs(ab), f);
-        if self.get(self.battle_type_flags()) & BATTLE_TYPE_LINK != 0 {
+        // FireRed's has no link branch (battle_controller_opponent.c:423).
+        if !self.firered() && self.get(self.battle_type_flags()) & BATTLE_TYPE_LINK != 0 {
             self.unsupported("OpponentBufferExecCompleted in a link battle");
         } else {
             let bit = self.bit_table(ab as u32);
@@ -369,7 +374,18 @@ impl<'e> Battle<'e> {
         self.buffer_string_battle(string_id);
         // display: BattlePutTextOnWindow; gBattlerControllerFuncs = CompleteOnInactiveTextPrinter,
         // which completes once the text is printed.
-        self.battle_arena_deduct_skill_points(ab as u8, string_id);
+        if self.firered() {
+            // FireRed's first (rival) battle: Oak's comments (PrintOakText_HowDisappointing,
+            // PrintOakText_OakNoRunningFromATrainer) step gBattleStruct->simulatedInputState.
+            // Those battles' controllers are not ported (ctrl.rs hands them over).
+            if self.get(self.battle_type_flags()) & BATTLE_TYPE_FIRST_BATTLE != 0
+                && (string_id as u32 == firered::STRINGID_TRAINER1WINTEXT || string_id as u32 == STRINGID_DONTLEAVEBIRCH)
+            {
+                self.unsupported("Oak's text in FireRed's first battle (the Oak and Old Man controller)");
+            }
+        } else {
+            self.battle_arena_deduct_skill_points(ab as u8, string_id);
+        }
         self.opponent_buffer_exec_completed();
     }
 
@@ -393,7 +409,8 @@ impl<'e> Battle<'e> {
     pub fn opponent_handle_choose_move(&mut self) {
         let ab = self.ab();
         let flags = self.get(self.battle_type_flags());
-        if flags & emerald::BATTLE_TYPE_PALACE != 0 {
+        // Emerald's Battle Palace (FireRed has no such branch: its bit 17 is WILD_SCRIPTED).
+        if !self.firered() && flags & emerald::BATTLE_TYPE_PALACE != 0 {
             let r = self.choose_move_and_target_in_battle_palace();
             self.btl_controller_emit_two_return_values(BUFFER_B as u8, 10, r);
             self.opponent_buffer_exec_completed();
@@ -402,12 +419,14 @@ impl<'e> Battle<'e> {
             // struct ChooseMoveStruct *moveInfo = &gBattleBufferA[gActiveBattler][4]
             let move_info = ChooseMoveStruct::at(self.battle_buffer_a(ab, 4).addr, self.l);
             if flags & (BATTLE_TYPE_TRAINER | BATTLE_TYPE_FIRST_BATTLE | BATTLE_TYPE_SAFARI | BATTLE_TYPE_ROAMER) != 0 {
+                // FireRed's BattleAI_SetupAIData() takes no argument (its port ignores the mask).
                 self.battle_ai_setup_ai_data(emerald::ALL_MOVES_MASK as u8);
                 chosen_move_id = self.battle_ai_choose_move_or_action();
                 match chosen_move_id as u32 {
                     AI_CHOICE_WATCH => self.btl_controller_emit_two_return_values(BUFFER_B as u8, B_ACTION_SAFARI_WATCH_CAREFULLY as u8, 0),
                     AI_CHOICE_FLEE => self.btl_controller_emit_two_return_values(BUFFER_B as u8, B_ACTION_RUN as u8, 0),
-                    6 => {
+                    // Emerald only (FireRed's BattleAI_ChooseMoveOrAction returns 0..5).
+                    6 if !self.firered() => {
                         let t = self.get(self.battler_target()) as u16;
                         self.btl_controller_emit_two_return_values(BUFFER_B as u8, 15, t);
                     }
@@ -466,10 +485,15 @@ impl<'e> Battle<'e> {
     }
 
     /// `static void OpponentHandleChoosePokemon(void)` (battle_controller_opponent.c:1613)
+    ///
+    /// FireRed's `AI_monToSwitchIntoId` has one entry per flank, indexed by
+    /// `GetBattlerPosition(gActiveBattler) >> 1`, and its fallback search is always 0..6.
     pub fn opponent_handle_choose_pokemon(&mut self) {
         let ab = self.ab();
         let mut chosen_mon_id: i32;
-        if self.get(self.battle_struct().ai_mon_to_switch_into_id(ab)) as u32 == PARTY_SIZE {
+        // The AI_monToSwitchIntoId slot: by battler (Emerald), by flank (FireRed).
+        let ai_slot = if self.firered() { (self.get_battler_position(ab as u8) >> 1) as usize } else { ab };
+        if self.get(self.battle_struct().ai_mon_to_switch_into_id(ai_slot)) as u32 == PARTY_SIZE {
             chosen_mon_id = self.get_most_suitable_mon_to_switch_into() as i32;
             if chosen_mon_id == PARTY_SIZE as i32 {
                 let battler1: i32;
@@ -484,7 +508,7 @@ impl<'e> Battle<'e> {
                     battler1 = self.get_battler_at_position(B_POSITION_OPPONENT_LEFT as u8) as i32;
                     battler2 = self.get_battler_at_position(B_POSITION_OPPONENT_RIGHT as u8) as i32;
                 }
-                if flags & (emerald::BATTLE_TYPE_TWO_OPPONENTS | emerald::BATTLE_TYPE_TOWER_LINK_MULTI) != 0 {
+                if !self.firered() && flags & (emerald::BATTLE_TYPE_TWO_OPPONENTS | emerald::BATTLE_TYPE_TOWER_LINK_MULTI) != 0 {
                     if ab == 1 {
                         first_id = 0;
                         last_id = PARTY_SIZE as i32 / 2;
@@ -509,8 +533,8 @@ impl<'e> Battle<'e> {
                 }
             }
         } else {
-            chosen_mon_id = self.get(self.battle_struct().ai_mon_to_switch_into_id(ab)) as i32;
-            self.set(self.battle_struct().ai_mon_to_switch_into_id(ab), PARTY_SIZE as u8);
+            chosen_mon_id = self.get(self.battle_struct().ai_mon_to_switch_into_id(ai_slot)) as i32;
+            self.set(self.battle_struct().ai_mon_to_switch_into_id(ai_slot), PARTY_SIZE as u8);
         }
         self.set(self.battle_struct().mon_to_switch_into_id(ab), chosen_mon_id as u8);
         self.btl_controller_emit_chosen_mon_return_value(BUFFER_B as u8, chosen_mon_id as u8, 0);
@@ -526,6 +550,15 @@ impl<'e> Battle<'e> {
     pub fn opponent_handle_health_bar_update(&mut self) {
         // display: LoadBattleBarGfx, SetBattleBarStruct (GetMonData only reads);
         // gBattlerControllerFuncs = CompleteOnHealthbarDone, which completes once the bar has moved.
+        // FireRed's CompleteOnHealthbarDone, in the first battle, runs Oak's text
+        // (PrintOakText_InflictingDamageIsKey) the first time: not ported (ctrl.rs hands those
+        // battles over).
+        if self.firered()
+            && self.get(self.battle_type_flags()) & BATTLE_TYPE_FIRST_BATTLE != 0
+            && self.get(self.battle_struct().simulated_input_state(2)) & 1 == 0
+        {
+            self.unsupported("Oak's text in FireRed's first battle (the Oak and Old Man controller)");
+        }
         self.opponent_buffer_exec_completed();
     }
 
@@ -673,7 +706,8 @@ impl<'e> Battle<'e> {
             let idx = self.get(self.battler_party_indexes(ab as usize)) as u8;
             self.set(self.battle_buffer_a(ab as usize, 1), idx);
             self.opponent_start_send_out_anim(ab, false);
-        } else if flags & emerald::BATTLE_TYPE_TWO_OPPONENTS != 0 {
+        } else if !self.firered() && flags & emerald::BATTLE_TYPE_TWO_OPPONENTS != 0 {
+            // Emerald only (FireRed's Task_StartSendOutAnim has no such branch; its bit 15 is GHOST)
             let idx = self.get(self.battler_party_indexes(ab as usize)) as u8;
             self.set(self.battle_buffer_a(ab as usize, 1), idx);
             self.opponent_start_send_out_anim(ab, false);

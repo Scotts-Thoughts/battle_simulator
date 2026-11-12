@@ -23,7 +23,10 @@ impl<'e> Battle<'e> {
         let f = self.sym_addr_in("PlayerBufferRunCommand", "battle_controller_player.o");
         self.set(self.battler_controller_funcs(ab), f);
         self.set(self.doing_battle_anim(), 0);
-        self.set(self.player_dpad_hold_frames(), 0);
+        // FireRed has no gPlayerDpadHoldFrames.
+        if !self.firered() {
+            self.set(self.player_dpad_hold_frames(), 0);
+        }
     }
 
     /// `static void PlayerBufferExecCompleted(void)` (battle_controller_player.c:200)
@@ -65,6 +68,8 @@ impl<'e> Battle<'e> {
                     CONTROLLER_PRINTSTRING => self.player_handle_print_string(),
                     CONTROLLER_PRINTSTRINGPLAYERONLY => self.player_handle_print_selection_string(),
                     CONTROLLER_CHOOSEACTION => self.player_handle_choose_action(),
+                    // CONTROLLER_YESNOBOX (Emerald) / CONTROLLER_UNKNOWNYESNOBOX (FireRed)
+                    emerald::CONTROLLER_YESNOBOX if self.firered() => self.player_handle_unknown_yes_no_box(),
                     emerald::CONTROLLER_YESNOBOX => self.player_handle_yes_no_box(),
                     CONTROLLER_CHOOSEMOVE => self.player_handle_choose_move(),
                     CONTROLLER_OPENBAG => self.player_handle_choose_item(),
@@ -90,6 +95,8 @@ impl<'e> Battle<'e> {
                     CONTROLLER_HITANIMATION => self.player_handle_hit_animation(),
                     CONTROLLER_CANTSWITCH => self.player_handle_cant_switch(),
                     CONTROLLER_PLAYSE => self.player_handle_play_se(),
+                    // CONTROLLER_PLAYFANFAREORBGM (Emerald) / CONTROLLER_PLAYFANFARE (FireRed: the
+                    // fanfare only, also sound)
                     emerald::CONTROLLER_PLAYFANFAREORBGM => self.player_handle_play_fanfare_or_bgm(),
                     CONTROLLER_FAINTINGCRY => self.player_handle_fainting_cry(),
                     CONTROLLER_INTROSLIDE => self.player_handle_intro_slide(),
@@ -101,6 +108,7 @@ impl<'e> Battle<'e> {
                     CONTROLLER_BATTLEANIMATION => self.player_handle_battle_animation(),
                     CONTROLLER_LINKSTANDBYMSG => self.player_handle_link_standby_msg(),
                     CONTROLLER_RESETACTIONMOVESELECTION => self.player_handle_reset_action_move_selection(),
+                    // FireRed's PlayerHandleCmd55 (link battles): not ported either.
                     CONTROLLER_ENDLINKBATTLE => self.player_handle_end_link_battle(),
                     _ => self.player_cmd_end(), // CONTROLLER_TERMINATOR_NOP
                 }
@@ -123,8 +131,10 @@ impl<'e> Battle<'e> {
         let ab = self.ab();
         let _item_id = self.buf_a(2) as u16 | (self.buf_a(3) as u16) << 8;
         // display: DoBounceEffect
-        // No D-pad held on the frame A is pressed.
-        self.set(self.player_dpad_hold_frames(), 0);
+        // No D-pad held on the frame A is pressed (Emerald's counter; FireRed has none).
+        if !self.firered() {
+            self.set(self.player_dpad_hold_frames(), 0);
+        }
         // The D-pad moves the cursor to FIGHT (top left) first (display: the cursor's tiles).
         self.set(self.action_selection_cursor(ab), 0);
         // display: PlaySE(SE_SELECT)
@@ -157,8 +167,11 @@ impl<'e> Battle<'e> {
         let ab = self.ab();
         let mut can_select_target = false;
         let move_info = ChooseMoveStruct::at(self.battle_buffer_a(ab, 4).addr, self.l);
-        // No D-pad held on the frame A is pressed.
-        self.set(self.player_dpad_hold_frames(), 0);
+        // FireRed: PreviewDeterminativeMoveTargets (display: a palette fade in double battles).
+        // No D-pad held on the frame A is pressed (Emerald's counter; FireRed has none).
+        if !self.firered() {
+            self.set(self.player_dpad_hold_frames(), 0);
+        }
         // JOY_NEW(A_BUTTON):
         let move_target: u8;
         // display: PlaySE(SE_SELECT)
@@ -200,6 +213,7 @@ impl<'e> Battle<'e> {
                 can_select_target = false;
             }
         }
+        // FireRed: ResetPaletteFadeControl, BeginNormalPaletteFade (display).
         if !can_select_target {
             let c = self.get(self.move_selection_cursor(ab)) as u16;
             let m = self.get(self.multi_use_player_cursor()) as u16;
@@ -627,7 +641,10 @@ impl<'e> Battle<'e> {
         // IsMoveWithoutAnimation always returns FALSE:
         // animationState = 0; gBattlerControllerFuncs = PlayerDoMoveAnimation (display: the
         // move's animation), which completes.
-        self.battle_tv_set_data_based_on_move(move_, weather_move_anim, anim_disable_struct_ptr);
+        // Emerald's Battle TV (FireRed has none).
+        if !self.firered() {
+            self.battle_tv_set_data_based_on_move(move_, weather_move_anim, anim_disable_struct_ptr);
+        }
         self.player_buffer_exec_completed();
     }
 
@@ -643,10 +660,14 @@ impl<'e> Battle<'e> {
         // display: gBattle_BG0_X = 0; gBattle_BG0_Y = 0;
         let string_id = self.buf_a(2) as u16 | (self.buf_a(3) as u16) << 8;
         self.buffer_string_battle(string_id);
-        // display: BattlePutTextOnWindow; gBattlerControllerFuncs = CompleteOnInactiveTextPrinter2,
-        // which completes once the text is printed.
-        self.battle_tv_set_data_based_on_string(string_id);
-        self.battle_arena_deduct_skill_points(ab as u8, string_id);
+        // display: BattlePutTextOnWindow (FireRed: BattleStringShouldBeColored picks the window
+        // flag); gBattlerControllerFuncs = CompleteOnInactiveTextPrinter2, which completes once
+        // the text is printed.
+        // Emerald's Battle TV and Battle Arena (FireRed calls neither).
+        if !self.firered() {
+            self.battle_tv_set_data_based_on_string(string_id);
+            self.battle_arena_deduct_skill_points(ab as u8, string_id);
+        }
         self.player_buffer_exec_completed();
     }
 
@@ -676,7 +697,10 @@ impl<'e> Battle<'e> {
         // (where the battle waits for the player).
         let f = self.sym_addr_in("HandleInputChooseAction", "battle_controller_player.o");
         self.set(self.battler_controller_funcs(ab), f);
-        self.battle_tv_clear_explosion_faint_cause();
+        // Emerald's Battle TV (FireRed instead clears the message window: display).
+        if !self.firered() {
+            self.battle_tv_clear_explosion_faint_cause();
+        }
         // display: the action menu, its cursor, "What will X do?" (gDisplayedStringBattle)
         match self.choose_move() {
             Some(c) => self.player_choice = Some(c),
@@ -698,6 +722,11 @@ impl<'e> Battle<'e> {
         }
     }
 
+    /// `static void PlayerHandleUnknownYesNoBox(void)` (FireRed's battle_controller_player.c:2526):
+    /// an empty body, which never completes the command (FireRed never sends it).
+    pub fn player_handle_unknown_yes_no_box(&mut self) {
+    }
+
     /// `static void HandleChooseMoveAfterDma3(void)` (battle_controller_player.c:2610)
     #[allow(unused_variables)]
     pub fn handle_choose_move_after_dma3(&mut self) {
@@ -713,7 +742,8 @@ impl<'e> Battle<'e> {
     /// `static void PlayerHandleChooseMove(void)` (battle_controller_player.c:2632)
     pub fn player_handle_choose_move(&mut self) {
         let ab = self.ab();
-        if self.get(self.battle_type_flags()) & emerald::BATTLE_TYPE_PALACE != 0 {
+        // Emerald's Battle Palace (FireRed has no such branch: its bit 17 is WILD_SCRIPTED).
+        if !self.firered() && self.get(self.battle_type_flags()) & emerald::BATTLE_TYPE_PALACE != 0 {
             self.unsupported("the Battle Palace's move choice");
         }
         self.init_move_selections_vars_and_strings();
@@ -763,8 +793,8 @@ impl<'e> Battle<'e> {
     pub fn player_handle_health_bar_update(&mut self) {
         // display: LoadBattleBarGfx(0)
         let hp_val = (self.buf_a(2) as u16 | (self.buf_a(3) as u16) << 8) as i16;
-        // gPlayerPartyLostHP used by Battle Dome, but never read
-        if hp_val > 0 {
+        // gPlayerPartyLostHP used by Battle Dome, but never read (Emerald only)
+        if !self.firered() && hp_val > 0 {
             let lost = self.var::<u32>("gPlayerPartyLostHP");
             self.update(lost, |v| v.wrapping_add(hp_val as i32 as u32));
         }
@@ -1026,13 +1056,19 @@ impl<'e> Battle<'e> {
         let ab = self.ab() as u8;
         let animation_id = self.buf_a(1);
         let argument = self.buf_a(2) as u16 | (self.buf_a(3) as u16) << 8;
+        // Emerald's Battle TV (FireRed has none).
+        let tv = !self.firered();
         if self.try_handle_launch_battle_table_animation(ab, ab, ab, animation_id, argument) {
             self.player_buffer_exec_completed();
-            self.battle_tv_set_data_based_on_animation(animation_id);
+            if tv {
+                self.battle_tv_set_data_based_on_animation(animation_id);
+            }
         } else {
             // gBattlerControllerFuncs = CompleteOnFinishedBattleAnimation: completes when the
             // animation ends.
-            self.battle_tv_set_data_based_on_animation(animation_id);
+            if tv {
+                self.battle_tv_set_data_based_on_animation(animation_id);
+            }
             self.player_buffer_exec_completed();
         }
     }
@@ -1040,8 +1076,11 @@ impl<'e> Battle<'e> {
     /// `static void PlayerHandleLinkStandbyMsg(void)` (battle_controller_player.c:3100)
     pub fn player_handle_link_standby_msg(&mut self) {
         let ab = self.ab();
-        let src = self.battle_buffer_a(ab, 2).addr;
-        self.recorded_battle_record_all_battler_data(src);
+        // Emerald's recorded battles (FireRed has none).
+        if !self.firered() {
+            let src = self.battle_buffer_a(ab, 2).addr;
+            self.recorded_battle_record_all_battler_data(src);
+        }
         // display: PrintLinkStandbyMsg (link battles), EndBounceEffect
         self.player_buffer_exec_completed();
     }
@@ -1139,9 +1178,13 @@ impl<'e> Battle<'e> {
     }
 
     /// `DestroyExpTaskAndCompleteOnInactiveTextPrinter` (battle_controller_player.c:1305).
+    /// FireRed's does not read the level; when the battler's sprite is visible it runs
+    /// `Task_CreateLevelUpVerticalStripes` first (display: the BG offsets are restored).
     fn player_destroy_exp_task_and_complete(&mut self, mon_id: u8, battler_id: u8) {
-        let mon = self.party_mon(crate::ctrl::Party::Player, mon_id as u32);
-        self.get_mon_data(mon, MON_DATA_LEVEL); // Unused return value.
+        if !self.firered() {
+            let mon = self.party_mon(crate::ctrl::Party::Player, mon_id as u32);
+            self.get_mon_data(mon, MON_DATA_LEVEL); // Unused return value.
+        }
         self.player_complete_battler(battler_id);
     }
 

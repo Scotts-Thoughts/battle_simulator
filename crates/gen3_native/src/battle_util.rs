@@ -8,6 +8,7 @@
 #![allow(clippy::all)]
 
 use crate::consts::emerald as em;
+use crate::consts::firered as fr;
 use crate::prelude::*;
 
 /// `gBitTable[i]`.
@@ -78,6 +79,12 @@ const CANCELLER_IN_LOVE: u8 = 11;
 const CANCELLER_BIDE: u8 = 12;
 const CANCELLER_THAW: u8 = 13;
 const CANCELLER_END: u8 = 14;
+// FireRed's enum inserts CANCELLER_GHOST after CANCELLER_PARALYSED, so its IN_LOVE..END are the
+// above plus one. The stage below is matched on Emerald's numbering; FireRed's tracker values are
+// mapped onto it (see `bu_canceller_stage`).
+const CANCELLER_GHOST: u8 = 0x80;
+const FR_CANCELLER_GHOST: u8 = 11;
+const FR_CANCELLER_END: u8 = 15;
 
 const FAINTED_ACTIONS_MAX_CASE: u8 = 7;
 
@@ -399,7 +406,8 @@ impl<'e> Battle<'e> {
 
         self.set(self.crit_multiplier(), 1);
         self.set(self.battle_scripting().dmg_multiplier(), 1);
-        self.set(self.battle_struct().atk_canceller_tracker(), 0);
+        let tracker = self.bu_canceller_tracker();
+        self.set(tracker, 0);
         self.set(self.move_result_flags(), 0);
         self.set(self.multi_hit_counter(), 0);
         self.bu_comm(MISS_TYPE, 0);
@@ -462,7 +470,8 @@ impl<'e> Battle<'e> {
             self.set(self.current_move(), m);
         }
 
-        if self.bu_hp(att) != 0 {
+        // FireRed writes gBattleResults whatever the attacker's HP.
+        if self.firered() || self.bu_hp(att) != 0 {
             let cm = self.get(self.current_move());
             if self.get_battler_side(att) == B_SIDE_PLAYER as u8 {
                 self.set(self.battle_results().last_used_move_player(), cm);
@@ -537,7 +546,9 @@ impl<'e> Battle<'e> {
             self.bu_fix_absent_target();
         }
 
-        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_PALACE != 0 && self.get(self.protect_structs(att as usize).palace_unable_to_use_move()) != 0 {
+        if self.get(self.battle_type_flags()) & self.bu_em(em::BATTLE_TYPE_PALACE) != 0
+            && self.get(self.protect_structs(att as usize).palace_unable_to_use_move()) != 0
+        {
             // Battle Palace, select battle script for failure to use move
             if self.bu_hp(att) == 0 {
                 self.set(self.current_action_func_id(), B_ACTION_FINISHED as u8);
@@ -557,7 +568,7 @@ impl<'e> Battle<'e> {
             self.set_instr(s);
         }
 
-        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA != 0 {
+        if self.get(self.battle_type_flags()) & self.bu_em(em::BATTLE_TYPE_ARENA) != 0 {
             self.battle_arena_add_mind_points(att);
         }
 
@@ -600,6 +611,10 @@ impl<'e> Battle<'e> {
             self.set_instr(s);
         } else if item as u32 == ITEM_POKE_DOLL || item as u32 == ITEM_FLUFFY_TAIL {
             let s = self.bu_table("gBattlescriptsForRunningByItem", 0); // BattleScript_RunByUsingItem
+            self.set_instr(s);
+        } else if self.firered() && item as u32 == ITEM_POKE_FLUTE {
+            // FireRed's (FR battle_main.c:4165).
+            let s = self.bu_table("gBattlescriptsForRunningByItem", 1); // BattleScript_UsePokeFlute
             self.set_instr(s);
         } else if self.get_battler_side(att) == B_SIDE_PLAYER as u8 {
             let s = self.bu_table("gBattlescriptsForUsingItem", 0); // BattleScript_PlayerUsesItem
@@ -686,6 +701,15 @@ impl<'e> Battle<'e> {
             self.set(self.last_used_item(), it);
             self.set(self.protect_structs(b).flee_type(), FLEE_ITEM);
             effect += 1;
+        } else if self.firered() && self.bu_ability(battler) == ABILITY_RUN_AWAY {
+            // FireRed has no Pyramid.
+            self.set(self.last_used_ability(), ABILITY_RUN_AWAY as u8);
+            self.set(self.protect_structs(b).flee_type(), FLEE_ABILITY);
+            effect += 1;
+        } else if self.firered() && self.bu_ghost_without_scope() {
+            if self.get_battler_side(battler) == B_SIDE_PLAYER as u8 {
+                effect += 1;
+            }
         } else if self.bu_ability(battler) == ABILITY_RUN_AWAY {
             if self.in_battle_pyramid() != 0 {
                 self.update(self.battle_struct().run_tries(), |v| v.wrapping_add(1));
@@ -703,13 +727,13 @@ impl<'e> Battle<'e> {
                 self.set(self.protect_structs(b).flee_type(), FLEE_ABILITY);
                 effect += 1;
             }
-        } else if self.get(self.battle_type_flags()) & (em::BATTLE_TYPE_FRONTIER | em::BATTLE_TYPE_TRAINER_HILL) != 0
+        } else if self.get(self.battle_type_flags()) & self.bu_em(em::BATTLE_TYPE_FRONTIER | em::BATTLE_TYPE_TRAINER_HILL) != 0
             && self.get(self.battle_type_flags()) & BATTLE_TYPE_TRAINER != 0
         {
             effect += 1;
         } else {
             if self.get(self.battle_type_flags()) & BATTLE_TYPE_DOUBLE == 0 {
-                if self.in_battle_pyramid() != 0 {
+                if self.emerald() && self.in_battle_pyramid() != 0 {
                     let pm = self.get_pyramid_run_multiplier();
                     let num = self.get(self.battle_mons(b).speed()) as i32 * pm as i32;
                     let speed_var = (self.bu_div(num, self.get(self.battle_mons(opp).speed()) as i32, "TryRunFromBattle")
@@ -747,7 +771,7 @@ impl<'e> Battle<'e> {
         let att = self.get(self.battler_by_turn_order(self.get(self.current_turn_action_number()) as usize));
         self.bu_set_att(att);
 
-        if self.get(self.battle_type_flags()) & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK) != 0 {
+        if self.get(self.battle_type_flags()) & (BATTLE_TYPE_LINK | self.bu_em(em::BATTLE_TYPE_RECORDED_LINK)) != 0 {
             self.unsupported("HandleAction_Run in a link battle");
         } else if self.get_battler_side(att) == B_SIDE_PLAYER as u8 {
             if !self.try_run_from_battle(att) {
@@ -799,6 +823,22 @@ impl<'e> Battle<'e> {
         self.unsupported("HandleAction_WallyBallThrow (the Wally tutorial)")
     }
 
+    /// FireRed's `static void HandleAction_ThrowBait(void)` (FR battle_main.c:4382). Safari.
+    pub fn handle_action_throw_bait(&mut self) {
+        self.unsupported("HandleAction_ThrowBait (safari)")
+    }
+
+    /// FireRed's `static void HandleAction_ThrowRock(void)` (FR battle_main.c:4398). Safari.
+    pub fn handle_action_throw_rock(&mut self) {
+        self.unsupported("HandleAction_ThrowRock (safari)")
+    }
+
+    /// FireRed's `static void HandleAction_OldManBallThrow(void)` (FR battle_main.c:4422). The Old
+    /// Man's catching tutorial.
+    pub fn handle_action_old_man_ball_throw(&mut self) {
+        self.unsupported("HandleAction_OldManBallThrow (the Old Man tutorial)")
+    }
+
     /// `void HandleAction_TryFinish(void)` (battle_util.c:638)
     pub fn handle_action_try_finish(&mut self) {
         if !self.handle_fainted_mon_actions() {
@@ -818,8 +858,11 @@ impl<'e> Battle<'e> {
 
     /// `void HandleAction_ActionFinished(void)` (battle_util.c:658)
     pub fn handle_action_action_finished(&mut self) {
-        let b = self.get(self.battler_by_turn_order(self.get(self.current_turn_action_number()) as usize));
-        self.set(self.battle_struct().mon_to_switch_into_id(b as usize), PARTY_SIZE as u8);
+        if self.emerald() {
+            // FireRed leaves monToSwitchIntoId as it is.
+            let b = self.get(self.battler_by_turn_order(self.get(self.current_turn_action_number()) as usize));
+            self.set(self.battle_struct().mon_to_switch_into_id(b as usize), PARTY_SIZE as u8);
+        }
         let n = self.get(self.current_turn_action_number()).wrapping_add(1);
         self.set(self.current_turn_action_number(), n);
         let a = self.get(self.actions_by_turn_order(n as usize));
@@ -865,6 +908,10 @@ impl<'e> Battle<'e> {
             BS_SCRIPTING => ret = self.get(self.battle_scripting().battler()),
             BS_FAINTED => ret = self.get(self.battler_fainted()),
             BS_FAINTED_LINK_MULTIPLE_1 => ret = self.get(self.battler_fainted()),
+            // FireRed's (FR battle_util.c:37): 0 for these four, BS_PLAYER2 and BS_OPPONENT2.
+            BS_ATTACKER_WITH_PARTNER | BS_FAINTED_LINK_MULTIPLE_2 | BS_ATTACKER_SIDE | BS_NOT_ATTACKER_SIDE | BS_PLAYER2 | BS_OPPONENT2
+                if self.firered() => {}
+            BS_PLAYER1 if self.firered() => ret = self.get_battler_at_position(B_POSITION_PLAYER_LEFT as u8),
             BS_ATTACKER_WITH_PARTNER | BS_FAINTED_LINK_MULTIPLE_2 | BS_ATTACKER_SIDE | BS_NOT_ATTACKER_SIDE | BS_PLAYER1 => {
                 ret = self.get_battler_at_position(B_POSITION_PLAYER_LEFT as u8)
             }
@@ -1115,7 +1162,7 @@ impl<'e> Battle<'e> {
         let slot = self.get(self.battle_buffer_b(a, 2)) as usize;
         let move_ = self.get(self.bu_mon(act).moves(slot));
         let choiced_move = self.battle_struct().choiced_move(a);
-        let palace = |b: &Self| b.get(b.battle_type_flags()) & em::BATTLE_TYPE_PALACE != 0;
+        let palace = |b: &Self| b.get(b.battle_type_flags()) & b.bu_em(em::BATTLE_TYPE_PALACE) != 0;
 
         if self.get(self.disable_structs(a).disabled_move()) == move_ && move_ as u32 != MOVE_NONE {
             self.set(self.battle_scripting().battler(), act);
@@ -1265,6 +1312,17 @@ impl<'e> Battle<'e> {
             self.set(self.protect_structs(act as usize).no_valid_moves(), 1);
             let s = self.sym_addr("BattleScript_NoMovesLeft");
             self.set(self.selection_battle_scripts(act as usize), s);
+            if self.firered() {
+                // FireRed also picks Struggle's target (FR battle_util.c:414).
+                let pos = self.get_battler_position(act) ^ BIT_SIDE as u8;
+                let t = if self.get(self.battle_type_flags()) & BATTLE_TYPE_DOUBLE != 0 {
+                    let r = (self.random("AreAllMovesUnusable") & 2) as u8;
+                    self.get_battler_at_position(pos | r)
+                } else {
+                    self.get_battler_at_position(pos)
+                };
+                self.set(self.battle_buffer_b(act as usize, 3), t);
+            }
         } else {
             self.set(self.protect_structs(act as usize).no_valid_moves(), 0);
         }
@@ -1913,7 +1971,9 @@ impl<'e> Battle<'e> {
                     self.set(self.special_statuses(act as usize).dmg(), 0xFFFF);
                     self.bu_execute("BattleScript_MonTookFutureAttack");
 
-                    if self.get(wfk.future_sight_counter(act as usize)) == 0 && self.get(wfk.future_sight_counter((act ^ BIT_FLANK as u8) as usize)) == 0 {
+                    // FireRed has no SIDE_STATUS_FUTUREATTACK.
+                    if self.emerald()
+                        && self.get(wfk.future_sight_counter(act as usize)) == 0 && self.get(wfk.future_sight_counter((act ^ BIT_FLANK as u8) as usize)) == 0 {
                         let side = self.get_battler_position(self.bu_tgt()) & BIT_SIDE as u8;
                         self.update(self.side_statuses(side as usize), |v| v & !(SIDE_STATUS_FUTUREATTACK as u16));
                     }
@@ -1953,12 +2013,17 @@ impl<'e> Battle<'e> {
                     return true;
                 }
             }
+            if self.firered() {
+                // FireRed's case 1 ends with `break` (no Arena state).
+                self.bu_hm_clr(HITMARKER_GRUDGE | HITMARKER_SKIP_DMG_TRACK);
+                return false;
+            }
             self.set(bs.wish_perish_song_state(), 2);
             self.set(bs.wish_perish_song_battler_id(), 0);
             // fall through
             state = 2;
         }
-        if state == 2 {
+        if state == 2 && self.emerald() {
             if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_ARENA != 0
                 && self.get(bs.arena_turn_counter()) == 2
                 && self.bu_hp(0) != 0
@@ -2107,12 +2172,14 @@ impl<'e> Battle<'e> {
     pub fn atk_canceller_unable_to_use_move(&mut self) -> u8 {
         let mut effect: u8 = 0;
         let bide_dmg = self.battle_scripting().bide_dmg();
-        let tracker = self.battle_struct().atk_canceller_tracker();
+        let tracker = self.bu_canceller_tracker();
+        let end = if self.firered() { FR_CANCELLER_END } else { CANCELLER_END };
         loop {
             let att = self.bu_att();
             let a = att as usize;
             let mon = self.bu_mon(att);
-            match self.get(tracker) {
+            let raw = self.get(tracker);
+            match self.bu_canceller_stage(raw) {
                 CANCELLER_FLAGS => {
                     // flags clear
                     self.update(mon.status2(), |v| v & !STATUS2_DESTINY_BOND);
@@ -2292,6 +2359,19 @@ impl<'e> Battle<'e> {
                     }
                     self.update(tracker, |v| v.wrapping_add(1));
                 }
+                CANCELLER_GHOST => {
+                    // FireRed's GHOST in pokemon tower
+                    if self.bu_ghost_without_scope() {
+                        if self.get_battler_side(att) == B_SIDE_PLAYER as u8 {
+                            self.bu_goto("BattleScript_TooScaredToMove");
+                        } else {
+                            self.bu_goto("BattleScript_GhostGetOutGetOut");
+                        }
+                        self.bu_comm(MULTISTRING_CHOOSER, 0);
+                        effect = 1;
+                    }
+                    self.update(tracker, |v| v.wrapping_add(1));
+                }
                 CANCELLER_IN_LOVE => {
                     // infatuation
                     if self.bu_s2(att) & STATUS2_INFATUATION != 0 {
@@ -2354,9 +2434,9 @@ impl<'e> Battle<'e> {
                     self.update(tracker, |v| v.wrapping_add(1));
                 }
                 CANCELLER_END => {}
-                t => self.unsupported(format!("AtkCanceller_UnableToUseMove: atkCancellerTracker {t} (the game loops forever)")),
+                _ => self.unsupported(format!("AtkCanceller_UnableToUseMove: atkCancellerTracker {raw} (the game loops forever)")),
             }
-            if !(self.get(tracker) != CANCELLER_END && effect == 0) {
+            if !(self.get(tracker) != end && effect == 0) {
                 break;
             }
         }
@@ -2401,7 +2481,7 @@ impl<'e> Battle<'e> {
             return false;
         }
 
-        if flags & em::BATTLE_TYPE_INGAME_PARTNER != 0 {
+        if flags & self.bu_em(em::BATTLE_TYPE_INGAME_PARTNER) != 0 {
             let party = if self.get_battler_side(battler) == B_SIDE_PLAYER as u8 { player_party } else { enemy_party };
 
             let player_id = ((battler as u32 & BIT_FLANK) / 2) as u8 as i32;
@@ -2409,7 +2489,7 @@ impl<'e> Battle<'e> {
         } else if flags & BATTLE_TYPE_MULTI != 0 {
             let party;
             let player_id: u8;
-            if flags & em::BATTLE_TYPE_TOWER_LINK_MULTI != 0 {
+            if flags & self.bu_em(em::BATTLE_TYPE_TOWER_LINK_MULTI) != 0 {
                 if self.get_battler_side(battler) == B_SIDE_PLAYER as u8 {
                     party = player_party;
                     let flank_id = self.get_battler_multiplayer_id(battler as u16) as u8;
@@ -2428,7 +2508,7 @@ impl<'e> Battle<'e> {
 
             let p = player_id as i32;
             self.bu_no_alive_in(party, p * mps, p * mps + mps, p * mps + mps)
-        } else if flags & em::BATTLE_TYPE_TWO_OPPONENTS != 0 && self.get_battler_side(battler) == B_SIDE_OPPONENT as u8 {
+        } else if flags & self.bu_em(em::BATTLE_TYPE_TWO_OPPONENTS) != 0 && self.get_battler_side(battler) == B_SIDE_OPPONENT as u8 {
             let party = enemy_party;
 
             let player_id: i32 = if battler == 1 { 0 } else { mps };
@@ -2579,6 +2659,11 @@ impl<'e> Battle<'e> {
 
             let lua = |b: &Self| b.get(b.last_used_ability()) as u32;
 
+            // FireRed: no Intimidate or Trace against the Ghost (FR battle_util.c:1696).
+            if self.firered() && self.bu_ghost_without_scope() && (lua(self) == ABILITY_INTIMIDATE || lua(self) == ABILITY_TRACE) {
+                return effect as u8;
+            }
+
             match case_id as u32 {
                 ABILITYEFFECT_ON_SWITCHIN => {
                     // 0
@@ -2587,7 +2672,7 @@ impl<'e> Battle<'e> {
                     }
                     let l = lua(self);
                     if l == ABILITYEFFECT_SWITCH_IN_WEATHER {
-                        if self.get(self.battle_type_flags()) & em::BATTLE_TYPE_RECORDED == 0 {
+                        if self.get(self.battle_type_flags()) & self.bu_em(em::BATTLE_TYPE_RECORDED) == 0 {
                             match self.bu_get_current_weather() as u32 {
                                 WEATHER_RAIN | WEATHER_RAIN_THUNDERSTORM | WEATHER_DOWNPOUR => {
                                     if self.get(self.battle_weather()) as u32 & B_WEATHER_RAIN == 0 {
@@ -2621,7 +2706,7 @@ impl<'e> Battle<'e> {
                             self.bu_comm(MULTISTRING_CHOOSER, w);
                             self.bu_push_cb("BattleScript_OverworldWeatherStarts");
                         }
-                    } else if l == em::ABILITY_DOWNLOAD && self.e.stp {
+                    } else if l == em::ABILITY_DOWNLOAD && self.e.stp && self.emerald() {
                         // The stp build's addition (pret's build has no such case).
                         if self.get(self.special_statuses(battler as usize).switch_in_ability_done()) == 0 {
                             let stat_id: u32;
@@ -2854,7 +2939,7 @@ impl<'e> Battle<'e> {
                 ABILITYEFFECT_ON_DAMAGE => {
                     // Contact abilities and Color Change
                     let l = lua(self);
-                    if l == em::ABILITY_MUMMY && self.e.stp {
+                    if l == em::ABILITY_MUMMY && self.e.stp && self.emerald() {
                         // The stp build's addition (pret's build has no such case).
                         let att = self.bu_att();
                         if self.get(self.move_result_flags()) as u32 & MOVE_RESULT_NO_EFFECT == 0
@@ -3198,6 +3283,26 @@ impl<'e> Battle<'e> {
                         }
                     }
                 }
+                ABILITYEFFECT_CHECK_FIELD_EXCEPT_BATTLER if self.firered() => {
+                    // 15, FireRed's: the first opposing battler, else the last other one of the
+                    // battler's side (FR battle_util.c:2364).
+                    let side = self.get_battler_side(battler);
+                    for i in 0..self.bu_count() {
+                        if self.get_battler_side(i) != side && self.bu_ability(i) == ability as u32 {
+                            self.set(self.last_used_ability(), ability);
+                            effect = i as u32 + 1;
+                            break;
+                        }
+                    }
+                    if effect == 0 {
+                        for i in 0..self.bu_count() {
+                            if self.bu_ability(i) == ability as u32 && self.get_battler_side(i) == side && i != battler {
+                                self.set(self.last_used_ability(), ability);
+                                effect = i as u32 + 1;
+                            }
+                        }
+                    }
+                }
                 ABILITYEFFECT_CHECK_FIELD_EXCEPT_BATTLER => {
                     // 15
                     for i in 0..self.bu_count() {
@@ -3360,7 +3465,8 @@ impl<'e> Battle<'e> {
         match case_id as u32 {
             ITEMEFFECT_ON_SWITCH_IN => match battler_hold_effect as u32 {
                 HOLD_EFFECT_DOUBLE_PRIZE => {
-                    if self.get_battler_side(battler_id) == B_SIDE_PLAYER as u8 {
+                    // FireRed: either side's Amulet Coin.
+                    if self.firered() || self.get_battler_side(battler_id) == B_SIDE_PLAYER as u8 {
                         self.set(self.battle_struct().money_multiplier(), 2);
                     }
                 }
@@ -3760,7 +3866,8 @@ impl<'e> Battle<'e> {
                             let cm = self.get(self.current_move()) as usize;
                             if self.get(self.move_result_flags()) as u32 & MOVE_RESULT_NO_EFFECT == 0
                                 && self.bu_target_turn_damaged()
-                                && (self.random(CALLER) % 100) < atk_hold_effect_param as u16
+                                && (self.random(CALLER) % 100)
+                                    < (if self.firered() { battler_hold_effect_param } else { atk_hold_effect_param }) as u16
                                 && self.get(self.battle_moves(cm).flags()) as u32 & FLAG_KINGS_ROCK_AFFECTED != 0
                                 && self.bu_hp(self.bu_tgt()) != 0
                             {
@@ -3917,7 +4024,8 @@ impl<'e> Battle<'e> {
         let mut obedience_level: u8 = 0;
         const CALLER: &str = "IsMonDisobedient";
 
-        if self.get(self.battle_type_flags()) & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK) != 0 {
+        let early = if self.firered() { BATTLE_TYPE_LINK | fr::BATTLE_TYPE_POKEDUDE } else { BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK };
+        if self.get(self.battle_type_flags()) & early != 0 {
             return 0;
         }
         let att = self.bu_att();
@@ -3929,32 +4037,32 @@ impl<'e> Battle<'e> {
         if self.is_battler_modern_fateful_encounter(att) {
             // only false if illegal Mew or Deoxys
             let flags = self.get(self.battle_type_flags());
-            if flags & em::BATTLE_TYPE_INGAME_PARTNER != 0 && self.get_battler_position(att) == 2 {
+            if flags & self.bu_em(em::BATTLE_TYPE_INGAME_PARTNER) != 0 && self.get_battler_position(att) == 2 {
                 return 0;
             }
-            if flags & em::BATTLE_TYPE_FRONTIER != 0 {
+            if flags & self.bu_em(em::BATTLE_TYPE_FRONTIER) != 0 {
                 return 0;
             }
-            if flags & em::BATTLE_TYPE_RECORDED != 0 {
+            if flags & self.bu_em(em::BATTLE_TYPE_RECORDED) != 0 {
                 return 0;
             }
             let ot_id = self.get(mon.ot_id());
             if !self.is_other_trainer(ot_id, mon.ot_name(0).addr) {
                 return 0;
             }
-            if self.flag_get(em::FLAG_BADGE08_GET as u16) {
+            if self.flag_get(self.bu_badge(8)) {
                 return 0;
             }
 
             obedience_level = 10;
 
-            if self.flag_get(em::FLAG_BADGE02_GET as u16) {
+            if self.flag_get(self.bu_badge(2)) {
                 obedience_level = 30;
             }
-            if self.flag_get(em::FLAG_BADGE04_GET as u16) {
+            if self.flag_get(self.bu_badge(4)) {
                 obedience_level = 50;
             }
-            if self.flag_get(em::FLAG_BADGE06_GET as u16) {
+            if self.flag_get(self.bu_badge(6)) {
                 obedience_level = 70;
             }
         }
@@ -3981,7 +4089,8 @@ impl<'e> Battle<'e> {
 
         rnd = (self.random(CALLER) & 255) as i32;
         calc = ((level as i32 + obedience_level as i32) * rnd) >> 8;
-        if calc < obedience_level as i32 {
+        // FireRed's additional check for Focus Punch.
+        if calc < obedience_level as i32 && (self.emerald() || self.get(self.current_move()) as u32 != MOVE_FOCUS_PUNCH) {
             let pos = self.get(self.curr_move_pos()) as u32;
             calc = self.check_move_limitations(att, bit(pos) as u8, MOVE_LIMITATIONS_ALL as u8) as i32;
             if calc as u32 == em::ALL_MOVES_MASK {
@@ -4048,6 +4157,56 @@ impl<'e> Battle<'e> {
                 self.bu_comm(MULTISTRING_CHOOSER, r);
                 self.bu_goto("BattleScript_MoveUsedLoafingAround");
                 1
+            }
+        }
+    }
+}
+
+// --- FireRed's differences: helpers of this file -------------------------------------------------
+impl<'e> Battle<'e> {
+    /// An Emerald-only `BATTLE_TYPE_*` mask: itself in Emerald, 0 in FireRed (which reuses some of
+    /// those bits for its own battle types and has none of those battles).
+    #[inline]
+    fn bu_em(&self, mask: u32) -> u32 {
+        if self.firered() { 0 } else { mask }
+    }
+
+    /// FireRed's `IS_BATTLE_TYPE_GHOST_WITHOUT_SCOPE(gBattleTypeFlags)` (the Pokémon Tower's
+    /// Marowak without the Silph Scope).
+    fn bu_ghost_without_scope(&self) -> bool {
+        let f = self.get(self.battle_type_flags());
+        f & fr::BATTLE_TYPE_GHOST != 0 && f & fr::BATTLE_TYPE_GHOST_UNVEILED == 0
+    }
+
+    /// `FLAG_BADGE0n_GET` of the game.
+    fn bu_badge(&self, n: u32) -> u16 {
+        let base = if self.firered() { fr::FLAG_BADGE01_GET } else { em::FLAG_BADGE01_GET };
+        (base + n - 1) as u16
+    }
+
+    /// `gBattleStruct->atkCancellerTracker` (FireRed's layout names it `atkCancelerTracker`).
+    fn bu_canceller_tracker(&self) -> F<u8> {
+        if self.firered() {
+            self.battle_struct().atk_canceler_tracker()
+        } else {
+            self.battle_struct().atk_canceller_tracker()
+        }
+    }
+
+    /// The AtkCanceller_UnableToUseMove stage of a tracker value, on Emerald's numbering (FireRed's
+    /// CANCELLER_GHOST is [`CANCELLER_GHOST`]); 0xFF for a value past the game's CANCELLER_END.
+    fn bu_canceller_stage(&self, t: u8) -> u8 {
+        if self.firered() {
+            match t {
+                0..=CANCELLER_PARALYSED => t,
+                FR_CANCELLER_GHOST => CANCELLER_GHOST,
+                12..=FR_CANCELLER_END => t - 1,
+                _ => 0xFF,
+            }
+        } else {
+            match t {
+                0..=CANCELLER_END => t,
+                _ => 0xFF,
             }
         }
     }

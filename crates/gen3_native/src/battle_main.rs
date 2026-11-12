@@ -5,6 +5,7 @@
 
 use crate::prelude::*;
 use crate::consts::emerald as em;
+use crate::consts::firered as fr;
 
 // HandleTurnActionSelectionState's states (battle_main.c's enum).
 const STATE_TURN_START_RECORD: u8 = 0;
@@ -16,6 +17,16 @@ const STATE_WAIT_ACTION_CONFIRMED: u8 = 5;
 const STATE_SELECTION_SCRIPT: u8 = 6;
 const STATE_WAIT_SET_BEFORE_ACTION: u8 = 7;
 const STATE_SELECTION_SCRIPT_MAY_RUN: u8 = 8;
+
+// FireRed's HandleTurnActionSelectionState states (its battle_main.c's enum: no
+// STATE_TURN_START_RECORD, no STATE_SELECTION_SCRIPT_MAY_RUN).
+const FR_STATE_BEFORE_ACTION_CHOSEN: u8 = 0;
+const FR_STATE_WAIT_ACTION_CHOSEN: u8 = 1;
+const FR_STATE_WAIT_ACTION_CASE_CHOSEN: u8 = 2;
+const FR_STATE_WAIT_ACTION_CONFIRMED_STANDBY: u8 = 3;
+const FR_STATE_WAIT_ACTION_CONFIRMED: u8 = 4;
+const FR_STATE_SELECTION_SCRIPT: u8 = 5;
+const FR_STATE_WAIT_SET_BEFORE_ACTION: u8 = 6;
 
 // recorded_battle.h
 const B_RECORD_MODE_RECORDING: u8 = 1;
@@ -485,7 +496,10 @@ impl<'e> Battle<'e> {
         self.set(self.move_result_flags(), 0);
         let ab = self.bm_ab() as usize;
         self.set(self.disable_structs(ab).is_first_turn(), 2);
-        self.set(self.disable_structs(ab).truant_switch_in_hack(), self.get(copy.truant_switch_in_hack()));
+        if self.emerald() {
+            // FireRed leaves truantSwitchInHack zeroed.
+            self.set(self.disable_structs(ab).truant_switch_in_hack(), self.get(copy.truant_switch_in_hack()));
+        }
         self.set(self.last_moves(ab), MOVE_NONE as u16);
         self.set(self.last_landed_moves(ab), MOVE_NONE as u16);
         self.set(self.last_hit_by_type(ab), 0);
@@ -503,6 +517,10 @@ impl<'e> Battle<'e> {
         let flags = self.bm_resource_flags();
         self.set(flags.flags(ab), 0);
         self.set(self.current_move(), MOVE_NONE as u16);
+        if self.firered() {
+            // FireRed has no Arena counter and never clears the AI's move and ability memory.
+            return;
+        }
         self.set(self.battle_struct().arena_turn_counter(), 0xFF);
 
         let ab = self.bm_ab();
@@ -513,6 +531,8 @@ impl<'e> Battle<'e> {
 
     /// The part SwitchInClearSetData and FaintClearSetData share: `lastTakenMove` and
     /// `lastTakenMoveFrom` of gActiveBattler, `palaceFlags`, and the other battlers' entries.
+    /// FireRed has no `palaceFlags` and clears `lastTakenMove` of every other battler (the
+    /// partner too); Emerald only of the other side's.
     fn bm_clear_last_taken_moves(&mut self) {
         let ab = self.bm_ab() as usize;
         let bs = self.battle_struct();
@@ -522,12 +542,14 @@ impl<'e> Battle<'e> {
             self.set(bs.last_taken_move_from(ab * 8 + k), 0);
         }
 
-        self.update(self.battle_struct().palace_flags(), |f| f & !(Self::bm_bit(ab as u8) as u8));
+        if self.emerald() {
+            self.update(self.battle_struct().palace_flags(), |f| f & !(Self::bm_bit(ab as u8) as u8));
+        }
 
         let mut i = 0u8;
         while i < self.bm_count() {
             let ab = self.bm_ab();
-            if i != ab && self.get_battler_side(i) != self.get_battler_side(ab) {
+            if i != ab && (self.firered() || self.get_battler_side(i) != self.get_battler_side(ab)) {
                 let bs = self.battle_struct();
                 self.set(bs.last_taken_move(i as usize * 2), MOVE_NONE as u8);
                 self.set(bs.last_taken_move(i as usize * 2 + 1), MOVE_NONE as u8);
@@ -623,6 +645,10 @@ impl<'e> Battle<'e> {
         let t2 = self.get(self.species_info(species).types(1));
         self.set(self.battle_mons(ab).type2(), t2);
 
+        if self.firered() {
+            // FireRed never clears the AI's move and ability memory.
+            return;
+        }
         let ab = self.bm_ab();
         self.clear_battler_move_history(ab);
         let ab = self.bm_ab();
@@ -681,6 +707,18 @@ impl<'e> Battle<'e> {
     #[allow(unused_variables)]
     pub fn battle_intro_opponent1_sends_out_mon_animation(&mut self) {
         self.unsupported("BattleIntroOpponent1SendsOutMonAnimation is not ported")
+    }
+
+    /// FireRed's `static void BattleIntroOpponentSendsOutMonAnimation(void)` (FR battle_main.c:2751;
+    /// Emerald's BattleIntroOpponent1/2SendsOutMonAnimation). The intro runs before the snapshot.
+    pub fn battle_intro_opponent_sends_out_mon_animation(&mut self) {
+        self.unsupported("BattleIntroOpponentSendsOutMonAnimation is not ported")
+    }
+
+    /// FireRed's `static void BattleIntroPlayerSendsOutMonAnimation(void)` (FR battle_main.c:2806;
+    /// Emerald's BattleIntroPlayer1/2SendsOutMonAnimation). The intro runs before the snapshot.
+    pub fn battle_intro_player_sends_out_mon_animation(&mut self) {
+        self.unsupported("BattleIntroPlayerSendsOutMonAnimation is not ported")
     }
 
     /// `static void BattleIntroRecordMonsToDex(void)` (battle_main.c:3673)
@@ -824,7 +862,7 @@ impl<'e> Battle<'e> {
         let r = self.random("TryDoEventsBeforeFirstTurn");
         self.set(self.random_turn_number(), r);
 
-        if self.bm_flags() & em::BATTLE_TYPE_ARENA != 0 {
+        if self.bm_flags() & self.bm_em(em::BATTLE_TYPE_ARENA) != 0 {
             // StopCryAndClearCrySongs(); BattleScriptExecute(BattleScript_ArenaTurnBeginning);
             self.unsupported("TryDoEventsBeforeFirstTurn: Battle Arena");
         }
@@ -900,7 +938,9 @@ impl<'e> Battle<'e> {
 
         if self.get(self.battle_results().battle_turn_counter()) < 0xFF {
             self.update(self.battle_results().battle_turn_counter(), |c| c.wrapping_add(1));
-            self.update(self.battle_struct().arena_turn_counter(), |c| c.wrapping_add(1));
+            if self.emerald() {
+                self.update(self.battle_struct().arena_turn_counter(), |c| c.wrapping_add(1));
+            }
         }
 
         let mut i = 0u8;
@@ -921,6 +961,9 @@ impl<'e> Battle<'e> {
         let r = self.random("BattleTurnPassed");
         self.set(self.random_turn_number(), r);
 
+        if self.firered() {
+            return;
+        }
         if self.bm_flags() & em::BATTLE_TYPE_PALACE != 0 {
             // BattleScriptExecute(BattleScript_PalacePrintFlavorText);
             self.unsupported("BattleTurnPassed: Battle Palace");
@@ -1037,6 +1080,9 @@ impl<'e> Battle<'e> {
 
     /// `static void HandleTurnActionSelectionState(void)` (battle_main.c:4105)
     pub fn handle_turn_action_selection_state(&mut self) {
+        if self.firered() {
+            return self.handle_turn_action_selection_state_fr();
+        }
         let mut i: i32;
         let comm = |s: &Self, b: u8| s.battle_communication(b as usize);
         let buf_b = |s: &Self, b: u8, k: usize| s.get(s.battle_buffer_b(b as usize, k));
@@ -1484,6 +1530,343 @@ impl<'e> Battle<'e> {
         }
     }
 
+    /// FireRed's `static void HandleTurnActionSelectionState(void)` (FR battle_main.c:3096): its
+    /// own state numbers, no recorded battles, no Palace/Arena/Frontier branches, the Safari bait
+    /// and the Old Man's throw.
+    fn handle_turn_action_selection_state_fr(&mut self) {
+        let mut i: i32;
+        let comm = |s: &Self, b: u8| s.battle_communication(b as usize);
+        let buf_b = |s: &Self, b: u8, k: usize| s.get(s.battle_buffer_b(b as usize, k));
+
+        self.set(self.battle_communication(ACTIONS_CONFIRMED_COUNT as usize), 0);
+        self.set(self.active_battler(), 0);
+        while self.bm_ab() < self.bm_count() {
+            let position = self.get_battler_position(self.bm_ab());
+            match self.get(comm(self, self.bm_ab())) {
+                FR_STATE_BEFORE_ACTION_CHOSEN => {
+                    // Choose an action.
+                    self.set(self.battle_struct().mon_to_switch_into_id(self.bm_ab() as usize), PARTY_SIZE as u8);
+                    if self.bm_flags() & BATTLE_TYPE_MULTI != 0
+                        || (position as u32 & BIT_FLANK) == B_FLANK_LEFT
+                        || {
+                            let p = self.get_battler_at_position(position ^ BIT_FLANK as u8);
+                            self.get(self.battle_struct().absent_battler_flags()) as u32 & Self::bm_bit(p) != 0
+                        }
+                        || {
+                            let p = self.get_battler_at_position(position ^ BIT_FLANK as u8);
+                            self.get(comm(self, p)) == FR_STATE_WAIT_ACTION_CONFIRMED
+                        }
+                    {
+                        if self.get(self.battle_struct().absent_battler_flags()) as u32 & Self::bm_bit(self.bm_ab()) != 0 {
+                            self.set(self.chosen_action_by_battler(self.bm_ab() as usize), B_ACTION_NOTHING_FAINTED as u8);
+                            if self.bm_flags() & BATTLE_TYPE_MULTI == 0 {
+                                self.set(comm(self, self.bm_ab()), FR_STATE_WAIT_ACTION_CONFIRMED);
+                            } else {
+                                self.set(comm(self, self.bm_ab()), FR_STATE_WAIT_ACTION_CONFIRMED_STANDBY);
+                            }
+                        } else if self.get(self.battle_mons(self.bm_ab() as usize).status2()) & STATUS2_MULTIPLETURNS != 0
+                            || self.get(self.battle_mons(self.bm_ab() as usize).status2()) & STATUS2_RECHARGE != 0
+                        {
+                            self.set(self.chosen_action_by_battler(self.bm_ab() as usize), B_ACTION_USE_MOVE as u8);
+                            self.set(comm(self, self.bm_ab()), FR_STATE_WAIT_ACTION_CONFIRMED_STANDBY);
+                        } else {
+                            let action = self.get(self.chosen_action_by_battler(0));
+                            let item = buf_b(self, 0, 1) as u16 | ((buf_b(self, 0, 2) as u16) << 8);
+                            self.btl_controller_emit_choose_action(BUFFER_A as u8, action, item);
+                            self.mark_battler_for_controller_exec(self.bm_ab());
+                            self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                        }
+                    }
+                }
+                FR_STATE_WAIT_ACTION_CHOSEN => {
+                    // Try to perform an action.
+                    if !self.bm_exec_busy(self.bm_ab()) {
+                        let ab = self.bm_ab();
+                        self.set(self.chosen_action_by_battler(ab as usize), buf_b(self, ab, 1));
+
+                        match buf_b(self, self.bm_ab(), 1) as u32 {
+                            B_ACTION_USE_MOVE => {
+                                if self.are_all_moves_unusable() {
+                                    let ab = self.bm_ab();
+                                    self.set(comm(self, ab), FR_STATE_SELECTION_SCRIPT);
+                                    self.set(self.battle_struct().selection_script_finished(ab as usize), 0);
+                                    self.set(self.battle_struct().state_id_after_sel_script(ab as usize), FR_STATE_WAIT_ACTION_CONFIRMED_STANDBY);
+                                    self.set(self.battle_struct().move_target(ab as usize), buf_b(self, ab, 3));
+                                    return;
+                                } else if self.get(self.disable_structs(self.bm_ab() as usize).encored_move()) != MOVE_NONE as u16 {
+                                    let ab = self.bm_ab() as usize;
+                                    let em_move = self.get(self.disable_structs(ab).encored_move());
+                                    self.set(self.chosen_move_by_battler(ab), em_move);
+                                    let pos = self.get(self.disable_structs(ab).encored_move_pos());
+                                    self.set(self.battle_struct().chosen_move_positions(ab), pos);
+                                    self.set(comm(self, ab as u8), FR_STATE_WAIT_ACTION_CONFIRMED_STANDBY);
+                                    return;
+                                } else {
+                                    let mi = self.tmp(ChooseMoveStruct::sizeof(self.l) as usize);
+                                    let move_info = ChooseMoveStruct::at(mi, self.l);
+                                    let ab = self.bm_ab() as usize;
+                                    let bm = self.battle_mons(ab);
+                                    self.set(move_info.species(), self.get(bm.species()));
+                                    self.set(move_info.mon_type1(), self.get(bm.type1()));
+                                    self.set(move_info.mon_type2(), self.get(bm.type2()));
+
+                                    for k in 0..MAX_MON_MOVES as usize {
+                                        let bm = self.battle_mons(self.bm_ab() as usize);
+                                        self.set(move_info.moves(k), self.get(bm.moves(k)));
+                                        self.set(move_info.current_pp(k), self.get(bm.pp(k)));
+                                        let mv = self.get(bm.moves(k));
+                                        let bonuses = self.get(bm.pp_bonuses());
+                                        let max = self.calculate_pp_with_bonus(mv, bonuses, k as u8);
+                                        self.set(move_info.max_pp(k), max);
+                                    }
+
+                                    let double = self.bm_flags() & BATTLE_TYPE_DOUBLE != 0;
+                                    self.btl_controller_emit_choose_move(BUFFER_A as u8, double, false, mi);
+                                    self.mark_battler_for_controller_exec(self.bm_ab());
+                                }
+                            }
+                            B_ACTION_USE_ITEM => {
+                                if self.bm_flags() & (BATTLE_TYPE_LINK | BATTLE_TYPE_BATTLE_TOWER | BATTLE_TYPE_EREADER_TRAINER) != 0 {
+                                    let ab = self.bm_ab();
+                                    let s = self.sym_addr("BattleScript_ActionSelectionItemsCantBeUsed");
+                                    self.set(self.selection_battle_scripts(ab as usize), s);
+                                    self.bm_start_selection_script(FR_STATE_SELECTION_SCRIPT, FR_STATE_BEFORE_ACTION_CHOSEN);
+                                    return;
+                                } else {
+                                    let orders = self.battle_struct().battler_party_orders(self.bm_ab() as usize, 0).addr;
+                                    self.btl_controller_emit_choose_item(BUFFER_A as u8, orders);
+                                    self.mark_battler_for_controller_exec(self.bm_ab());
+                                }
+                            }
+                            B_ACTION_SWITCH => {
+                                let ab = self.bm_ab() as usize;
+                                let pi = self.get(self.battler_party_indexes(ab)) as u8;
+                                self.set(self.battle_struct().battler_party_indexes(ab), pi);
+                                let orders = |s: &Self| s.battle_struct().battler_party_orders(s.bm_ab() as usize, 0).addr;
+                                if self.get(self.battle_mons(ab).status2()) & (STATUS2_WRAPPED | STATUS2_ESCAPE_PREVENTION) != 0
+                                    || self.get(self.statuses3(ab)) & STATUS3_ROOTED != 0
+                                {
+                                    let o = orders(self);
+                                    self.btl_controller_emit_choose_pokemon(BUFFER_A as u8, PARTY_ACTION_CANT_SWITCH as u8, 6, ABILITY_NONE as u8, o);
+                                } else if {
+                                    // i = ABILITY_ON_OPPOSING_FIELD(gActiveBattler, ABILITY_SHADOW_TAG)
+                                    i = self.ability_battle_effects(ABILITYEFFECT_CHECK_OTHER_SIDE as u8, self.bm_ab(), ABILITY_SHADOW_TAG as u8, 0, 0) as i32;
+                                    i != 0
+                                } || {
+                                    i = self.ability_battle_effects(ABILITYEFFECT_CHECK_OTHER_SIDE as u8, self.bm_ab(), ABILITY_ARENA_TRAP as u8, 0, 0) as i32;
+                                    i != 0
+                                        && !self.bm_is_of_type(self.bm_ab(), TYPE_FLYING)
+                                        && self.get(self.battle_mons(self.bm_ab() as usize).ability()) != ABILITY_LEVITATE as u8
+                                } || {
+                                    i = self.ability_battle_effects(
+                                        ABILITYEFFECT_CHECK_FIELD_EXCEPT_BATTLER as u8,
+                                        self.bm_ab(),
+                                        ABILITY_MAGNET_PULL as u8,
+                                        0,
+                                        0,
+                                    ) as i32;
+                                    i != 0 && self.bm_is_of_type(self.bm_ab(), TYPE_STEEL)
+                                } {
+                                    let case_id = (((i - 1) << 4) | PARTY_ACTION_ABILITY_PREVENTS as i32) as u8;
+                                    let a = self.get(self.last_used_ability());
+                                    let o = orders(self);
+                                    self.btl_controller_emit_choose_pokemon(BUFFER_A as u8, case_id, 6, a, o);
+                                } else {
+                                    let ab = self.bm_ab();
+                                    if ab == 2 && self.get(self.chosen_action_by_battler(0)) == B_ACTION_SWITCH as u8 {
+                                        let slot = self.get(self.battle_struct().mon_to_switch_into_id(0));
+                                        let o = orders(self);
+                                        self.btl_controller_emit_choose_pokemon(BUFFER_A as u8, PARTY_ACTION_CHOOSE_MON as u8, slot, ABILITY_NONE as u8, o);
+                                    } else if ab == 3 && self.get(self.chosen_action_by_battler(1)) == B_ACTION_SWITCH as u8 {
+                                        let slot = self.get(self.battle_struct().mon_to_switch_into_id(1));
+                                        let o = orders(self);
+                                        self.btl_controller_emit_choose_pokemon(BUFFER_A as u8, PARTY_ACTION_CHOOSE_MON as u8, slot, ABILITY_NONE as u8, o);
+                                    } else {
+                                        let o = orders(self);
+                                        self.btl_controller_emit_choose_pokemon(BUFFER_A as u8, PARTY_ACTION_CHOOSE_MON as u8, 6, ABILITY_NONE as u8, o);
+                                    }
+                                }
+                                self.mark_battler_for_controller_exec(self.bm_ab());
+                            }
+                            B_ACTION_SAFARI_BALL => {
+                                if self.is_player_party_and_pokemon_storage_full() {
+                                    let ab = self.bm_ab();
+                                    let s = self.sym_addr("BattleScript_PrintFullBox");
+                                    self.set(self.selection_battle_scripts(ab as usize), s);
+                                    self.bm_start_selection_script(FR_STATE_SELECTION_SCRIPT, FR_STATE_BEFORE_ACTION_CHOSEN);
+                                    return;
+                                }
+                            }
+                            B_ACTION_CANCEL_PARTNER => {
+                                self.set(comm(self, self.bm_ab()), FR_STATE_WAIT_SET_BEFORE_ACTION);
+                                let pos = self.get_battler_position(self.bm_ab());
+                                let p = self.get_battler_at_position(pos ^ BIT_FLANK as u8);
+                                self.set(comm(self, p), FR_STATE_BEFORE_ACTION_CHOSEN);
+                                self.btl_controller_emit_end_bounce_effect(BUFFER_A as u8);
+                                self.mark_battler_for_controller_exec(self.bm_ab());
+                                return;
+                            }
+                            _ => {}
+                        }
+                        let flags = self.bm_flags();
+                        if flags & BATTLE_TYPE_TRAINER != 0
+                            && flags & BATTLE_TYPE_LINK == 0
+                            && buf_b(self, self.bm_ab(), 1) == B_ACTION_RUN as u8
+                        {
+                            let s = self.sym_addr("BattleScript_PrintCantRunFromTrainer");
+                            self.battle_script_execute(s);
+                            self.set(comm(self, self.bm_ab()), FR_STATE_BEFORE_ACTION_CHOSEN);
+                        } else if self.is_running_from_battle_impossible() != BATTLE_RUN_SUCCESS as u8
+                            && buf_b(self, self.bm_ab(), 1) == B_ACTION_RUN as u8
+                        {
+                            let ab = self.bm_ab();
+                            let s = self.sym_addr("BattleScript_PrintCantEscapeFromBattle");
+                            self.set(self.selection_battle_scripts(ab as usize), s);
+                            self.bm_start_selection_script(FR_STATE_SELECTION_SCRIPT, FR_STATE_BEFORE_ACTION_CHOSEN);
+                            return;
+                        } else {
+                            self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                        }
+                    }
+                }
+                FR_STATE_WAIT_ACTION_CASE_CHOSEN => {
+                    if !self.bm_exec_busy(self.bm_ab()) {
+                        match self.get(self.chosen_action_by_battler(self.bm_ab() as usize)) as u32 {
+                            B_ACTION_USE_MOVE => match buf_b(self, self.bm_ab(), 1) {
+                                3..=9 => {
+                                    let ab = self.bm_ab();
+                                    self.set(self.chosen_action_by_battler(ab as usize), buf_b(self, ab, 1));
+                                    return;
+                                }
+                                _ => {
+                                    let ab = self.bm_ab();
+                                    if (buf_b(self, ab, 2) as u32 | ((buf_b(self, ab, 3) as u32) << 8)) == 0xFFFF {
+                                        self.set(comm(self, ab), FR_STATE_BEFORE_ACTION_CHOSEN);
+                                    } else if self.try_set_cant_select_move_battle_script() != 0 {
+                                        let ab = self.bm_ab();
+                                        self.set(comm(self, ab), FR_STATE_SELECTION_SCRIPT);
+                                        self.set(self.battle_struct().selection_script_finished(ab as usize), 0);
+                                        self.set(self.battle_buffer_b(ab as usize, 1), 0);
+                                        self.set(self.battle_struct().state_id_after_sel_script(ab as usize), FR_STATE_WAIT_ACTION_CHOSEN);
+                                        return;
+                                    } else {
+                                        let ab = self.bm_ab();
+                                        self.set(self.battle_struct().chosen_move_positions(ab as usize), buf_b(self, ab, 2));
+                                        let pos = self.get(self.battle_struct().chosen_move_positions(ab as usize));
+                                        let mv = self.get(self.battle_mons(ab as usize).moves(pos as usize));
+                                        self.set(self.chosen_move_by_battler(ab as usize), mv);
+                                        self.set(self.battle_struct().move_target(ab as usize), buf_b(self, ab, 3));
+                                        self.update(comm(self, ab), |c| c.wrapping_add(1));
+                                    }
+                                }
+                            },
+                            B_ACTION_USE_ITEM => {
+                                let ab = self.bm_ab();
+                                let item = buf_b(self, ab, 1) as u16 | ((buf_b(self, ab, 2) as u16) << 8);
+                                if item == 0 {
+                                    self.set(comm(self, ab), FR_STATE_BEFORE_ACTION_CHOSEN);
+                                } else {
+                                    self.set(self.last_used_item(), item);
+                                    self.update(comm(self, ab), |c| c.wrapping_add(1));
+                                }
+                            }
+                            B_ACTION_SWITCH => {
+                                let ab = self.bm_ab();
+                                if buf_b(self, ab, 1) == PARTY_SIZE as u8 {
+                                    self.set(comm(self, ab), FR_STATE_BEFORE_ACTION_CHOSEN);
+                                } else {
+                                    self.set(self.battle_struct().mon_to_switch_into_id(ab as usize), buf_b(self, ab, 1));
+                                    if self.bm_flags() & BATTLE_TYPE_MULTI != 0 {
+                                        let ab = self.bm_ab() as usize;
+                                        let partner = ab ^ BIT_FLANK as usize;
+                                        let o = |s: &Self, b: usize, k: usize| s.battle_struct().battler_party_orders(0, b * 3 + k);
+                                        self.update(o(self, ab, 0), |x| x & 0xF);
+                                        let b2 = self.get(self.battle_buffer_b(ab, 2));
+                                        self.update(o(self, ab, 0), |x| x | (b2 & 0xF0));
+                                        let b3 = self.get(self.battle_buffer_b(ab, 3));
+                                        self.set(o(self, ab, 1), b3);
+                                        self.update(o(self, partner, 0), |x| x & 0xF0);
+                                        let b2 = self.get(self.battle_buffer_b(ab, 2));
+                                        self.update(o(self, partner, 0), |x| x | ((b2 & 0xF0) >> 4));
+                                        let b3 = self.get(self.battle_buffer_b(ab, 3));
+                                        self.set(o(self, partner, 2), b3);
+                                    }
+                                    self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                                }
+                            }
+                            B_ACTION_RUN => {
+                                self.update(self.hit_marker(), |h| h | HITMARKER_RUN);
+                                self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                            }
+                            B_ACTION_SAFARI_WATCH_CAREFULLY => {
+                                self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                            }
+                            B_ACTION_SAFARI_BALL => {
+                                self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                            }
+                            fr::B_ACTION_SAFARI_BAIT | B_ACTION_SAFARI_GO_NEAR => {
+                                self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                            }
+                            B_ACTION_SAFARI_RUN => {
+                                self.update(self.hit_marker(), |h| h | HITMARKER_RUN);
+                                self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                            }
+                            fr::B_ACTION_OLDMAN_THROW => {
+                                self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                FR_STATE_WAIT_ACTION_CONFIRMED_STANDBY => {
+                    if !self.bm_exec_busy(self.bm_ab()) {
+                        let flags = self.bm_flags();
+                        if (flags & (BATTLE_TYPE_MULTI | BATTLE_TYPE_DOUBLE)) != BATTLE_TYPE_DOUBLE
+                            || (position as u32 & BIT_FLANK) != B_FLANK_LEFT
+                            || {
+                                let p = self.get_battler_at_position(position ^ BIT_FLANK as u8);
+                                self.get(self.battle_struct().absent_battler_flags()) as u32 & Self::bm_bit(p) != 0
+                            }
+                        {
+                            self.btl_controller_emit_link_standby_msg(BUFFER_A as u8, LINK_STANDBY_MSG_STOP_BOUNCE as u8, false);
+                        } else {
+                            self.btl_controller_emit_link_standby_msg(BUFFER_A as u8, LINK_STANDBY_STOP_BOUNCE_ONLY as u8, false);
+                        }
+                        self.mark_battler_for_controller_exec(self.bm_ab());
+                        self.update(comm(self, self.bm_ab()), |c| c.wrapping_add(1));
+                    }
+                }
+                FR_STATE_WAIT_ACTION_CONFIRMED => {
+                    if !self.bm_exec_busy(self.bm_ab()) {
+                        self.update(self.battle_communication(ACTIONS_CONFIRMED_COUNT as usize), |c| c.wrapping_add(1));
+                    }
+                }
+                FR_STATE_SELECTION_SCRIPT => {
+                    let ab = self.bm_ab();
+                    if self.get(self.battle_struct().selection_script_finished(ab as usize)) != 0 {
+                        let st = self.get(self.battle_struct().state_id_after_sel_script(ab as usize));
+                        self.set(comm(self, ab), st);
+                    } else {
+                        self.bm_run_selection_script();
+                    }
+                }
+                FR_STATE_WAIT_SET_BEFORE_ACTION => {
+                    if !self.bm_exec_busy(self.bm_ab()) {
+                        self.set(comm(self, self.bm_ab()), FR_STATE_BEFORE_ACTION_CHOSEN);
+                    }
+                }
+                _ => {}
+            }
+            let ab = self.bm_ab();
+            self.set(self.active_battler(), ab.wrapping_add(1));
+        }
+
+        // Check if everyone chose actions.
+        if self.get(self.battle_communication(ACTIONS_CONFIRMED_COUNT as usize)) == self.bm_count() {
+            self.set_main_func("SetActionsAndBattlersTurnOrder");
+        }
+    }
+
     /// HandleTurnActionSelectionState's `gBattleCommunication[gActiveBattler] = state;
     /// selectionScriptFinished = FALSE; stateIdAfterSelScript = after;`.
     fn bm_start_selection_script(&mut self, state: u8, after: u8) {
@@ -1625,8 +2008,8 @@ impl<'e> Battle<'e> {
         let (hold_effect, hold_effect_param) = self.bm_hold_effect(battler1);
 
         // badge boost
-        if self.bm_flags() & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK | em::BATTLE_TYPE_FRONTIER) == 0
-            && self.flag_get(em::FLAG_BADGE03_GET as u16)
+        if self.bm_flags() & (BATTLE_TYPE_LINK | self.bm_em(em::BATTLE_TYPE_RECORDED_LINK | em::BATTLE_TYPE_FRONTIER)) == 0
+            && self.flag_get(self.bm_badge03())
             && self.get_battler_side(battler1) == B_SIDE_PLAYER as u8
         {
             speed_battler1 = speed_battler1.wrapping_mul(110) / 100;
@@ -1650,8 +2033,8 @@ impl<'e> Battle<'e> {
         let (hold_effect, hold_effect_param) = self.bm_hold_effect(battler2);
 
         // badge boost
-        if self.bm_flags() & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK | em::BATTLE_TYPE_FRONTIER) == 0
-            && self.flag_get(em::FLAG_BADGE03_GET as u16)
+        if self.bm_flags() & (BATTLE_TYPE_LINK | self.bm_em(em::BATTLE_TYPE_RECORDED_LINK | em::BATTLE_TYPE_FRONTIER)) == 0
+            && self.flag_get(self.bm_badge03())
             && self.get_battler_side(battler2) == B_SIDE_PLAYER as u8
         {
             speed_battler2 = speed_battler2.wrapping_mul(110) / 100;
@@ -1750,7 +2133,8 @@ impl<'e> Battle<'e> {
                     self.set(self.active_battler(), 0);
                     turn_order_id = 5;
                 }
-                if self.get(self.chosen_action_by_battler(2)) == B_ACTION_RUN as u8 {
+                // FireRed checks battler 0 only.
+                if self.emerald() && self.get(self.chosen_action_by_battler(2)) == B_ACTION_RUN as u8 {
                     self.set(self.active_battler(), 2);
                     turn_order_id = 5;
                 }
@@ -1944,6 +2328,29 @@ impl<'e> Battle<'e> {
     pub fn handle_end_turn_battle_won(&mut self) {
         self.set(self.current_action_func_id(), 0);
 
+        if self.firered() {
+            // FireRed's (battle_main.c:3725).
+            let flags = self.bm_flags();
+            if flags & BATTLE_TYPE_LINK != 0 {
+                self.unsupported("HandleEndTurn_BattleWon: link battle");
+            } else if flags & (fr::BATTLE_TYPE_TRAINER_TOWER | BATTLE_TYPE_EREADER_TRAINER | BATTLE_TYPE_BATTLE_TOWER) != 0 {
+                self.battle_stop_low_hp_sound();
+                // PlayBGM(MUS_VICTORY_TRAINER); // display (sound)
+                let s = self.sym_addr("BattleScript_BattleTowerTrainerBattleWon");
+                self.set_instr(s);
+            } else if flags & BATTLE_TYPE_TRAINER != 0 && flags & BATTLE_TYPE_LINK == 0 {
+                self.battle_stop_low_hp_sound();
+                let s = self.sym_addr("BattleScript_LocalTrainerBattleWon");
+                self.set_instr(s);
+                // PlayBGM(...) by gTrainers[gTrainerBattleOpponent_A].trainerClass // display (sound)
+            } else {
+                let s = self.sym_addr("BattleScript_PayDayMoneyAndPickUpItems");
+                self.set_instr(s);
+            }
+            self.set_main_func("HandleEndTurn_FinishBattle");
+            return;
+        }
+
         let flags = self.bm_flags();
         if flags & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK) != 0 {
             self.unsupported("HandleEndTurn_BattleWon: link battle");
@@ -1968,6 +2375,32 @@ impl<'e> Battle<'e> {
     pub fn handle_end_turn_battle_lost(&mut self) {
         self.set(self.current_action_func_id(), 0);
 
+        if self.firered() {
+            // FireRed's (battle_main.c:3768).
+            if self.bm_flags() & BATTLE_TYPE_LINK != 0 {
+                self.unsupported("HandleEndTurn_BattleLost: link battle");
+            } else {
+                // GetTrainerBattleMode() (a u8 of the u16 sTrainerBattleMode), GetRivalBattleFlags()
+                let mode = self.r16(self.sym_addr_in("sTrainerBattleMode", "battle_setup.o")) as u8;
+                if self.bm_flags() & BATTLE_TYPE_TRAINER != 0 && mode as u32 == fr::TRAINER_BATTLE_EARLY_RIVAL {
+                    let rival = self.r16(self.sym_addr_in("sRivalBattleFlags", "battle_setup.o"));
+                    if rival as u32 & fr::RIVAL_BATTLE_HEAL_AFTER != 0 {
+                        self.set(self.battle_communication(MULTISTRING_CHOOSER as usize), 1); // Dont do white out text
+                    } else {
+                        self.set(self.battle_communication(MULTISTRING_CHOOSER as usize), 2); // Do white out text
+                    }
+                    let b = self.get_battler_at_position(B_POSITION_OPPONENT_LEFT as u8);
+                    self.set(self.battler_attacker(), b);
+                } else {
+                    self.set(self.battle_communication(MULTISTRING_CHOOSER as usize), 0);
+                }
+                let s = self.sym_addr("BattleScript_LocalBattleLost");
+                self.set_instr(s);
+            }
+            self.set_main_func("HandleEndTurn_FinishBattle");
+            return;
+        }
+
         if self.bm_flags() & (BATTLE_TYPE_LINK | em::BATTLE_TYPE_RECORDED_LINK) != 0 {
             self.unsupported("HandleEndTurn_BattleLost: link battle");
         } else {
@@ -1983,9 +2416,9 @@ impl<'e> Battle<'e> {
         self.set(self.current_action_func_id(), 0);
 
         let flags = self.bm_flags();
-        if flags & em::BATTLE_TYPE_FRONTIER != 0 && flags & BATTLE_TYPE_TRAINER != 0 {
+        if flags & self.bm_em(em::BATTLE_TYPE_FRONTIER) != 0 && flags & BATTLE_TYPE_TRAINER != 0 {
             self.unsupported("HandleEndTurn_RanFromBattle: Battle Frontier");
-        } else if flags & em::BATTLE_TYPE_TRAINER_HILL != 0 {
+        } else if flags & self.bm_em(em::BATTLE_TYPE_TRAINER_HILL) != 0 {
             self.unsupported("HandleEndTurn_RanFromBattle: Trainer Hill");
         } else {
             let attacker = self.get(self.battler_attacker()) as usize;
@@ -2098,14 +2531,19 @@ impl<'e> Battle<'e> {
         let opp_level = self.get(self.battle_mons(opposing_battler_id as usize).level()) as i32;
         let level = self.get(self.battle_mons(battler_id as usize).level()) as i32;
         let mon = self.player_party(self.get(self.battler_party_indexes(battler_id as usize)) as usize).addr;
+        let (small, large) = if self.firered() {
+            (fr::FRIENDSHIP_EVENT_FAINT_SMALL, fr::FRIENDSHIP_EVENT_FAINT_LARGE)
+        } else {
+            (em::FRIENDSHIP_EVENT_FAINT_SMALL, em::FRIENDSHIP_EVENT_FAINT_LARGE)
+        };
         if opp_level > level {
             if opp_level - level > 29 {
-                self.adjust_friendship(mon, em::FRIENDSHIP_EVENT_FAINT_LARGE as u8);
+                self.adjust_friendship(mon, large as u8);
             } else {
-                self.adjust_friendship(mon, em::FRIENDSHIP_EVENT_FAINT_SMALL as u8);
+                self.adjust_friendship(mon, small as u8);
             }
         } else {
-            self.adjust_friendship(mon, em::FRIENDSHIP_EVENT_FAINT_SMALL as u8);
+            self.adjust_friendship(mon, small as u8);
         }
     }
 
@@ -2138,6 +2576,18 @@ impl<'e> Battle<'e> {
     }
 
     // --- Helpers of this file --------------------------------------------------------------------
+
+    /// An Emerald-only `BATTLE_TYPE_*` mask: itself in Emerald, 0 in FireRed (which reuses some of
+    /// those bits for its own battle types and has none of those battles).
+    #[inline]
+    fn bm_em(&self, mask: u32) -> u32 {
+        if self.firered() { 0 } else { mask }
+    }
+
+    /// `FLAG_BADGE03_GET` of the game.
+    fn bm_badge03(&self) -> u16 {
+        (if self.firered() { fr::FLAG_BADGE03_GET } else { em::FLAG_BADGE03_GET }) as u16
+    }
 
     /// `gActiveBattler`.
     #[inline]

@@ -1933,8 +1933,10 @@ impl<'e> Battle<'e> {
                 }
 
                 param = mon_get(self, MON_DATA_HELD_ITEM) as i32;
-                // The item used, not the held one, as in the game.
-                if self.item_load_param(item, ITEM_PARAM_HOLD_EFFECT) == HOLD_EFFECT_FRIENDSHIP_UP {
+                // Platinum checks the item used, not the held one; HeartGold/SoulSilver
+                // (BattleSystem_RecoverStatus) the held one.
+                let checked = if engine.rom.game.hgss() { param } else { item };
+                if self.item_load_param(checked, ITEM_PARAM_HOLD_EFFECT) == HOLD_EFFECT_FRIENDSHIP_UP {
                     friendship = friendship * 150 / 100;
                 }
             }
@@ -1942,6 +1944,24 @@ impl<'e> Battle<'e> {
             pokemon_increase_value(engine, self.party_mon_mut(battler, party_slot), MON_DATA_FRIENDSHIP, friendship);
             if on_field {
                 self.battler_add_val(battler, BATTLEMON_FRIENDSHIP, friendship);
+            }
+        }
+
+        // HeartGold/SoulSilver: ApplyItemEffectOnMonMood.
+        if result && engine.rom.game.hgss() {
+            let by = match item {
+                ITEM_RARE_CANDY => 40,
+                ITEM_ENERGYPOWDER | ITEM_HEAL_POWDER => -20,
+                ITEM_ENERGY_ROOT => -30,
+                ITEM_REVIVAL_HERB => -40,
+                ITEM_HP_UP | ITEM_PROTEIN | ITEM_IRON | ITEM_CARBOS | ITEM_CALCIUM | ITEM_ZINC => 8,
+                ITEM_GUARD_SPEC | ITEM_DIRE_HIT | ITEM_X_ATTACK | ITEM_X_DEFENSE | ITEM_X_SPEED | ITEM_X_ACCURACY | ITEM_X_SPECIAL | ITEM_X_SP_DEF => 10,
+                _ => 0,
+            };
+            if by != 0 {
+                let mon = self.party_mon_mut(battler, party_slot);
+                let mood = mon.blocks[96 + 0x1F] as i8 as i32;
+                mon.blocks[96 + 0x1F] = (mood + by).clamp(-127, 127) as i8 as u8;
             }
         }
 

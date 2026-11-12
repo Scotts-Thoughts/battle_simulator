@@ -163,6 +163,8 @@ pub const KNOWN_ROMS: &[KnownRom] = &[
     // stp-pokered e2a265f, the release before.
     KnownRom { game: GameKind::Red, version: "v1.0.1", sha1: "be7e481efdfcb34d2c58c3e8fc844e59695ce792", file: "archives/1-Red v1.0.1.gb", sym: "red-v1.0.1.sym" },
     KnownRom { game: GameKind::Blue, version: "v1.0.1", sha1: "8796b92963c66ad71be1d6a7db2e68d5b6e47051", file: "archives/1-Blue v1.0.1.gb", sym: "blue-v1.0.1.sym" },
+    // stp-pokeyellow 7f946233 (branch v2): `make yellow` with rgbds 0.7.0.
+    KnownRom { game: GameKind::Yellow, version: "v2", sha1: "1c9838c4ac538dc283ecd955128e84c32004abc1", file: "1-Yellow v2.gbc", sym: "yellow-v2.sym" },
     // stp-pokeyellow 5908b44a: `make yellow`.
     KnownRom { game: GameKind::Yellow, version: "v1.0.1", sha1: "9687f73de590bfc90ca677238a6632ce9a63bdd8", file: "archives/1-Yellow v1.0.1.gbc", sym: "yellow-v1.0.1.sym" },
     // stp-pokecrystal 26e7e82ad.
@@ -239,6 +241,7 @@ const BUILT_IN_SYMS: &[(&str, &[u8])] = &[
     ("blue-v2.sym", include_bytes!("../../../syms/blue-v2.sym")),
     ("red-v1.0.1.sym", include_bytes!("../../../syms/red-v1.0.1.sym")),
     ("blue-v1.0.1.sym", include_bytes!("../../../syms/blue-v1.0.1.sym")),
+    ("yellow-v2.sym", include_bytes!("../../../syms/yellow-v2.sym")),
     ("yellow-v1.0.1.sym", include_bytes!("../../../syms/yellow-v1.0.1.sym")),
     ("crystal-v2.2.1.sym", include_bytes!("../../../syms/crystal-v2.2.1.sym")),
     ("crystal-v2.2.0.sym", include_bytes!("../../../syms/crystal-v2.2.0.sym")),

@@ -11,6 +11,9 @@ red-v1.0.1.sym bank:0F c878b38ef9a64698
 blue-v1.0.1.sym bank:00 701bffb87801db63
 blue-v1.0.1.sym bank:04 afc759e0ce96fd53
 blue-v1.0.1.sym bank:0F 6c9109a8c3768116
+yellow-v2.sym bank:00 c665aa712b96e8f3
+yellow-v2.sym bank:0F 20812a762faa938f
+yellow-v2.sym bank:3D 369531d2475d1bde
 yellow-v1.0.1.sym bank:00 bccc6257bc828f5a
 yellow-v1.0.1.sym bank:0F 80ee8097c47f4554
 yellow-v1.0.1.sym bank:3D f408dc60eae4a3b4

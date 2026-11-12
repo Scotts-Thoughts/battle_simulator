@@ -32,6 +32,7 @@ impl<'e> Battle<'e> {
 
     /// `BattleController_EmitSetCommandSelection`: FIGHT, ITEM or PARTY.
     pub fn client_set_command_selection(&mut self, battler: i32, _party_slot: i32) {
+        self.battle_io_clear_buffer(battler);
         if self.is_ai(battler) {
             // Task_TrainerSetCommandSelection
             let command = self.trainer_ai_pick_command(battler);

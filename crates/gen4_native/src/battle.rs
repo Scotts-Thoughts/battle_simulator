@@ -552,8 +552,14 @@ impl<'e> Battle<'e> {
 pub const BATTLER_US: i32 = 0;
 pub const BATTLER_THEM: i32 = 1;
 
-/// `FlagIndex(i)`.
+/// `FlagIndex(i)` (a loop of `i` shifts: 1 for `i <= 0`, 0 from 32 on).
 #[inline]
 pub fn flag_index(i: i32) -> u32 {
-    1u32 << (i as u32 & 31)
+    if i <= 0 {
+        1
+    } else if i >= 32 {
+        0
+    } else {
+        1u32 << i
+    }
 }

@@ -47,6 +47,9 @@ pub struct Rom {
     pub ai_command_names: Vec<String>,
     /// Trainers with mid-battle messages: (trainer id, message type) pairs (`TrainerMessage` table).
     pub trainer_messages: Vec<(u16, u16)>,
+    /// Pokédex weights (0.1 kg) by species: `[zukan_data, zukan_data_gira]` (member 1 of each), the
+    /// second read for battlers in form 0 (`Pokedex_SetupGiratina`).
+    pub weights: [Vec<i32>; 2],
     /// Party Pokémon are stored encrypted (the original games) rather than plain (the stp builds).
     pub encrypted_mons: bool,
 }

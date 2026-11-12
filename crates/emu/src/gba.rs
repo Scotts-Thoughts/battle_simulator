@@ -26,6 +26,11 @@ unsafe extern "C" {
     fn simgba_add_hook(g: *mut SimGbaRaw, address: u32, kind: u32, arg: u32) -> i32;
     fn simgba_clear_hooks(g: *mut SimGbaRaw);
     fn simgba_seed_hooks(g: *mut SimGbaRaw, seed: u64);
+    fn simgba_set_parity_ranges(g: *mut SimGbaRaw, pairs: *const u32, count: usize);
+    fn simgba_set_parity_edges(g: *mut SimGbaRaw, edges: *const u16, count: usize);
+    fn simgba_set_parity_log(g: *mut SimGbaRaw, on: i32);
+    fn simgba_take_parity_calls(g: *mut SimGbaRaw, out4: *mut u32, capacity: usize) -> usize;
+    fn simgba_parity_noise(g: *mut SimGbaRaw) -> u64;
     fn simgba_hit_count(g: *mut SimGbaRaw) -> usize;
     fn simgba_hit(g: *mut SimGbaRaw, index: usize, registers17: *mut u32, ram: *mut u8) -> i32;
     fn simgba_clear_hits(g: *mut SimGbaRaw);
@@ -168,6 +173,47 @@ pub enum HookKind {
     /// Overwrite the 32-bit variable at this address with the next value of the hooks' own RNG
     /// (seeded with [`Gba::seed_hooks`]).
     Reseed(u32),
+    /// The parity RNG mode, on the instruction of `Random` that loads its state: when the caller
+    /// (the link register) lies in one of the [`Gba::set_parity_ranges`] (the battle logic),
+    /// overwrite the 32-bit state at this address with the next [`parity_state`] of the hooks'
+    /// RNG; any other caller (VBlank, animations) is left alone.
+    Parity(u32),
+}
+
+/// `Random`'s LCG step (`gRngValue = 1103515245 * gRngValue + 24691`).
+#[inline]
+pub fn lcg(v: u32) -> u32 {
+    v.wrapping_mul(1_103_515_245).wrapping_add(24_691)
+}
+
+/// The modular inverse of the LCG's multiplier.
+const LCG_INV: u32 = 0xEEB9_EB65;
+
+/// The state a parity hook writes for the hooks' RNG output `z` (SplitMix64, as
+/// `native_core::splitmix64`): its top 32 bits, or, with boundary `edges` and `z` even, the state
+/// whose `Random` returns one of the edges (`edges[(z >> 1) % n]`, the low half from `z`). The
+/// shim does the same arithmetic.
+#[inline]
+pub fn parity_state(z: u64, edges: &[u16]) -> u32 {
+    if !edges.is_empty() && z & 1 == 0 {
+        let r = edges[((z >> 1) as u32 as usize) % edges.len()] as u32;
+        let x = (r << 16) | ((z >> 16) as u32 & 0xFFFF);
+        return x.wrapping_sub(24_691).wrapping_mul(LCG_INV);
+    }
+    (z >> 32) as u32
+}
+
+/// One call of the game's `Random` seen by a [`HookKind::Parity`] hook (when logging).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ParityCall {
+    /// The return address (Thumb bit cleared): the caller.
+    pub lr: u32,
+    /// The state written (`taken`), or the state found (left alone).
+    pub value: u32,
+    /// mGBA's frame counter at the call.
+    pub frame: u32,
+    /// Whether the call took the stream's next value (a battle-logic caller).
+    pub taken: bool,
 }
 
 /// One time the CPU reached a [`HookKind::Record`] hook.
@@ -402,6 +448,12 @@ impl Gba {
                 }
                 (1, at)
             }
+            HookKind::Parity(at) => {
+                if !matches!(at >> 24, 0x02 | 0x03) {
+                    bail!("a parity hook writes to EWRAM or IWRAM, not {at:08X}");
+                }
+                (2, at)
+            }
         };
         let i = unsafe { simgba_add_hook(self.raw, address, k, arg) };
         if i < 0 {
@@ -418,6 +470,43 @@ impl Gba {
     /// Seed the RNG of the [`HookKind::Reseed`] hooks.
     pub fn seed_hooks(&mut self, seed: u64) {
         unsafe { simgba_seed_hooks(self.raw, seed) };
+    }
+
+    /// The callers (return addresses) that take the parity stream: sorted, disjoint
+    /// `[start, end)` ranges.
+    pub fn set_parity_ranges(&mut self, ranges: &[(u32, u32)]) {
+        let flat: Vec<u32> = ranges.iter().flat_map(|&(a, b)| [a, b]).collect();
+        unsafe { simgba_set_parity_ranges(self.raw, flat.as_ptr(), ranges.len()) };
+    }
+
+    /// Boundary values for test streams (see [`parity_state`]); empty for the plain stream.
+    pub fn set_parity_edges(&mut self, edges: &[u16]) {
+        unsafe { simgba_set_parity_edges(self.raw, edges.as_ptr(), edges.len()) };
+    }
+
+    /// Log every call the parity hooks see (taken or not).
+    pub fn set_parity_log(&mut self, on: bool) {
+        unsafe { simgba_set_parity_log(self.raw, on as i32) };
+    }
+
+    /// The parity calls logged since the last call.
+    pub fn take_parity_calls(&mut self) -> Vec<ParityCall> {
+        loop {
+            let n = unsafe { simgba_take_parity_calls(self.raw, std::ptr::null_mut(), 0) };
+            let mut buf = vec![0u32; 4 * n];
+            let got = unsafe { simgba_take_parity_calls(self.raw, buf.as_mut_ptr(), n) };
+            if got <= n {
+                return buf[..4 * got]
+                    .chunks_exact(4)
+                    .map(|c| ParityCall { lr: c[0], value: c[1], frame: c[2], taken: c[3] != 0 })
+                    .collect();
+            }
+        }
+    }
+
+    /// Calls the parity hooks left alone (not battle logic) since the machine was made.
+    pub fn parity_noise(&self) -> u64 {
+        unsafe { simgba_parity_noise(self.raw) }
     }
 
     /// The hits of the [`HookKind::Record`] hooks since the last call, in order.

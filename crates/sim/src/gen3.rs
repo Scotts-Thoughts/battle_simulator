@@ -227,6 +227,45 @@ impl Gen3 {
     }
 }
 
+impl Gen3 {
+    /// `Random`'s load of `gRngValue` (`ldr r1, [r2]`, its second instruction): where the parity
+    /// hook goes, so that an interrupt's `Random` cannot run between the hook and the load.
+    pub fn random_load(&self) -> Result<u32> {
+        let at = (self.addrs.Random & !1) + 2;
+        let off = (at & 0x01FF_FFFF) as usize;
+        if self.rom.get(off..off + 2) != Some(&[0x11, 0x68]) {
+            bail!("`Random` does not load gRngValue with `ldr r1, [r2]` at +2; parity mode cannot hook this ROM");
+        }
+        Ok(at)
+    }
+
+    /// The code whose `Random` calls are the battle's (`gen3_native::callers`), as sorted,
+    /// disjoint address ranges.
+    pub fn parity_ranges(&self) -> Vec<(u32, u32)> {
+        let names = if self.emerald { gen3_native::callers::EMERALD } else { gen3_native::callers::FIRERED };
+        let mut ranges: Vec<(u32, u32)> = names
+            .iter()
+            .flat_map(|n| self.syms.all(n))
+            .filter(|(file, s)| s.function && file.is_none_or(|f| gen3_native::callers::FILES.contains(&f)))
+            .map(|(_, s)| (s.start(), s.start() + s.size.max(2)))
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+        for (a, b) in ranges {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        merged
+    }
+
+    /// The name of the function at `addr` (for logs): the closest symbol at or below it.
+    pub fn function_at(&self, addr: u32) -> String {
+        self.syms.function_at(addr).map_or_else(|| format!("{addr:08X}"), |(n, off)| if off == 0 { n.to_string() } else { format!("{n}+{off:#x}") })
+    }
+}
+
 impl Backend for Gen3 {
     fn generation(&self) -> u8 {
         3
@@ -370,9 +409,19 @@ impl Backend for Gen3 {
         if turbo {
             bail!("turbo mode is only available for Game Boy games");
         }
-        if matches!(rng, RngMode::Ideal | RngMode::Parity) {
+        match rng {
             // Every call of the game's Random gets a fresh, independent value.
-            gba_mut(m).add_hook(self.addrs.Random, HookKind::Reseed(self.addrs.gRngValue))?;
+            RngMode::Ideal => {
+                gba_mut(m).add_hook(self.addrs.Random, HookKind::Reseed(self.addrs.gRngValue))?;
+            }
+            // Every call from the battle logic gets the stream's next value; the frame's own calls
+            // (VBlank, animations) keep the LCG, so the battle does not depend on timing.
+            RngMode::Parity => {
+                let g = gba_mut(m);
+                g.add_hook(self.random_load()?, HookKind::Parity(self.addrs.gRngValue))?;
+                g.set_parity_ranges(&self.parity_ranges());
+            }
+            RngMode::Authentic => {}
         }
         Ok(())
     }

@@ -85,12 +85,30 @@ impl Syms {
         self.local.get(name).and_then(|v| v.iter().find(|(f, _)| f == file).map(|(_, s)| *s)).or_else(|| self.global.get(name).copied())
     }
 
+    /// Every symbol of that name: the global one (file `None`) and the statics with their files.
+    pub fn all(&self, name: &str) -> Vec<(Option<&str>, Sym)> {
+        let mut out: Vec<(Option<&str>, Sym)> = self.global.get(name).map(|s| (None, *s)).into_iter().collect();
+        if let Some(v) = self.local.get(name) {
+            out.extend(v.iter().map(|(f, s)| (Some(f.as_str()), *s)));
+        }
+        out
+    }
+
     pub fn require(&self, name: &str) -> Result<Sym> {
         self.get(name).ok_or_else(|| anyhow!("symbol `{name}` is not in the symbol list (or is defined in several files)"))
     }
 
     pub fn require_in(&self, name: &str, file: &str) -> Result<Sym> {
         self.get_in(name, file).ok_or_else(|| anyhow!("symbol `{name}` of {file} is not in the symbol list"))
+    }
+
+    /// The function containing `addr` (Thumb bit ignored) and the offset into it.
+    pub fn function_at(&self, addr: u32) -> Option<(&str, u32)> {
+        let addr = addr & !1;
+        self.by_addr.range(..=addr | 1).rev().find_map(|(&a, n)| {
+            let s = self.all(n).into_iter().map(|(_, s)| s).find(|s| s.addr == a && s.function)?;
+            (addr < s.start() + s.size.max(2)).then(|| (n.as_str(), addr - s.start()))
+        })
     }
 
     /// The name of the symbol at exactly `addr` (for logs).

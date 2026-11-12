@@ -46,6 +46,21 @@ enum {
 	// Overwrite the 32-bit variable at `arg` with the next value of the hook RNG (the ideal RNG
 	// mode hooks the game's `Random` this way, so every call is independent of the last).
 	HOOK_RESEED = 1,
+	// The parity RNG mode (hooked at `Random+2`, the load of `gRngValue`, so an interrupt's own
+	// `Random` cannot slip in between): when the caller (LR) lies in one of the parity ranges
+	// (the battle logic), overwrite the 32-bit variable at `arg` with the next value of the hook
+	// RNG; other callers (VBlank, animations) are left alone and only counted.
+	HOOK_PARITY = 2,
+};
+
+// The modular inverse of the LCG multiplier 1103515245 (to pick a state that gives a value).
+#define LCG_INV 0xEEB9EB65u
+
+struct ParityCall {
+	uint32_t lr;
+	uint32_t value;
+	uint32_t frame;
+	uint32_t taken;
 };
 
 struct Hook {
@@ -75,6 +90,17 @@ struct SimGba {
 	size_t hit_count;
 	size_t hit_capacity;
 	uint64_t hook_rng;
+	// Parity mode: sorted, disjoint [start, end) ranges of the callers that take the stream.
+	uint32_t* parity_ranges;
+	size_t parity_range_count;
+	// Boundary values a stream value is replaced with half the time (see run_hook).
+	uint16_t* parity_edges;
+	size_t parity_edge_count;
+	int parity_log;
+	struct ParityCall* parity_calls;
+	size_t parity_call_count;
+	size_t parity_call_capacity;
+	uint64_t parity_noise;
 	void (*default_bkpt16)(struct ARMCore* cpu, int immediate);
 };
 
@@ -148,6 +174,9 @@ void simgba_free(struct SimGba* g) {
 	}
 	free_hits(g);
 	free(g->hits);
+	free(g->parity_ranges);
+	free(g->parity_edges);
+	free(g->parity_calls);
 	g->core->deinit(g->core);
 	free(g->pixels);
 	free(g->rom);
@@ -276,9 +305,69 @@ static uint8_t* ram_at(struct GBA* gba, uint32_t address, uint32_t length) {
 	return NULL;
 }
 
+static int parity_caller(struct SimGba* g, uint32_t lr) {
+	size_t lo = 0, hi = g->parity_range_count;
+	while (lo < hi) {
+		size_t mid = (lo + hi) / 2;
+		if (lr < g->parity_ranges[2 * mid]) {
+			hi = mid;
+		} else if (lr >= g->parity_ranges[2 * mid + 1]) {
+			lo = mid + 1;
+		} else {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void log_parity(struct SimGba* g, uint32_t lr, uint32_t value, uint32_t taken) {
+	if (!g->parity_log) {
+		return;
+	}
+	if (g->parity_call_count == g->parity_call_capacity) {
+		size_t capacity = g->parity_call_capacity ? g->parity_call_capacity * 2 : 256;
+		struct ParityCall* calls = realloc(g->parity_calls, capacity * sizeof(*calls));
+		if (!calls) {
+			return;
+		}
+		g->parity_calls = calls;
+		g->parity_call_capacity = capacity;
+	}
+	struct ParityCall* c = &g->parity_calls[g->parity_call_count++];
+	c->lr = lr;
+	c->value = value;
+	c->frame = (uint32_t) board(g)->video.frameCounter;
+	c->taken = taken;
+}
+
 static void run_hook(struct SimGba* g, struct ARMCore* cpu, size_t index) {
 	struct Hook* h = &g->hooks[index];
 	struct GBA* gba = board(g);
+	if (h->kind == HOOK_PARITY) {
+		uint32_t lr = (uint32_t) cpu->gprs[ARM_LR] & ~1u;
+		uint8_t* p = ram_at(gba, h->arg, 4);
+		if (!p) {
+			return;
+		}
+		if (!parity_caller(g, lr)) {
+			uint32_t now;
+			memcpy(&now, p, 4);
+			g->parity_noise++;
+			log_parity(g, lr, now, 0);
+			return;
+		}
+		// The same arithmetic as the native engine's (gen3_native::rng).
+		uint64_t z = hook_rng_next(g);
+		uint32_t v = (uint32_t) (z >> 32);
+		if (g->parity_edge_count && (z & 1) == 0) {
+			uint32_t r = g->parity_edges[(uint32_t) (z >> 1) % g->parity_edge_count];
+			uint32_t x = (r << 16) | ((uint32_t) (z >> 16) & 0xFFFF);
+			v = (x - 24691u) * LCG_INV;
+		}
+		memcpy(p, &v, 4);
+		log_parity(g, lr, v, 1);
+		return;
+	}
 	if (h->kind == HOOK_RESEED) {
 		uint8_t* p = ram_at(gba, h->arg, 4);
 		if (p) {
@@ -368,6 +457,54 @@ void simgba_clear_hooks(struct SimGba* g) {
 
 void simgba_seed_hooks(struct SimGba* g, uint64_t seed) {
 	g->hook_rng = seed;
+}
+
+// The parity hooks' caller ranges: `count` sorted, disjoint [start, end) pairs.
+void simgba_set_parity_ranges(struct SimGba* g, const uint32_t* pairs, size_t count) {
+	free(g->parity_ranges);
+	g->parity_ranges = NULL;
+	g->parity_range_count = 0;
+	if (count) {
+		g->parity_ranges = malloc(count * 2 * sizeof(uint32_t));
+		memcpy(g->parity_ranges, pairs, count * 2 * sizeof(uint32_t));
+		g->parity_range_count = count;
+	}
+}
+
+// Boundary values for test streams (none: the plain stream).
+void simgba_set_parity_edges(struct SimGba* g, const uint16_t* edges, size_t count) {
+	free(g->parity_edges);
+	g->parity_edges = NULL;
+	g->parity_edge_count = 0;
+	if (count) {
+		g->parity_edges = malloc(count * sizeof(uint16_t));
+		memcpy(g->parity_edges, edges, count * sizeof(uint16_t));
+		g->parity_edge_count = count;
+	}
+}
+
+void simgba_set_parity_log(struct SimGba* g, int on) {
+	g->parity_log = on;
+}
+
+// The logged parity calls since the last call (each as lr, value, frame, taken); returns how many
+// there were, copying them when they fit in `capacity`, and clears the log.
+size_t simgba_take_parity_calls(struct SimGba* g, uint32_t* out4, size_t capacity) {
+	size_t n = g->parity_call_count;
+	if (n <= capacity) {
+		for (size_t i = 0; i < n; ++i) {
+			out4[4 * i] = g->parity_calls[i].lr;
+			out4[4 * i + 1] = g->parity_calls[i].value;
+			out4[4 * i + 2] = g->parity_calls[i].frame;
+			out4[4 * i + 3] = g->parity_calls[i].taken;
+		}
+		g->parity_call_count = 0;
+	}
+	return n;
+}
+
+uint64_t simgba_parity_noise(struct SimGba* g) {
+	return g->parity_noise;
 }
 
 size_t simgba_hit_count(struct SimGba* g) {

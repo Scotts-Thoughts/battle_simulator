@@ -1288,6 +1288,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gen3_native"
+version = "0.1.1"
+dependencies = [
+ "native_core",
+]
+
+[[package]]
 name = "gen4"
 version = "0.1.1"
 dependencies = [
@@ -2946,7 +2953,9 @@ dependencies = [
  "gen1",
  "gen1_native",
  "gen3",
+ "gen3_native",
  "gen4",
+ "gen4_native",
  "memmap2",
  "native_core",
  "rayon",

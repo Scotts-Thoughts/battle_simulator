@@ -1,0 +1,9 @@
+[package]
+name = "gen3_native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pokémon Emerald and FireRed's battle engine in Rust, checked against the game"
+
+[dependencies]
+native_core.workspace = true

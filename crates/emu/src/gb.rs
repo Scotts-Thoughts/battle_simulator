@@ -190,6 +190,9 @@ pub struct RandomOptions {
     /// Return addresses (in ROM bank 0) of calls to leave alone: they draw nothing from the
     /// stream and are not logged (Generation 1's VBlank calls `Random` every frame).
     pub skip_callers: Vec<u16>,
+    /// Pass the value `Random` returns (the first byte) through this, with the second byte:
+    /// test streams that favour boundary values (a native engine applies the same map).
+    pub roll_map: Option<fn(u8, u8) -> u8>,
 }
 
 /// One call of the game's `Random` in parity mode.
@@ -288,7 +291,10 @@ impl GameboyCallbacks for Callbacks {
             let deeper = [word(sp + 2), word(sp + 4)];
             if !self.random_options.skip_callers.contains(&caller) {
                 let mut state = self.shared.rng_state.load(Ordering::Relaxed);
-                let (first, second) = parity_draw(&mut state);
+                let (mut first, second) = parity_draw(&mut state);
+                if let Some(f) = self.random_options.roll_map {
+                    first = f(first, second);
+                }
                 self.shared.rng_state.store(state, Ordering::Relaxed);
                 r.af = (first as u16) << 8 | (r.af & 0xff);
                 instance.set_registers(&r);

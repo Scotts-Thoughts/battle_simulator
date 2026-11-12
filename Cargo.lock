@@ -1268,6 +1268,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gen1_native"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "crystal",
+ "emu",
+ "gen1",
+ "native_core",
+]
+
+[[package]]
 name = "gen3"
 version = "0.1.1"
 dependencies = [
@@ -1283,6 +1294,13 @@ dependencies = [
  "anyhow",
  "emu",
  "serde",
+]
+
+[[package]]
+name = "gen4_native"
+version = "0.1.1"
+dependencies = [
+ "native_core",
 ]
 
 [[package]]
@@ -2926,6 +2944,7 @@ dependencies = [
  "crystal_native",
  "emu",
  "gen1",
+ "gen1_native",
  "gen3",
  "gen4",
  "memmap2",

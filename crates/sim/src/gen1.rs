@@ -128,7 +128,7 @@ impl Gen1 {
         if skip.is_empty() {
             bail!("VBlank does not call `Random` where expected; parity mode cannot hook this ROM");
         }
-        Ok(emu::RandomOptions { returns_add: true, skip_callers: skip })
+        Ok(emu::RandomOptions { returns_add: true, skip_callers: skip, roll_map: None })
     }
 
     fn stats5(s: [u16; 4]) -> [u16; 5] {
@@ -224,8 +224,23 @@ impl Gen1 {
         emu.registers().pc == ml.addr && bank == ml.bank
     }
 
+    /// The battle as the strategy sees it, from any memory (the emulator's or a native battle's).
+    pub fn state_of(&self, mem: &impl Mem) -> BattleState {
+        let st = gen1::BattleState::read(mem, &self.addrs);
+        BattleState {
+            me: self.side_state(&st.me, &st.foe, true),
+            foe: self.side_state(&st.foe, &st.me, false),
+            weather: WeatherKind::None,
+            weather_turns: 0,
+            foe_slot: st.foe_slot,
+            foe_party_hp: st.foe_party_hp.clone(),
+            foe_party_species: st.foe_party_species.iter().map(|&s| s as u16).collect(),
+            raw: Arc::new(st),
+        }
+    }
+
     /// Party members other than the one in battle with HP left.
-    fn others_alive(&self, mem: &impl Mem) -> bool {
+    pub fn others_alive(&self, mem: &impl Mem) -> bool {
         let a = &self.addrs;
         let count = mem.read(a.wPartyCount.bank, a.wPartyCount.addr).min(6);
         let active = mem.read(a.wPlayerMonNumber.bank, a.wPlayerMonNumber.addr);
@@ -497,17 +512,7 @@ impl Backend for Gen1 {
     }
 
     fn state(&self, m: &dyn Machine) -> BattleState {
-        let st = gen1::BattleState::read(&gb(m).view(), &self.addrs);
-        BattleState {
-            me: self.side_state(&st.me, &st.foe, true),
-            foe: self.side_state(&st.foe, &st.me, false),
-            weather: WeatherKind::None,
-            weather_turns: 0,
-            foe_slot: st.foe_slot,
-            foe_party_hp: st.foe_party_hp.clone(),
-            foe_party_species: st.foe_party_species.iter().map(|&s| s as u16).collect(),
-            raw: Arc::new(st),
-        }
+        self.state_of(&gb(m).view())
     }
 
     fn battle_menu_press(&self, cursor: u8) -> Buttons {

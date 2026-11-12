@@ -8,6 +8,7 @@
 //!
 //! Each game's `check` plays runs both ways and reports the first place they part.
 
+pub mod gen1;
 pub mod gen2;
 
 pub use gen2::{Mask, timing_noise};
@@ -76,11 +77,13 @@ pub trait Host<B> {
 
 /// A native engine for one game, set up once per run set.
 pub enum Native {
+    Gen1(gen1::Native),
     Gen2(gen2::Native),
 }
 
 /// The snapshot's memory every native run of a driver starts from.
 pub enum Start {
+    Gen1(gen1::Start),
     Gen2(gen2::Start),
 }
 
@@ -88,6 +91,7 @@ impl Native {
     /// The native engine for the driver's game, if it has one.
     pub fn load(game: &Game) -> Result<Native> {
         match game.generation() {
+            1 => Ok(Native::Gen1(gen1::Native::load(game)?)),
             2 => Ok(Native::Gen2(gen2::Native::load(game)?)),
             _ => bail!("{} has no native engine yet", game.kind.title()),
         }
@@ -95,11 +99,12 @@ impl Native {
 
     /// Whether `game` has a native engine (it may still refuse the ROM when loading).
     pub fn supports(game: &Game) -> bool {
-        matches!(game.generation(), 2)
+        matches!(game.generation(), 1 | 2)
     }
 
     pub fn start(&self, driver: &Driver) -> Start {
         match self {
+            Native::Gen1(_) => Start::Gen1(gen1::Start::of(driver)),
             Native::Gen2(_) => Start::Gen2(gen2::Start::of(driver)),
         }
     }
@@ -107,14 +112,18 @@ impl Native {
     /// Play run `index` natively. `Err` when the battle uses something the engine does not cover.
     pub fn run(&self, driver: &Driver, start: &Start, index: u64) -> Result<RunRecord, Unsupported> {
         match (self, start) {
+            (Native::Gen1(n), Start::Gen1(s)) => gen1::run(n, driver, s, index),
             (Native::Gen2(n), Start::Gen2(s)) => gen2::run(n, driver, s, index),
+            _ => Err(Unsupported("the start state is another game's".into(), Vec::new())),
         }
     }
 
     /// Play runs `range` both ways (the emulator in parity mode, and natively) and compare them.
     pub fn check_many(&self, driver: &Driver, start: &Start, range: std::ops::Range<u64>, threads: usize) -> Result<Vec<(u64, Checked)>> {
         match (self, start) {
+            (Native::Gen1(n), Start::Gen1(s)) => gen1::check_many(n, driver, s, range, threads),
             (Native::Gen2(n), Start::Gen2(s)) => gen2::check_many(n, driver, s, range, threads),
+            _ => bail!("the start state is another game's"),
         }
     }
 }

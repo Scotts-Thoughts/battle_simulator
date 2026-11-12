@@ -32,7 +32,23 @@ impl<'e> Battle<'e> {
         let count = self.get(self.battlers_count());
         for b in 0..count {
             self.set(self.active_battler(), b);
-            if self.get(self.battle_controller_exec_flags()) & (1 << b) != 0 {
+            let flags = self.get(self.battle_controller_exec_flags());
+            if flags & (1 << b) != 0 {
+                // The player answers the action menu frames later in the game, after the AI has
+                // chosen its action and move (which leaves memory such as
+                // gPotentialItemEffectBattler as the AI's last check wrote it): wait until no other
+                // controller is busy and the battle has had a few steps to ask the AI for its move.
+                if self.get_battler_side(b) == B_SIDE_PLAYER as u8 && self.get(self.battle_buffer_a(b as usize, 0)) as u32 == CONTROLLER_CHOOSEACTION {
+                    if flags & !(1u32 << b) != 0 {
+                        self.player_wait = 0;
+                        continue;
+                    }
+                    if self.player_wait < 3 {
+                        self.player_wait += 1;
+                        continue;
+                    }
+                    self.player_wait = 0;
+                }
                 self.controller_exec(b);
                 if self.stop.is_some() {
                     // The strategy stopped the battle at the player's menu: leave the rest of

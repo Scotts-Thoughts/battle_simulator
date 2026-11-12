@@ -87,6 +87,8 @@ pub struct Battle<'e> {
     verdict_seen: bool,
     /// `GEN3_NATIVE_TRACE` is set: log every step, command and draw.
     pub trace: bool,
+    /// Main-loop steps the player's action menu has waited for the AI (see `run_controllers`).
+    pub player_wait: u8,
 }
 
 impl<'e> Battle<'e> {
@@ -112,6 +114,7 @@ impl<'e> Battle<'e> {
             seen_foe_move: 0,
             verdict_seen: false,
             trace: std::env::var_os("GEN3_NATIVE_TRACE").is_some(),
+            player_wait: 0,
         }
     }
 

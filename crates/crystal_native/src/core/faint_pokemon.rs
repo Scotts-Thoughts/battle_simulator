@@ -195,8 +195,12 @@ impl Battle<'_> {
         let f = &self.e.faint;
         let rate = self.r(f.wBaseGrowthRate.addr);
         let n32 = n as u32;
-        if rate == GROWTH_ERRATIC || rate == GROWTH_FLUCTUATING {
-            let t = if rate == GROWTH_ERRATIC { f.ErraticExperience } else { f.FluctuatingExperience };
+        // The stp builds' extra growth rates (the cartridge has none, and reads `GrowthRates`
+        // past its end for them, as below).
+        if let Some((erratic, fluctuating)) = self.e.variant.exp_tables
+            && (rate == GROWTH_ERRATIC || rate == GROWTH_FLUCTUATING)
+        {
+            let t = if rate == GROWTH_ERRATIC { erratic } else { fluctuating };
             let at = t.addr + (n.wrapping_sub(1)) as u16 * 3;
             return (self.rom(t.bank, at) as u32) << 16 | (self.rom(t.bank, at + 1) as u32) << 8 | self.rom(t.bank, at + 2) as u32;
         }

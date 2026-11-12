@@ -294,7 +294,14 @@ impl Backend for Gen2 {
         if kind != MachineKind::Cgb {
             bail!("Crystal runs on a Game Boy Color");
         }
-        Ok(Box::new(Emulator::new(&self.rom, &self.boot_rom)))
+        let mut emu = Emulator::new(&self.rom, &self.boot_rom);
+        if self.addrs.wBattleTurnCounter.is_none() {
+            // The cartridge keeps no turn counter: count `BattleTurn` (its turn loop starts there)
+            // on the host instead, without touching the game.
+            let bt = self.addrs.BattleTurn;
+            emu.set_pc_counter(Some(Breakpoint { bank: bt.bank, addr: bt.addr }), HRAM_ROM_BANK);
+        }
+        Ok(Box::new(emu))
     }
 
     fn load_state(&self, m: &mut dyn Machine, state: &[u8]) -> Result<()> {
@@ -430,8 +437,12 @@ impl Backend for Gen2 {
             1 => Outcome::Loss,
             _ => Outcome::Draw,
         });
+        let turn_counter = match a.wBattleTurnCounter {
+            Some(t) => u16::from_be_bytes([r(t), r(t.offset(1))]) as u32,
+            None => gb(m).pc_count() as u32,
+        };
         FrameInfo {
-            turn_counter: u16::from_be_bytes([r(a.wBattleTurnCounter), r(a.wBattleTurnCounter.offset(1))]) as u32,
+            turn_counter,
             my_hp: v.read_u16_be(a.wBattleMon.bank, a.wBattleMon.addr + 16),
             foe_hp: v.read_u16_be(a.wEnemyMon.bank, a.wEnemyMon.addr + 16),
             foe_slot: r(a.wCurOTMon),

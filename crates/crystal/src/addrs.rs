@@ -12,6 +12,9 @@ macro_rules! addrs {
             $(pub $field: Sym,)*
             /// End (exclusive) of the `Random` routine.
             pub Random_end: Sym,
+            /// The stp builds' turn counter (16-bit big-endian, +1 at every `BattleTurn`). The
+            /// cartridge has none: the host counts `BattleTurn` instead.
+            pub wBattleTurnCounter: Option<Sym>,
         }
 
         impl Addrs {
@@ -23,6 +26,7 @@ macro_rules! addrs {
                 Ok(Addrs {
                     $($field: syms.require($name)$(.or_else(|_| syms.require($alt)))*?,)*
                     Random_end: syms.next_after(random).unwrap_or(random.offset(0x13)),
+                    wBattleTurnCounter: syms.get("wBattleTurnCounter"),
                 })
             }
         }
@@ -63,7 +67,6 @@ addrs! {
     wOtherTrainerID = "wOtherTrainerID",
     wTrainerClass = "wTrainerClass",
     wOTPlayerName = "wOTPlayerName",
-    wBattleTurnCounter = "wBattleTurnCounter",
     wCurOTMon = "wCurOTMon",
     wCurBattleMon = "wCurBattleMon",
     wCurDamage = "wCurDamage",

@@ -34,7 +34,7 @@ syms! {
 
     // Battle meta
     wBattleMode, wBattleType, wBattleResult, wBattleEnded, wLinkMode, wOtherTrainerClass, wOtherTrainerID,
-    wTrainerClass, wBattleTurnCounter, wBattleHasJustStarted, wBattlePlayerAction, wBattleAction,
+    wTrainerClass, wBattleHasJustStarted, wBattlePlayerAction, wBattleAction,
     wPlayerIsSwitching, wEnemyIsSwitching, wPlayerJustGotFrozen, wEnemyJustGotFrozen, wForcedSwitch,
     wCurOTMon, wCurBattleMon, wCurPartyMon, wCurPartySpecies, wTempBattleMonSpecies, wTempEnemyMonSpecies,
     wLastPlayerMon, wEnemySwitchMonIndex, wEnemyTurnsTaken, wPlayerTurnsTaken, wOptions,

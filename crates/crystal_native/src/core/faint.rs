@@ -46,7 +46,7 @@ syms! {
     wMomsMoney,
     // ROM
     PredefPointers, SmallFarFlagActionPredef, CalcMonStatsPredef, LearnLevelMovesPredef, LearnMovePredef,
-    CopyMonToTempMonPredef, GetUnownLetterPredef, GrowthRates, ErraticExperience, FluctuatingExperience,
+    CopyMonToTempMonPredef, GetUnownLetterPredef, GrowthRates,
     EvosAttacksPointers, HappinessChanges, MapGroupPointers, PokemonNames, TrainerClassDVs,
     NickTextCommands = "CorrectNickErrors.textcommands", HMMoves = "IsHMMove.HMMoves",
     UnlockedUnownLetterSets, wTrainerHUDTiles, EnemyHUDBorderTiles = "DrawEnemyHUDBorder.tiles",

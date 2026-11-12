@@ -161,11 +161,15 @@ impl Battle<'_> {
         }
     }
 
-    /// `AICheckLastPlayerMon` (stp's `MOD_AI`: the AI sees only one Pokémon in the player's
-    /// party): true (z) when the player has no other Pokémon left that it can see.
+    /// `AICheckLastPlayerMon`: true (z) when the player has no other Pokémon left that the AI
+    /// can see. The cartridge looks at the whole party (`ld a, [wPartyCount]`); the stp builds'
+    /// `MOD_AI` makes the AI see only one Pokémon (`ld a, 1`).
     pub(crate) fn ai_check_last_player_mon(&self) -> bool {
         let r = &self.e.ram;
-        let b = 1u8; // ld a, 1 (instead of wPartyCount)
+        let b = match self.e.variant.last_mon_count {
+            crate::PartyCountSource::Fixed(n) => n,
+            crate::PartyCountSource::Ram(at) => self.r(at),
+        };
         let mut hp = r.wPartyMon1HP;
         for c in 0..b {
             if self.r(r.wCurBattleMon) != c && self.r16(hp) != 0 {

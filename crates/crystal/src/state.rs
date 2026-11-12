@@ -333,7 +333,7 @@ impl BattleState {
             battle_mode: r(a.wBattleMode),
             battle_result: r(a.wBattleResult),
             battle_ended: r(a.wBattleEnded) != 0,
-            turn_counter: u16::from_be_bytes([r(a.wBattleTurnCounter), r(a.wBattleTurnCounter.offset(1))]),
+            turn_counter: a.wBattleTurnCounter.map_or(0, |t| u16::from_be_bytes([r(t), r(t.offset(1))])),
             foe_slot: r(a.wCurOTMon),
             foe_party_count: count,
             foe_party_hp,

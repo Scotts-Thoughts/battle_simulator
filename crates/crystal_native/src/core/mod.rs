@@ -30,10 +30,13 @@ impl Battle<'_> {
                 self.on_turn = Some(f);
             }
             self.emit(Event::TurnStart);
-            // __IncrementTurnCounter (the stp builds' turn counter).
+            // __IncrementTurnCounter (the stp builds' turn counter; the cartridge's
+            // Stubbed_Increments5_a89a does nothing).
+            if let Some(at) = self.e.variant.turn_counter {
+                let t = self.r16(at).wrapping_add(1);
+                self.w16(at, t);
+            }
             let r = &self.e.ram;
-            let t = self.r16(r.wBattleTurnCounter).wrapping_add(1);
-            self.w16(r.wBattleTurnCounter, t);
             // CheckContestBattleOver: trainer battles only.
             for a in [r.wPlayerIsSwitching, r.wEnemyIsSwitching, r.wBattleHasJustStarted, r.wPlayerJustGotFrozen, r.wEnemyJustGotFrozen] {
                 self.w(a, 0);

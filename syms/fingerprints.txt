@@ -87,3 +87,6 @@ blue.sym bank:0F 446c32d5416d5297
 yellow.sym bank:00 0c06456a2c3fd5c1
 yellow.sym bank:0F 2c5503ee01431d24
 yellow.sym bank:3D bf662bf7708be5c5
+crystal.sym bank:00 2cc14de65db8e14b
+crystal.sym bank:0D d6fd834a52c7577d
+crystal.sym bank:0F 963968f7bb496617

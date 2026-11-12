@@ -51,6 +51,49 @@ pub struct Engine {
     pub(crate) commands: Vec<Option<effects::Command>>,
     /// The names of commands with no handler yet, by id (for the `Unsupported` reason).
     pub(crate) command_names: Vec<String>,
+    /// Where the builds differ in battle code, read from the ROM and its symbols.
+    pub(crate) variant: Variant,
+}
+
+/// The battle code the stp builds change from the cartridge's (pret pokecrystal), detected from
+/// the build itself rather than from its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    /// `wBattleTurnCounter`: the stp builds' turn counter, which `BattleTurn` increments
+    /// (`__IncrementTurnCounter`). The cartridge's `BattleTurn` calls an empty stub instead.
+    pub turn_counter: Option<u16>,
+    /// How many party slots `AICheckLastPlayerMon` looks at: the stp builds' `ld a, 1` (the AI
+    /// sees one Pokémon in the player's party), the cartridge's `ld a, [wPartyCount]`.
+    pub last_mon_count: PartyCountSource,
+    /// `ErraticExperience` and `FluctuatingExperience`: the stp builds' extra growth rates. The
+    /// cartridge's `CalcExpAtLevel` has only the `GrowthRates` formulas.
+    pub exp_tables: Option<(crystal::Sym, crystal::Sym)>,
+}
+
+/// The first instruction of `AICheckLastPlayerMon`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PartyCountSource {
+    /// `ld a, n`
+    Fixed(u8),
+    /// `ld a, [addr]`
+    Ram(u16),
+}
+
+impl Variant {
+    pub fn detect(rom: &[u8], syms: &Symbols) -> Result<Variant> {
+        let at = syms.require("AICheckLastPlayerMon")?;
+        let b = |i: u16| rom.get(at.offset(i).rom_offset()).copied().unwrap_or(0xff);
+        let last_mon_count = match b(0) {
+            0x3e => PartyCountSource::Fixed(b(1)),
+            0xfa => PartyCountSource::Ram(u16::from_le_bytes([b(1), b(2)])),
+            op => anyhow::bail!("AICheckLastPlayerMon starts with opcode {op:02X}, which the native engine does not know"),
+        };
+        let exp_tables = match (syms.get("ErraticExperience"), syms.get("FluctuatingExperience")) {
+            (Some(e), Some(f)) => Some((e, f)),
+            _ => None,
+        };
+        Ok(Variant { turn_counter: syms.get("wBattleTurnCounter").map(|s| s.addr), last_mon_count, exp_tables })
+    }
 }
 
 impl Engine {
@@ -71,6 +114,7 @@ impl Engine {
             move_effects: effects::MoveEffectSyms::resolve(syms).context(need)?,
             commands: Vec::new(),
             command_names: Vec::new(),
+            variant: Variant::detect(rom, syms)?,
         };
         e.build_command_table()?;
         Ok(e)

@@ -197,6 +197,9 @@ pub const KNOWN_ROMS: &[KnownRom] = &[
     KnownRom { game: GameKind::Red, version: "original", sha1: "ea9bcae617fdf159b045185467ae58b2e4a48b9a", file: "originals/1-Red.gb", sym: "red.sym" },
     KnownRom { game: GameKind::Blue, version: "original", sha1: "d7037c83e1ae5b39bde3c30787637ba1d4c48ce2", file: "originals/1-Blue.gb", sym: "blue.sym" },
     KnownRom { game: GameKind::Yellow, version: "original", sha1: "cc7d03262ebfaf2f06772c1a480c7d9d5f4a38e1", file: "originals/1-Yellow.gbc", sym: "yellow.sym" },
+    // Crystal 1.0 (US), byte for byte pret pokecrystal c01409be5, which stp-pokecrystal forked
+    // from; symbols: pret's `symbols` branch for that commit (7dc520118), labels as stp's.
+    KnownRom { game: GameKind::Crystal, version: "original", sha1: "f4cd194bdee0d04ca4eac29e09b8e4e9d818c133", file: "originals/2-Crystal.gbc", sym: "crystal.sym" },
 ];
 
 /// Where the ROMs are on this PC.
@@ -257,6 +260,7 @@ const BUILT_IN_SYMS: &[(&str, &[u8])] = &[
     ("red.sym", include_bytes!("../../../syms/red.sym")),
     ("blue.sym", include_bytes!("../../../syms/blue.sym")),
     ("yellow.sym", include_bytes!("../../../syms/yellow.sym")),
+    ("crystal.sym", include_bytes!("../../../syms/crystal.sym")),
 ];
 
 /// Write the built-in symbol files into `dir` (each one only if it is missing or different, so a

@@ -33,7 +33,7 @@ command line, else the app's folders; this PC's `A:\Dropbox\stp-projects\program
 any are set). `--game` is only needed where there is no state (`fixture`, `trainers`). A ROM's
 symbols then come from (`crates/sim/src/roms.rs`):
 
-1. **built in**: the stp releases and the original Emerald, FireRed, Platinum and SoulSilver
+1. **built in**: the stp releases and the original Crystal, Emerald, FireRed, Platinum and SoulSilver
    (`KNOWN_ROMS`, by SHA-1) — the ROM is all anyone needs;
 2. **your hack**: a build added with *Add your own hack* in the app (`battlesim add-hack ROM
    FILE`): the `.sym` (Game Boy), `.elf` (Game Boy Advance) or linker map `main.nef.xMAP` /

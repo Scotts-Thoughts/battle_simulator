@@ -234,6 +234,66 @@ passes. Added after review:
 
 (Each game's section is added below as it passes.)
 
+## Vanilla Crystal results
+
+The original cartridge (`originals/2-Crystal.gbc`, SHA-1 f4cd194b…, pret pokecrystal c01409be5,
+the commit stp-pokecrystal forked from) runs on the emulator and on the native engine
+(2026-11-11).
+
+**Symbols.** `syms/crystal.sym` is pret's CI symbol file for c01409be5 (the `symbols` branch,
+7dc520118), with the label names stp uses. Checked against the ROM: `Random`, `BattleTurn`,
+`AICheckLastPlayerMon` (`FA D7 DC`, `ld a, [wPartyCount]`), `Moves` (Pound), `TypeMatchups`,
+`BaseData` (Bulbasaur) and `CalcExpAtLevel` read as expected; 20,921 of the 25,231 non-local ROM labels
+both files share start with the same 8 bytes in both ROMs (the rest differ only by the stp
+builds' shifted call targets); all 15,565 shared RAM labels have the same addresses.
+
+**Emulator.** `wBattleTurnCounter` is optional (`crystal::Addrs`); without it, the Crystal
+backend counts `BattleTurn` on the host (`emu::Emulator::set_pc_counter`, a check in the
+instruction callback: no ROM patch, no cycles, so the RNG timing is the cartridge's). The count
+is not in save states; runs count from the snapshot, so that does not matter. Generation 1's
+cartridges use the same counter. Nothing else in the backend, the fixtures, the opener or the
+reset is stp-only: `trainers` (543 trainers), `fixture --trainer` from a new game, and runs in
+authentic, ideal and parity mode all work. Nidorino vs Red: authentic 28.3% (60 battles),
+ideal 22.5% (17.7–28.2, 240), native 25.1% (24.5–25.7, 20,000; stp: 25.1%). The host counter
+turns on SameBoy's per-instruction callback, so authentic mode costs about 7% more per frame
+than on the stp builds (one 60-battle measurement; parity and ideal mode already pay it).
+
+**Native engine.** The three stp changes are read from the build (`crystal_native::Variant`),
+not from its name: `AICheckLastPlayerMon`'s first instruction (`3E nn` or `FA lo hi`), the turn
+counter symbol, and the `ErraticExperience`/`FluctuatingExperience` tables. The stp builds take
+the same paths as before.
+
+**Checks** (`native-check`, parity mode; 4 threads):
+
+| Battle | stp v2.2.1 | Cartridge |
+|---|---|---|
+| Nidorino vs Red (`nidorino-vs-red.strat`) | 40/40 | 40/40 |
+| Jigglypuff vs Red (`jigglypuff-vs-red.strat`) | 40/40 | 40/40 |
+| Nidorina vs Red (`nidorina-vs-red.strat` without Rollout) | 40/40 | 40/40 |
+| the same with a Gengar second in the party | 40/40 | 40/40 |
+| sweep: every trainer, a Nidoking 3 levels above their best, 3 battles each | — | 1,622/1,623 |
+| sweep: every trainer, Nidoking + Machoke, boundary-heavy rolls, 2 each | — | 1,078/1,082 |
+
+- The five differences are all the driver logging a turn-1 HP drop as an extra hit with no move
+  (the `Random` calls and battle memory agree): the case PLAN-native-gen2.md already lists. Hiker
+  Anthony (44:22) does the same on stp v2.2.1. Two "trainers" cannot be set up on either build
+  (CAL 12:2 and MYSTICALMAN id 2, which are not real parties).
+- `BATTLESIM_SWEEP_EDGES=1` (and `sim::native::gen2::check_with` with `boundary_rolls`) makes
+  half of all `Random` values 0, 1, 2, 255, the percentage thresholds ±1 or 217, on both sides.
+  It found nothing new.
+- C1 is covered by `cargo test --workspace --test native` (`native_battles_are_the_cartridge_s`:
+  Morty, whose ghosts know Mean Look and Curse, against a two-Pokémon party). With the stp rule
+  forced on the cartridge, that test fails at the AI's first choice.
+- **A bug the cartridge check found in the engine (stp too):** `GetGender` had male and female
+  swapped. Both sides flipped cancel out in `CheckOppositeGender`, so it only showed when one
+  species is single-gender: Attract from a Nidorina at Red, 0 of 20 battles the same before and
+  20 of 20 after.
+
+**Not done / open.** The Shift battle style (a cartridge save's default) is handed to the
+emulator when the player has another Pokémon (`OfferSwitch` is not ported); `prepare` sets the
+Set style unless `--no-fast`, so this only matters with `--no-fast`. A vanilla battery save and
+`--accurate-time` resets on the cartridge were not tried (no vanilla `.sav` here).
+
 ## 5. Review
 
 The plan was reviewed independently on 2026-11-11 against the decomps and the simulator's code.

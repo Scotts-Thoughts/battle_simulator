@@ -1692,7 +1692,7 @@ impl Battle<'_> {
         let attacker_is_player = self.player_turn();
         let by_move = if attacker_is_player != on_player { self.var(BATTLE_VARS_MOVE) } else { 0 };
         let crit = by_move != 0 && self.r(r.wCriticalHit) != 0;
-        self.emit(crate::Event::Damage { on_player, amount, hp_after, by_move, crit });
+        self.emit(crate::Event::Damage { on_player, amount, hp_after, by_move: by_move as u16, crit });
     }
 
     /// `DoSubstituteDamage`.

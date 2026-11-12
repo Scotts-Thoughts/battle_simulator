@@ -68,7 +68,7 @@ impl Runner<'_> {
                 // A user cancel abandons battles in flight; an early stop on the interval lets them
                 // finish so the kept runs have no gaps.
                 let mut check = |_: &dyn emu::Machine, _: &crate::driver::RunProgress| !cancel.load(Ordering::Relaxed);
-                let rec = match native.as_ref().map(|(n, start)| crate::native::run(n, self.driver, start, i)) {
+                let rec = match native.as_ref().map(|(n, start)| n.run(self.driver, start, i)) {
                     Some(Ok(rec)) => rec,
                     handed => {
                         let emu = emu.get_or_insert_with(|| self.driver.emulator());
@@ -143,7 +143,7 @@ impl Runner<'_> {
     /// The native engine and the snapshot's RAM, when this driver plays natively.
     fn native_setup(&self) -> Option<(crate::native::Native, crate::native::Start)> {
         let d = self.driver;
-        if !d.config.native || d.config.accurate_time || d.game.generation() != 2 {
+        if !d.config.native || d.config.accurate_time || !crate::native::Native::supports(d.game) {
             return None;
         }
         if d.config.rng != crate::driver::RngMode::Parity {
@@ -152,7 +152,10 @@ impl Runner<'_> {
             return None;
         }
         match crate::native::Native::load(d.game) {
-            Ok(n) => Some((n, crate::native::Start::of(d))),
+            Ok(n) => {
+                let start = n.start(d);
+                Some((n, start))
+            }
             Err(e) => {
                 eprintln!("native engine unavailable ({e:#}); playing on the emulator");
                 None

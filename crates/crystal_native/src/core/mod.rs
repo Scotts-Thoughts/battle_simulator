@@ -47,7 +47,7 @@ impl Battle<'_> {
                 return;
             }
             let foe = self.r(self.e.ram.wCurEnemyMove);
-            self.emit(Event::FoeChose { move_id: foe });
+            self.emit(Event::FoeChose { move_id: foe as u16 });
 
             if !self.check_player_locked_in() {
                 // BattleMenu: the controller picks the move (FIGHT, then the move).

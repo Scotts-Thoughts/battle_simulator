@@ -12,7 +12,8 @@ use rayon::prelude::*;
 use sim::backend::FixtureSpec;
 use sim::driver::{Driver, RngMode, RunConfig};
 use sim::game::{Game, GameKind, GamePaths};
-use sim::native::{Checked, Native, Start};
+use sim::native::Checked;
+use sim::native::gen2::{Native, Start};
 use std::collections::BTreeMap;
 
 fn main() -> anyhow::Result<()> {
@@ -48,8 +49,8 @@ fn main() -> anyhow::Result<()> {
                     let config = RunConfig { rng: RngMode::Parity, ..Default::default() };
                     let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 1 };
                     let start = Start::of(&driver);
-                    let m = sim::native::check_mask(&native, &driver, &[0])?;
-                    (0..runs).map(|i| sim::native::check(&native, &driver, &start, &m, i)).collect()
+                    let m = sim::native::gen2::check_mask(&native, &driver, &[0])?;
+                    (0..runs).map(|i| sim::native::gen2::check(&native, &driver, &start, &m, i)).collect()
                 })();
                 let r = res.map_err(|e| format!("{e:#}"));
                 match &r {

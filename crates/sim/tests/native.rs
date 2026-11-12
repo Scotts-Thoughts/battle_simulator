@@ -6,7 +6,8 @@
 use sim::backend::FixtureSpec;
 use sim::driver::{Driver, RngMode, RunConfig};
 use sim::game::{Game, GameKind, GamePaths};
-use sim::native::{Checked, Native, Start};
+use sim::native::Checked;
+use sim::native::gen2::{Native, Start};
 
 fn game() -> Option<Game> {
     match Game::load(&GamePaths::for_game(GameKind::Crystal)) {
@@ -26,9 +27,9 @@ fn check(game: &Game, native: &Native, base: &[u8], mon: &str, trainer: &str, st
     let config = RunConfig { rng: RngMode::Parity, ..Default::default() };
     let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 5 };
     let start = Start::of(&driver);
-    let mask = sim::native::check_mask(native, &driver, &[0]).expect("mask");
+    let mask = sim::native::gen2::check_mask(native, &driver, &[0]).expect("mask");
     for i in 0..runs {
-        match sim::native::check(native, &driver, &start, &mask, i).expect("check") {
+        match sim::native::gen2::check(native, &driver, &start, &mask, i).expect("check") {
             Checked::Same { .. } => {}
             other => panic!("{trainer} run {i}: {other:?}"),
         }

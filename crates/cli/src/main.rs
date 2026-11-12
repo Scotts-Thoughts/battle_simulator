@@ -811,11 +811,11 @@ fn real_main() -> Result<()> {
             let s = load_strategy(&game, &p.info, &run.strategy)?;
             let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, true), master_seed: run.seed };
             let native = sim::native::Native::load(&game)?;
-            let start = sim::native::Start::of(&driver);
+            let start = native.start(&driver);
             let threads = threads.unwrap_or(4);
             println!("Comparing {runs} battles (seed {}, from run {first}) on {threads} threads...", run.seed);
             let t = std::time::Instant::now();
-            let results = sim::native::check_many(&native, &driver, &start, first..first + runs, threads)?;
+            let results = native.check_many(&driver, &start, first..first + runs, threads)?;
             let mut same = 0;
             let mut unsupported: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
             let mut differs = Vec::new();

@@ -89,55 +89,7 @@ impl Engine {
     }
 }
 
-/// Why a battle stopped.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Stop {
-    /// The game set `wBattleEnded` (the last enemy fainted, or the battle ended otherwise).
-    Ended,
-    /// The controller said stop (the simulator has its result: a knockout, a `lose when` rule).
-    Controller,
-    /// Something the port does not cover yet.
-    Unsupported(String),
-    /// The turn cap.
-    TurnCap,
-}
-
-/// Something that happened, for the simulator's record of the battle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// A new turn began (the turn counter went up): the battle is at the top of `BattleTurn`.
-    TurnStart,
-    /// The enemy AI picked its move for the turn.
-    FoeChose { move_id: u8 },
-    /// HP went down. `by_move` is the move that did it as an attack (0 for anything else:
-    /// poison, recoil, weather, Curse, confusion), with `crit`.
-    Damage { on_player: bool, amount: u16, hp_after: u16, by_move: u8, crit: bool },
-    /// HP went up (healing, drain, items, Rest).
-    Heal { on_player: bool, hp_after: u16 },
-    /// An enemy Pokémon came out (party slot).
-    FoeSentOut { slot: u8 },
-    /// The player's Pokémon reached a new level.
-    LevelUp { level: u8 },
-    /// Something else changed that a `lose when` rule may look at (status, stat stages, ...).
-    Changed,
-}
-
-/// The choices a battle needs from outside.
-pub trait Controller {
-    /// The battle menu is up (`BattleMenu`): the move slot (0-3) to use, or `None` to stop the
-    /// battle here. `copy` is Mimic's target when the move needs one.
-    fn choose_move(&mut self, battle: &Battle) -> Option<Choice>;
-    /// A level-up offers `new_move` with every slot full: the slot to forget for it, or `None`
-    /// to not learn it.
-    fn learn_move(&mut self, battle: &Battle, new_move: u8) -> Option<u8>;
-    /// Something happened; return false to stop the battle now.
-    fn event(&mut self, battle: &Battle, event: &Event) -> bool;
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Choice {
-    pub slot: u8,
-}
+pub use native_core::{Choice, Controller, Event, Stop};
 
 /// Registers some routines leave for the next (`DoMove` keeps BC across battle commands, and
 /// `BattleCommand_DamageStats` hands power, level, attack and defense to
@@ -164,7 +116,7 @@ pub struct Battle<'e> {
     pub random_log: Option<Vec<&'static str>>,
     pub(crate) stop: Option<Stop>,
     pub(crate) events: Vec<Event>,
-    ctl: Option<Box<dyn Controller + 'e>>,
+    ctl: Option<Box<dyn Controller<Battle<'e>> + 'e>>,
     /// Turns begun (the top of `BattleTurn` reached).
     pub turns: u32,
     pub max_turns: u32,
@@ -217,7 +169,7 @@ impl<'e> Battle<'e> {
     }
 
     /// Play until the battle ends or stops; the controller comes back with the reason.
-    pub fn run(&mut self, ctl: Box<dyn Controller + 'e>) -> (Stop, Box<dyn Controller + 'e>) {
+    pub fn run(&mut self, ctl: Box<dyn Controller<Battle<'e>> + 'e>) -> (Stop, Box<dyn Controller<Battle<'e>> + 'e>) {
         self.ctl = Some(ctl);
         self.battle_turn();
         self.flush();
@@ -269,7 +221,7 @@ impl<'e> Battle<'e> {
     pub(crate) fn ask_learn(&mut self, new_move: u8) -> Option<u8> {
         self.flush();
         let mut ctl = self.ctl.take()?;
-        let c = ctl.learn_move(self, new_move);
+        let c = ctl.learn_move(self, new_move as u16);
         self.ctl = Some(ctl);
         c
     }

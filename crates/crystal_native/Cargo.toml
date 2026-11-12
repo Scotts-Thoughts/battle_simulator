@@ -6,6 +6,7 @@ license.workspace = true
 description = "Pokémon Crystal's battle engine in Rust, checked against the game call for call"
 
 [dependencies]
+native_core.workspace = true
 crystal.workspace = true
 emu.workspace = true
 anyhow.workspace = true

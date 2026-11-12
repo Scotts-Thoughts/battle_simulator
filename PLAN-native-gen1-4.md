@@ -44,7 +44,18 @@ Gen 1 and Gen 3 therefore work like Crystal: a stream, not a seed.
 
 ### 1.2 Generation 4
 
-To be filled in from the Gen 4 research (battle RNG, scripts, how the emulator seeds it).
+Generation 4 is the one case where a seed is enough. The battle has its own LCG
+(`s = s·0x41C64E6D + 0x6073`, the high 16 bits returned), its state the word at
+`BattleSystem+0x2448`. It is seeded once from the clock and the VBlank counter, and it advances
+only on battle logic, never with frames. The global LCG is saved at the start of the battle and
+restored at the end; inside the battle only animations and the touch screen use it, and the
+Mersenne Twister is not used at all.
+
+The emulator backend already writes the seed and the four Quick Claw values (`speedRand`,
+`ctx+0x310C`) at the snapshot. So the native engine reproduces **authentic-mode** battles exactly,
+roll for roll, from those values: no hook, no parity mode, and an export is simply the emulator
+playing the same seed. (Ideal mode reseeds every frame, so it cannot be matched; parity mode on
+Generation 4 is authentic mode, as today.)
 
 ## 2. Inventory: vanilla and custom builds
 
@@ -137,7 +148,37 @@ scripts are.
 
 ### 2.4 Generation 4 (Platinum, HeartGold/SoulSilver)
 
-To be filled in from the Gen 4 research.
+**Builds.** stp Platinum v6 (fe8acf6fe, forked from pret f1cabf31b), stp HeartGold v6
+(stp-pokeheartgold, a squashed import of pret e1f0deee1), and the cartridges (Platinum revision 0,
+SoulSilver).
+
+**stp vs vanilla.** Trainers, battle scripts, move scripts, the trainer AI and the RNG are
+unchanged in both. The only battle code change is the catch-rate cheat, which runs after the shake
+rolls (no change in the number of draws) and never in a trainer battle. The item table shifts
+(Link Cable, and Ice Stone in HeartGold) are data read from the ROM. **One engine per game covers
+stp and vanilla alike.**
+
+**Platinum vs HeartGold/SoulSilver.** The same engine design with identical battle-context
+offsets and the same RNG call sites. HeartGold has 225 battle-script commands to Platinum's 223 (a
+mid-battle trainer message check and a display call), so the command table is built per ROM by
+name, as for Crystal; it has one more server state (the Bug-Catching Contest).
+
+**Decompilation.** Platinum is all C: `battle_script.c` 12,100 lines, `battle_lib.c` 8,200, the
+player controller 4,900, `trainer_ai.c` 4,200 (109 AI commands), plus 8,100 lines of AI script and
+about 12,000 lines of effect, sub- and move scripts read from the ROM. HeartGold has its battle
+commands, library and server in C, but its trainer AI (12,600 lines) and the opponent controller
+are still assembly; the AI is ported from Platinum's C and verified on HeartGold.
+
+**Shape of the port.** Rust structs laid out exactly like the C structs (`#[repr(C)]`, cast to and
+from the bytes of the snapshot's battle context, about 0x3160 bytes, plus the parties and trainer
+data), so importing is one copy and native-check is a byte comparison with a mask. Battle and AI
+scripts are interpreted from the ROM (the effect scripts from the NARCs, the AI script from its
+overlay by symbol).
+
+**Note for the owner.** `A:\decomps\stp-pokeheartgold\build` was rebuilt on 2026-11-07 from
+uncommitted changes (the S.S. Aqua Captain's plate, patch version 7), so the ROM there is no longer
+the v6 the simulator's symbols were made from. Nothing in the battle changed; if you ship that
+build, its symbols need regenerating.
 
 ## 3. Order of work
 

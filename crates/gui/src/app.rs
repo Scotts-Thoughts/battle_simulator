@@ -1788,14 +1788,14 @@ impl App {
             ui.end_row();
             ui.label("RNG");
             ui.horizontal(|ui| {
-                // Red, Blue, Yellow and Crystal also have the native engine: much faster, with
-                // ideal mode's statistics.
-                let crystal = self.game.as_ref().is_some_and(|g| matches!(g.generation(), 1 | 2));
-                if !crystal && self.mode == RngMode::Parity {
+                // Generations 1 to 4 also have the native engine: much faster, with ideal mode's
+                // statistics.
+                let native = self.game.as_ref().is_some_and(|g| sim::native::Native::supports(g));
+                if !native && self.mode == RngMode::Parity {
                     self.mode = RngMode::Ideal;
                 }
                 let mut items = vec![("authentic".to_string(), self.mode == RngMode::Authentic), ("ideal".to_string(), self.mode == RngMode::Ideal)];
-                if crystal {
+                if native {
                     items.push(("native".to_string(), self.mode == RngMode::Parity));
                 }
                 if let Some(i) = theme::segmented(ui, &items, 28.0) {
@@ -1803,7 +1803,7 @@ impl App {
                 }
                 if self.mode == RngMode::Parity {
                     ui.label(egui::RichText::new("native engine, ideal-mode odds").weak()).on_hover_text(
-                        "Battles are played by the native Crystal engine instead of the emulator: hundreds of times faster.                          Its random numbers are fair dice, so the odds are ideal mode's. A battle it does not cover yet                          is played on the emulator, the same battle. Watching or exporting a battle uses the emulator.",
+                        "Battles are played by the native engine instead of the emulator: thousands of times faster.                          Its random numbers are fair dice, so the odds are ideal mode's. A battle it does not cover yet                          is played on the emulator, the same battle. Watching or exporting a battle uses the emulator.",
                     );
                 }
             });

@@ -26,7 +26,7 @@ pub struct TestSpec {
     pub use_ci: bool,
     pub ci: f64,
     pub ideal: bool,
-    /// Crystal: the native engine (parity RNG mode; see `RunConfig::native`).
+    /// The native engine (parity RNG mode; see `RunConfig::native`).
     pub native: bool,
     pub seed: u64,
     pub turbo: bool,
@@ -66,7 +66,7 @@ impl TestSpec {
             keep_log: true,
             turbo: self.turbo && !self.accurate_time && game.backend.turbo_supported(),
             accurate_time: self.accurate_time,
-            native: self.native && !self.accurate_time && matches!(game.generation(), 1 | 2),
+            native: self.native && !self.accurate_time && sim::native::Native::supports(game),
             ..Default::default()
         }
     }

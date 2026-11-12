@@ -217,6 +217,47 @@ impl<'e> Battle<'e> {
         self.tmp_bytes(&v.to_le_bytes())
     }
 
+    /// A variable the layout's globals do not list (a file's `static` such as `sBattler_AI`), by
+    /// name: `self.var::<u8>("sBattler_AI")`.
+    pub fn var<T: crate::mem::Scalar>(&self, name: &str) -> F<T> {
+        F::new(self.sym_addr(name))
+    }
+
+    /// The address of a symbol (a battle script such as `BattleScript_MoveEnd`, a ROM table such
+    /// as `sCriticalHitChance`, a static variable); a function's keeps its Thumb bit.
+    pub fn sym_addr(&self, name: &str) -> u32 {
+        let a = self.e.addr(name);
+        if a == NONE {
+            self.unsupported(format!("{name} is not in this build's symbols"));
+        }
+        a
+    }
+
+    /// A static symbol of one object file (when several files have one of that name).
+    pub fn sym_addr_in(&self, name: &str, file: &str) -> u32 {
+        match self.e.sym_in(name, Some(file)) {
+            Some(s) => s.addr,
+            None => self.unsupported(format!("{name} of {file} is not in this build's symbols")),
+        }
+    }
+
+    /// `GetMonData(mon, field)` (Emerald's two-argument form, `GetMonData2`; a `data` pointer is
+    /// [`Battle::get_mon_data3`]).
+    pub fn get_mon_data(&mut self, mon: u32, field: u32) -> u32 {
+        self.get_mon_data3(mon, field as i32, 0)
+    }
+
+    /// `GetBoxMonData(boxMon, field)`.
+    pub fn get_box_mon_data(&mut self, box_mon: u32, field: u32) -> u32 {
+        self.get_box_mon_data3(box_mon, field as i32, 0)
+    }
+
+    /// `SetMonData(mon, field, &value)` for a scalar field (the value goes in scratch memory).
+    pub fn set_mon_data_u32(&mut self, mon: u32, field: u32, value: u32) {
+        let p = self.tmp_u32(value);
+        self.set_mon_data(mon, field as i32, p)
+    }
+
     // --- The battle script pointer ---------------------------------------------------------------
 
     /// `gBattlescriptCurrInstr`.

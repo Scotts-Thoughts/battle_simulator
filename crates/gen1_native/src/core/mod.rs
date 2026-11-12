@@ -253,6 +253,12 @@ impl Battle<'_> {
         self.copy(r.wBattleMonLevel, f.wLoadedMonLevel.addr, r.wBattleMonPP - r.wBattleMonLevel);
         let sp = self.r(f.wLoadedMon.addr);
         self.w(f.wCurPartySpecies.addr, sp);
+        // PrintStatusConditionNotFainted / PrintLevel: the level is printed (through
+        // wTempByteValue, the byte of wNamedObjectIndex) when no status is shown.
+        if self.r(r.wBattleMonStatus) & 0x7f == 0 {
+            let lv = self.r(f.wLoadedMonLevel.addr);
+            self.w(r.wNamedObjectIndex, lv);
+        }
     }
 
     pub(crate) fn draw_enemy_hud(&mut self) {
@@ -265,6 +271,8 @@ impl Battle<'_> {
         if status == 0 || hp == 0 {
             let lv = self.r(r.wEnemyMonLevel);
             self.w(f.wLoadedMonLevel.addr, lv);
+            // PrintLevel goes through wTempByteValue (the byte of wNamedObjectIndex).
+            self.w(r.wNamedObjectIndex, lv);
         }
     }
 

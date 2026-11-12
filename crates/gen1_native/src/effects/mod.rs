@@ -5,6 +5,8 @@
 //! port by name ([`handler_for`]), so a build that points an effect elsewhere (stp Yellow's
 //! `ALWAYS_SP_DOWN2_EFFECT`) gets the right routine, and an effect with no port is handed over.
 
+mod stats;
+
 use crate::{Battle, Engine};
 
 /// A ported effect routine.

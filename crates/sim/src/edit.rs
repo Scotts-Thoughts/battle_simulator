@@ -31,6 +31,10 @@ pub struct MonConfig {
     pub exp: Option<u32>,
     /// Max HP, Attack, Defense, Speed, Sp.Atk, Sp.Def.
     pub stats: [u16; 6],
+    /// HP now, to start the battle hurt (for Overgrow, Blaze, Torrent, Swarm, Reversal, ...).
+    /// Written as [`hp_to_write`] says. `None` in changes saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hp: Option<u16>,
     pub moves: [u16; 4],
     pub pp: [u8; 4],
     pub ivs: [u8; 6],
@@ -106,6 +110,9 @@ impl MonConfig {
         if !rules.split_special {
             self.stats[5] = self.stats[4];
         }
+        if let Some(h) = self.hp.as_mut() {
+            *h = (*h).clamp(1, self.stats[0].max(1));
+        }
         for (k, p) in self.pp.iter_mut().enumerate() {
             *p = if self.moves[k] == 0 { 0 } else { (*p).min(63) };
         }
@@ -129,6 +136,11 @@ impl MonConfig {
         {
             out.push(format!("exp {a} (was {b})"));
         }
+        if let (Some(a), Some(b)) = (self.hp, other.hp)
+            && a != b
+        {
+            out.push(format!("HP now {a} (was {b})"));
+        }
         for k in 0..4 {
             if self.moves[k] != other.moves[k] {
                 out.push(format!("move {}: {} (was {})", k + 1, move_name(self.moves[k]), move_name(other.moves[k])));
@@ -151,6 +163,17 @@ impl MonConfig {
             }
         }
         out
+    }
+}
+
+/// The HP now to write for `cfg` over a Pokémon that had `old_hp` of `old_max`: `cfg`'s own when
+/// it was changed (within 1 and the new maximum), else full if it was full, else the old HP within
+/// the new maximum.
+pub fn hp_to_write(cfg: &MonConfig, old_hp: u16, old_max: u16) -> u16 {
+    match cfg.hp {
+        Some(h) if h != old_hp => h.clamp(1, cfg.stats[0].max(1)),
+        _ if old_hp == old_max => cfg.stats[0],
+        _ => old_hp.min(cfg.stats[0]),
     }
 }
 
@@ -187,6 +210,85 @@ fn transforms() -> [fn(u16) -> u16; 6] {
         (v as u32 + v as u32 / 8).min(999) as u16
     }
     [|v| v, boost, |v| (v / 2).max(1), |v| (v / 4).max(1), |v| (boost(v) / 2).max(1), |v| (boost(v) / 4).max(1)]
+}
+
+/// The badge boosts your Pokémon gets in this battle: which badges are owned, and how the game
+/// applies them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum BadgeBoosts {
+    /// Red, Blue, Yellow (`ApplyBadgeStatBoosts`): Boulder, Thunder, Soul and Volcano Badges
+    /// (bits 0, 2, 4, 6) boost Attack, Defense, Speed and Special by an eighth, capped at 999.
+    /// Written into the battle stats when the battle starts.
+    Gen1 { badges: u8 },
+    /// Crystal (`BadgeStatBoosts`): Zephyr Attack, Mineral Defense, Plain Speed, Glacier Special
+    /// Attack, by an eighth, capped at 999; Special Defense goes with Glacier by the game's bug
+    /// (only when the boosted Special Attack leaves an odd `a`). Written into the battle stats.
+    Crystal { johto: u8 },
+    /// Generation 3 (`ShouldGetStatBadgeBoost`): badges 1, 5, 3 and 7 boost Attack, Defense,
+    /// Speed and both Specials by a tenth, in the damage formula and turn order only (the battle
+    /// stats stay as the party has them).
+    Gen3 { badges: u8 },
+}
+
+impl BadgeBoosts {
+    /// Attack, Defense, Speed, Sp.Atk, Sp.Def with the boosts on (Generation 1: Special in both
+    /// of the last two).
+    pub fn apply(&self, s: [u16; 5]) -> [u16; 5] {
+        let eighth = |v: u16| (v as u32 + v as u32 / 8).min(999) as u16;
+        let tenth = |v: u16| (v as u32 * 110 / 100) as u16;
+        let mut out = s;
+        match *self {
+            BadgeBoosts::Gen1 { badges } => {
+                for i in 0..4 {
+                    if badges & 1 << (2 * i) != 0 {
+                        out[i] = eighth(s[i]);
+                    }
+                }
+                out[4] = out[3];
+            }
+            BadgeBoosts::Crystal { johto } => {
+                // ZEPHYR 0, PLAIN 2, MINERAL 4, GLACIER 6.
+                for (i, bit) in [0, 4, 2, 6].into_iter().enumerate() {
+                    if johto & 1 << bit != 0 {
+                        out[i] = eighth(s[i]);
+                    }
+                }
+                if johto & 1 << 6 != 0 {
+                    // `BoostStat` leaves `a` = high byte - HIGH(999) - borrow, or LOW(999) (odd)
+                    // when capped; `srl a` then decides Special Defense.
+                    let v = s[3].wrapping_add(s[3] >> 3);
+                    let (lo, hi) = (v as u8, (v >> 8) as u8);
+                    let borrow = (lo < (999 & 0xff) as u8) as u8;
+                    let capped = hi as u16 >= (999 >> 8) + borrow as u16;
+                    let a = if capped { (999 & 0xff) as u8 } else { hi.wrapping_sub((999u16 >> 8) as u8).wrapping_sub(borrow) };
+                    if a & 1 != 0 {
+                        out[4] = eighth(s[4]);
+                    }
+                }
+            }
+            BadgeBoosts::Gen3 { badges } => {
+                for (i, bit) in [0, 4, 2, 6, 6].into_iter().enumerate() {
+                    if badges & 1 << bit != 0 {
+                        out[i] = tenth(s[i]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the game writes the boosts into the battle stats (Generations 1 and 2).
+    pub fn in_battle_stats(&self) -> bool {
+        !matches!(self, BadgeBoosts::Gen3 { .. })
+    }
+
+    /// Whether any badge owned boosts a stat.
+    pub fn any(&self) -> bool {
+        match *self {
+            BadgeBoosts::Gen1 { badges } | BadgeBoosts::Gen3 { badges } => badges & 0b0101_0101 != 0,
+            BadgeBoosts::Crystal { johto } => johto & 0b0101_0101 != 0,
+        }
+    }
 }
 
 /// Whether `battle` is `party` as some battle would derive it.
@@ -249,6 +351,13 @@ pub fn patch_battle(original: &MonConfig, cfg: &MonConfig, battle: &BattleLead) 
         out.max_hp = cfg.stats[0];
         out.hp = if battle.hp == battle.max_hp { cfg.stats[0] } else { battle.hp.min(cfg.stats[0]) };
     }
+    // HP now, set by hand, over the HP the battle copied from before.
+    if let (Some(h), Some(was)) = (cfg.hp, original.hp)
+        && h != was
+        && battle.hp == was
+    {
+        out.hp = h.clamp(1, out.max_hp.max(1));
+    }
     for k in 0..5 {
         let (was, now, b) = (original.stats[k + 1], cfg.stats[k + 1], battle.stats[k]);
         if was != now && !derives(now, b) {
@@ -263,7 +372,7 @@ mod tests {
     use super::*;
 
     fn cfg() -> MonConfig {
-        MonConfig { species: 1, level: 50, exp: Some(125_000), stats: [100; 6], moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], evs: [300; 6], item: 4, ability: 9, nature: None, form: 0 }
+        MonConfig { species: 1, level: 50, exp: Some(125_000), stats: [100; 6], hp: Some(100), moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], evs: [300; 6], item: 4, ability: 9, nature: None, form: 0 }
     }
 
     #[test]
@@ -298,6 +407,25 @@ mod tests {
     }
 
     #[test]
+    fn badge_boosts_follow_each_game() {
+        let s = [200, 300, 400, 100, 120];
+        // Red: Boulder and Soul (Attack, Speed); Special copied into both.
+        assert_eq!(BadgeBoosts::Gen1 { badges: 0b0001_0001 }.apply(s), [225, 300, 450, 100, 100]);
+        assert_eq!(BadgeBoosts::Gen1 { badges: 0xff }.apply([900, 1, 1, 1, 1])[0], 999);
+        // Crystal: Mineral (bit 4) is Defense, Plain (bit 2) Speed.
+        assert_eq!(BadgeBoosts::Crystal { johto: 0b0001_0000 }.apply(s), [200, 337, 400, 100, 120]);
+        assert_eq!(BadgeBoosts::Crystal { johto: 0b0000_0100 }.apply(s), [200, 300, 450, 100, 120]);
+        // Glacier: Special Defense only when the boosted Special Attack leaves an odd `a`
+        // (112: high byte 0, borrow 1, a = 0 - 3 - 1 = 0xFC, even; 300 -> 337 = 0x151: a = 1 - 3 - 1 = 0xFD, odd).
+        assert_eq!(BadgeBoosts::Crystal { johto: 0b0100_0000 }.apply(s)[3..], [112, 120]);
+        assert_eq!(BadgeBoosts::Crystal { johto: 0b0100_0000 }.apply([1, 1, 1, 300, 120])[3..], [337, 135]);
+        // Generation 3: a tenth, badge 7 for both Specials, not in the battle stats.
+        let g3 = BadgeBoosts::Gen3 { badges: 0b0101_0101 };
+        assert_eq!(g3.apply(s), [220, 330, 440, 110, 132]);
+        assert!(!g3.in_battle_stats() && g3.any() && !BadgeBoosts::Gen3 { badges: 0b1010_1010 }.any());
+    }
+
+    #[test]
     fn battle_stats_follow_the_games_transform() {
         // A badge boost (x9/8), burn (/2), paralysis (/4), and none.
         assert_eq!(same_transform(200, 225, 240), 270);
@@ -322,6 +450,36 @@ mod tests {
         // Built by the game after the change: nothing to do.
         let fresh = BattleLead { level: 52, hp: 110, max_hp: 110, stats: [135, 100, 100, 100, 100], moves: [3, 2, 0, 0], pp: [20, 63, 0, 0], ivs: [31; 6], item: 4, ability: 9 };
         assert_eq!(patch_battle(&original, &changed, &fresh), None);
+    }
+
+    /// Issue 44: HP now set by hand is written within 1 and the maximum; left alone, full HP
+    /// follows a new maximum and a hurt one is kept within it.
+    #[test]
+    fn hp_now() {
+        let mut c = cfg();
+        assert_eq!(hp_to_write(&c, 100, 100), 100);
+        c.stats[0] = 120;
+        assert_eq!(hp_to_write(&c, 100, 100), 120, "full stays full");
+        c.hp = Some(60);
+        assert_eq!(hp_to_write(&c, 60, 100), 60, "hurt stays hurt");
+        c.hp = Some(40);
+        assert_eq!(hp_to_write(&c, 100, 100), 40);
+        c.hp = Some(500);
+        assert_eq!(hp_to_write(&c, 100, 100), 120);
+        c.hp = Some(0);
+        assert_eq!(hp_to_write(&c, 100, 100), 1, "never fainted");
+        c.normalize(&EditRules::for_generation(3));
+        assert_eq!(c.hp, Some(1));
+
+        // A battle built before the change: its HP follows.
+        let original = cfg();
+        let mut changed = original.clone();
+        changed.hp = Some(33);
+        let built = BattleLead { level: 50, hp: 100, max_hp: 100, stats: [100; 5], moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], item: 4, ability: 9 };
+        assert_eq!(patch_battle(&original, &changed, &built).map(|b| b.hp), Some(33));
+        // Built after it: nothing to patch.
+        let after = BattleLead { hp: 33, ..built };
+        assert_eq!(patch_battle(&original, &changed, &after), None);
     }
 
     #[test]

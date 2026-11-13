@@ -908,6 +908,7 @@ impl Backend for Gen4 {
             } else {
                 format!("{}", b1.count_ones())
             },
+            badge_boosts: None,
         }
     }
 
@@ -1308,6 +1309,7 @@ impl Backend for Gen4 {
             species: mon.species,
             level: mon.level,
             stats: [mon.max_hp, mon.stats[0], mon.stats[1], mon.stats[2], mon.stats[3], mon.stats[4]],
+            hp: Some(mon.hp),
             moves: mon.moves,
             pp: mon.pp,
             ivs: mon.ivs,
@@ -1350,7 +1352,7 @@ impl Backend for Gen4 {
             let at = party + PARTY_MONS + slot * MON_SIZE as u32;
             let mut b = n.read_bytes(at, MON_SIZE);
             // PP Ups stay with the moves that stay.
-            let hp = if old.hp == old.max_hp { cfg.stats[0] } else { old.hp.min(cfg.stats[0]) };
+            let hp = crate::edit::hp_to_write(cfg, old.hp, old.max_hp);
             let edit = MonEdit {
                 item: cfg.item,
                 ability: cfg.ability as u8,

@@ -514,10 +514,13 @@ fn platinum_configured_pokemon_reaches_the_battle() {
     cfg.item = game.data.find_item("Choice Scarf").unwrap();
     cfg.ability = game.data.abilities.iter().position(|a| a.eq_ignore_ascii_case("Intimidate")).unwrap() as u16;
     cfg.stats = game.backend.calc_stats(&cfg);
+    // Started hurt: a third of the new maximum.
+    cfg.hp = Some(cfg.stats[0] / 3);
     let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
 
     let p = sim::prepare(&game, &state, &opts).unwrap();
     assert_eq!(p.mon_note, None, "built by the game from the party");
+    assert_eq!(p.info.me.hp, cfg.stats[0] / 3, "HP now");
     assert_eq!((p.info.me.level, p.info.me.moves, p.info.me.max_hp, p.info.me.item), (cfg.level, cfg.moves, cfg.stats[0], cfg.item));
     assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..]);
     sim::load_strategy("default: Bite", &game, &p.info).expect("the new move is usable");
@@ -525,6 +528,7 @@ fn platinum_configured_pokemon_reaches_the_battle() {
     let p2 = sim::prepare(&game, &p0.snapshot, &opts).unwrap();
     assert!(p2.mon_note.is_some(), "the snapshot's battle data needed patching");
     assert_eq!((p2.info.me.level, p2.info.me.moves, p2.info.me.max_hp, p2.info.me.item, p2.info.me.stats), (cfg.level, cfg.moves, cfg.stats[0], cfg.item, p.info.me.stats));
+    assert_eq!(p2.info.me.hp, cfg.stats[0] / 3, "HP now, patched");
 }
 
 /// Picnicker Diana's lone Bidoof, with your battler given `moves` with `pp` and the Attack and

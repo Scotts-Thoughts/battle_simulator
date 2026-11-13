@@ -382,6 +382,7 @@ impl Backend for Gen1 {
             my_nickname: crystal::charmap::decode_name(&emu.read_bytes(a.wBattleMonNick.bank, a.wBattleMonNick.addr, 11)),
             my_party_size: r(a.wPartyCount),
             badges: format!("{}", r(a.wObtainedBadges).count_ones()),
+            badge_boosts: Some(crate::edit::BadgeBoosts::Gen1 { badges: r(a.wObtainedBadges) }),
         }
     }
 

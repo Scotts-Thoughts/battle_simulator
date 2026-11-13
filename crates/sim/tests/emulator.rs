@@ -638,12 +638,15 @@ fn configure(kind: GameKind, mon: &str, trainer: &str, new_move: &str, item: Opt
     }
     cfg.normalize(&rules);
     cfg.stats = game.backend.calc_stats(&cfg);
+    // Started hurt: a third of the new maximum.
+    cfg.hp = Some(cfg.stats[0] / 3);
     assert_eq!(game.backend.calc_stats(&lead), lead.stats, "{kind:?}: the stat formula reproduces the game's");
     let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
 
     let p = sim::prepare(game, &state, &opts).unwrap();
     assert_eq!(p.mon_note, None, "{kind:?}: built by the game from the party");
     assert_eq!((p.info.me.level, p.info.me.moves, p.info.me.max_hp, p.info.me.item), (cfg.level, cfg.moves, cfg.stats[0], cfg.item), "{kind:?}");
+    assert_eq!(p.info.me.hp, cfg.stats[0] / 3, "{kind:?}: HP now");
     assert!(p.info.me.stats[0] < p0.info.me.stats[0], "{kind:?}: Attack IV 0 lowers Attack");
     if game.backend.generation() >= 3 {
         assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..], "{kind:?}");
@@ -653,6 +656,7 @@ fn configure(kind: GameKind, mon: &str, trainer: &str, new_move: &str, item: Opt
     let p2 = sim::prepare(game, &p0.snapshot, &opts).unwrap();
     assert!(p2.mon_note.is_some(), "{kind:?}: the snapshot's battle data needed patching");
     assert_eq!((p2.info.me.level, p2.info.me.moves, p2.info.me.max_hp, p2.info.me.item), (cfg.level, cfg.moves, cfg.stats[0], cfg.item), "{kind:?}");
+    assert_eq!(p2.info.me.hp, cfg.stats[0] / 3, "{kind:?}: HP now, patched");
     assert_eq!(p2.info.me.stats[..3], p.info.me.stats[..3], "{kind:?}: patched as the game builds it");
 
     // Battles run on the changed Pokémon.

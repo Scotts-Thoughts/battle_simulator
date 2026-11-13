@@ -428,6 +428,7 @@ impl Backend for Gen3 {
             me: self.battle_mon_info(&me),
             my_party_size: party_size(&v, a.gPlayerParty) as u8,
             badges: format!("{}", self.badge_count(&v)),
+            badge_boosts: Some(crate::edit::BadgeBoosts::Gen3 { badges: gen3::state::badges(&v, &self.addrs) }),
         }
     }
 
@@ -746,6 +747,7 @@ impl Backend for Gen3 {
             species: mon.species,
             level: mon.level,
             stats: [mon.max_hp, mon.stats[0], mon.stats[1], mon.stats[2], mon.stats[3], mon.stats[4]],
+            hp: Some(mon.hp),
             moves: mon.moves,
             pp: mon.pp,
             ivs: mon.ivs,
@@ -801,7 +803,7 @@ impl Backend for Gen3 {
         let experience = crate::edit::exp_to_write(cfg, old.level, old.experience, self.exp_range(cfg.species, cfg.form, cfg.level));
         gen3::mon::rewrite(&mut b, self.addrs.mon_codec, &SecureEdit { item: cfg.item, experience, moves: cfg.moves, pp: cfg.pp, evs, ivs: cfg.ivs, ability_num, pp_bonuses });
         b[84] = cfg.level;
-        let hp = if old.hp == old.max_hp { cfg.stats[0] } else { old.hp.min(cfg.stats[0]) };
+        let hp = crate::edit::hp_to_write(cfg, old.hp, old.max_hp);
         b[86..88].copy_from_slice(&hp.to_le_bytes());
         for (k, v) in cfg.stats.iter().enumerate() {
             b[88 + k * 2..90 + k * 2].copy_from_slice(&v.to_le_bytes());

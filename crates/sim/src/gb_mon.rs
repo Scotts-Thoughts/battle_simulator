@@ -130,6 +130,7 @@ pub fn read_party(b: &[u8], l: &Layout) -> MonConfig {
         level: b[l.level],
         exp: Some(u32::from_be_bytes([0, b[l.exp], b[l.exp + 1], b[l.exp + 2]])),
         stats: [w(b, l.max_hp), s[0], s[1], s[2], s[3], s[4]],
+        hp: Some(w(b, l.hp)),
         moves: std::array::from_fn(|k| b[l.moves + k] as u16),
         pp: std::array::from_fn(|k| b[l.pp + k] & 0x3F),
         ivs: ivs_of([b[l.dvs], b[l.dvs + 1]]),
@@ -142,8 +143,7 @@ pub fn read_party(b: &[u8], l: &Layout) -> MonConfig {
 }
 
 /// Write `cfg` over a party struct, with `exp` experience points (see
-/// [`crate::edit::exp_to_write`]). Current HP stays full if it was, else is kept within the new
-/// maximum.
+/// [`crate::edit::exp_to_write`]), and HP now as [`crate::edit::hp_to_write`] says.
 pub fn write_party(b: &mut [u8], l: &Layout, cfg: &MonConfig, exp: u32) {
     let old = read_party(b, l);
     if cfg.level != old.level {
@@ -167,7 +167,7 @@ pub fn write_party(b: &mut [u8], l: &Layout, cfg: &MonConfig, exp: u32) {
     let dvs = dvs_of(&cfg.ivs);
     b[l.dvs..l.dvs + 2].copy_from_slice(&dvs);
     let hp = w(b, l.hp);
-    put(b, l.hp, if hp == old.stats[0] { cfg.stats[0] } else { hp.min(cfg.stats[0]) });
+    put(b, l.hp, crate::edit::hp_to_write(cfg, hp, old.stats[0]));
     put(b, l.max_hp, cfg.stats[0]);
     put_five(b, l.stats, l.split_special, [cfg.stats[1], cfg.stats[2], cfg.stats[3], cfg.stats[4], cfg.stats[5]]);
 }

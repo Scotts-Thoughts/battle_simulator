@@ -202,6 +202,8 @@ pub struct BattleInfo {
     pub my_party_size: u8,
     /// Badges, as the game shows them (e.g. "8 Johto, 8 Kanto").
     pub badges: String,
+    /// The badge boosts your Pokémon gets (`None`: the game has none, Generation 4).
+    pub badge_boosts: Option<crate::edit::BadgeBoosts>,
 }
 
 /// One side of the battle, as the strategy sees it.

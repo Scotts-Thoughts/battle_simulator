@@ -3,6 +3,7 @@
 //! own hack from the files its decomp makes. A save state or replay finds the ROM it was made on
 //! by itself; nothing here is needed for the shipped builds and the original games.
 
+use crate::theme::Bold;
 use super::{App, PathBuf, Screen};
 use crate::theme;
 use sim::game::GameKind;
@@ -179,7 +180,7 @@ impl App {
     pub(super) fn roms_card(&mut self, ui: &mut egui::Ui) {
         let lib = self.roms.lib.clone();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("ROMs").strong().size(14.0));
+            ui.label(egui::RichText::new("ROMs").bold().size(14.0));
             if self.roms.busy() {
                 ui.spinner();
                 ui.label(egui::RichText::new("reading…").color(theme::MUTED).size(12.5));
@@ -280,7 +281,7 @@ impl App {
             let mut remove = None;
             for h in &hacks {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&h.name).strong().size(12.5));
+                    ui.label(egui::RichText::new(&h.name).bold().size(12.5));
                     ui.label(egui::RichText::new(format!("{} · added {}", short_game(h.game), ago(h.added))).color(theme::MUTED).size(12.0));
                     if ui.add(theme::ghost("Remove").small()).on_hover_text(format!("ROM: {}\nSymbols from: {}", h.rom.display(), h.source.display())).clicked() {
                         remove = Some(h.sha1.clone());
@@ -304,9 +305,9 @@ impl App {
         let mut close = false;
         let mut go_settings = false;
         let busy = w.adding.is_some();
-        let modal = egui::Modal::new(egui::Id::new("hack-wizard")).frame(theme::card().inner_margin(egui::Margin::same(20))).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("hack-wizard")).frame(theme::modal_frame().inner_margin(egui::Margin::same(20))).show(ctx, |ui| {
             ui.set_width(640.0);
-            ui.label(egui::RichText::new("Add your own hack").strong().size(17.0));
+            ui.label(egui::RichText::new("Add your own hack").bold().size(17.0));
             ui.label(
                 egui::RichText::new(
                     "The simulator reads the game's memory by name, so for a build of your own it needs the symbol file the decomp made alongside the ROM. The stp releases and the original games need none of this.",
@@ -320,7 +321,7 @@ impl App {
                 ui.label(egui::RichText::new("Run make as usual. Keep the ROM and, from that same build:").size(12.5).color(theme::TEXT2));
                 egui::Grid::new("build-files").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
                     for (games, decomps, files) in BUILD_FILES {
-                        ui.label(egui::RichText::new(*games).size(12.0).strong()).on_hover_text(*decomps);
+                        ui.label(egui::RichText::new(*games).size(12.0).bold()).on_hover_text(*decomps);
                         ui.label(egui::RichText::new(*files).size(12.0).color(theme::MUTED));
                         ui.end_row();
                     }
@@ -449,9 +450,9 @@ impl App {
 /// One numbered step of the wizard.
 fn step(ui: &mut egui::Ui, n: &str, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
-        ui.label(egui::RichText::new(n).strong().size(15.0).color(theme::ACCENT));
+        ui.label(egui::RichText::new(n).bold().size(15.0).color(theme::accent()));
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new(title).strong().size(13.5));
+            ui.label(egui::RichText::new(title).bold().size(13.5));
             body(ui);
         });
     });

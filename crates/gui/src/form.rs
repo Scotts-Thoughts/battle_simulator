@@ -1,6 +1,7 @@
 //! The form builder: one card per enemy Pokémon, steps and interrupts picked from dropdowns, and
 //! a condition builder, all editing the same syntax tree the text editor shows.
 
+use crate::theme::Bold;
 use crate::theme;
 use strategy::ast::*;
 
@@ -232,7 +233,7 @@ pub fn display_name(s: &str) -> String {
 
 /// One line describing a section's steps, for a collapsed card.
 pub fn summary(section: &Section) -> String {
-    section.steps.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("  →  ")
+    section.steps.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("  →  ") // monospace only: the arrow is in the monospace font
 }
 
 #[derive(Copy, Clone)]
@@ -566,7 +567,7 @@ fn condition_ui(
     let Some((mut conn, mut leaves)) = flatten(cond) else {
         let mut text = cond.to_string();
         let mut changed = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(14.0);
             ui.label(egui::RichText::new(lead).color(theme::MUTED));
             if ui.add(egui::TextEdit::singleline(&mut text).desired_width(360.0)).changed()
@@ -583,7 +584,8 @@ fn condition_ui(
     let mut remove = None;
     let count = leaves.len();
     for (i, (neg, leaf)) in leaves.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        // Wraps rather than running on under the row's buttons on the right.
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(14.0);
             // One click picks the word that joins this part on: "when" or "when not" first, then
             // "and", "and not", "or" or "or not" (one connective for the whole condition).
@@ -639,7 +641,7 @@ pub fn loss_rules_ui(ui: &mut egui::Ui, id: egui::Id, rules: &mut Vec<LossRule>,
                 ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     let mut lost = |ui: &mut egui::Ui, row: usize| {
                         if row == 0 {
-                            ui.label(egui::RichText::new("→ count as lost").color(theme::BAD).strong());
+                            ui.label(egui::RichText::new("then count as lost").color(theme::BAD).bold());
                         }
                         false
                     };
@@ -716,13 +718,13 @@ pub fn learn_rules_ui(ui: &mut egui::Ui, id: egui::Id, rules: &mut Vec<LearnRule
         ui.horizontal(|ui| {
             let lv = level.map(|l| format!("L{l}")).unwrap_or_else(|| "L?".into());
             ui.label(egui::RichText::new(lv).monospace().size(12.5).color(theme::MUTED));
-            ui.add_sized([130.0, 20.0], egui::Label::new(egui::RichText::new(name).strong()).truncate());
+            ui.add_sized([130.0, 20.0], egui::Label::new(egui::RichText::new(name).bold()).truncate());
             let current = at.map(|i| &rules[i].slot);
             let learns = matches!(current, Some(LearnSlot::Over(_) | LearnSlot::Slot(_)));
             let mut pick: Option<Option<LearnSlot>> = None;
             ui.scope(|ui| {
                 if learns {
-                    ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+                    ui.visuals_mut().override_text_color = Some(theme::accent());
                 }
                 egui::ComboBox::from_id_salt(id.with(("learn", name.as_str()))).selected_text(learn_choice_text(current)).width(190.0).show_ui(ui, |ui| {
                     if ui.selectable_label(!learns, "don't learn").clicked() {
@@ -938,7 +940,7 @@ pub fn card_int_drop(ui: &egui::Ui, card: &egui::Response, to: IntList) {
         return;
     }
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, card.id.with("drop")));
-    painter.rect_stroke(card.rect, 10.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.rect_stroke(card.rect, 10.0, egui::Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
     release_int_drag(ui, to, usize::MAX);
 }
 
@@ -978,8 +980,8 @@ fn drag_label(ui: &egui::Ui, id: egui::Id, label: &str) {
     egui::Area::new(id.with("drag-label")).order(egui::Order::Tooltip).fixed_pos(p + egui::vec2(16.0, 10.0)).interactable(false).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let (verb, color) = if copy { ("Copy", theme::ACCENT) } else { ("Move", theme::WARN) };
-                ui.label(egui::RichText::new(verb).strong().color(color));
+                let (verb, color) = if copy { ("Copy", theme::accent()) } else { ("Move", theme::WARN) };
+                ui.label(egui::RichText::new(verb).bold().color(color));
                 ui.label(egui::RichText::new(label).monospace().size(12.5));
             });
             let hint = if copy { "let go of Alt to move it instead" } else { "hold Alt to copy it instead" };
@@ -1037,7 +1039,7 @@ pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut 
                     let Interrupt { cond, action, .. } = int;
                     let mut use_move = |ui: &mut egui::Ui, row: usize| {
                         row == 0 && {
-                            ui.label(egui::RichText::new("→ use").color(theme::WARN).strong());
+                            ui.label(egui::RichText::new("use").color(theme::WARN).bold());
                             action_combo(ui, id.with(("int-mv", i)), action, ctx, foe_moves)
                         }
                     };
@@ -1107,8 +1109,8 @@ pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut 
         };
         let x = zone.x_range();
         let painter = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, id.with("drop-line")));
-        painter.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max, y)], egui::Stroke::new(2.5, theme::ACCENT));
-        painter.circle_filled(egui::pos2(x.min + 4.0, y), 4.0, theme::ACCENT);
+        painter.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max, y)], egui::Stroke::new(2.5, theme::accent()));
+        painter.circle_filled(egui::pos2(x.min + 4.0, y), 4.0, theme::accent());
         release_int_drag(ui, list, at);
     }
     changed
@@ -1346,6 +1348,7 @@ Pikachu: Swift
 ").unwrap();
         let before = s.learn.clone();
         let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 400.0))), ..Default::default() };
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -1370,6 +1373,7 @@ Pikachu: Swift
         let run = |alt: bool| {
             let mut s = strategy::parse::parse(text).unwrap();
             let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
             let frame = |s: &mut Strategy, events: Vec<egui::Event>| {
                 let modifiers = egui::Modifiers { alt, ..Default::default() };
                 let input = egui::RawInput {
@@ -1393,7 +1397,9 @@ Pikachu: Swift
             frame(&mut s, vec![]);
             // From the second Koffing interrupt's handle to just under Arbok's one interrupt.
             let from = ctx.read_response(ka.with(("int-drag", 1))).unwrap().rect.center();
-            let to = ctx.read_response(kb.with(("int-drag", 0))).unwrap().rect.center() + egui::vec2(40.0, 14.0);
+            // Below the middle of that row however many lines it wraps to (the drop goes after a
+            // row once the pointer passes its middle).
+            let to = ctx.read_response(kb.with(("int-drag", 0))).unwrap().rect.center() + egui::vec2(40.0, 36.0);
             let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers { alt, ..Default::default() } };
             frame(&mut s, vec![egui::Event::PointerMoved(from), button(from, true)]);
             for k in 1..=10 {
@@ -1413,4 +1419,25 @@ Pikachu: Swift
         assert_eq!(k, ["when my.hp% < 50: Rest", "when foe.reflect: Return"]);
         assert_eq!(a, ["when my.hp% < 10: Rest", "when foe.reflect: Return"]);
     }
+
+    /// Issue 37: a long "when … use" row (stat stages from -6 to +6, then "and HP %") wraps
+    /// inside its room instead of running on under the row's own buttons.
+    #[test]
+    fn long_interrupts_wrap_inside_the_card() {
+        let fctx = FormCtx { my_moves: vec!["Curse".into(), "Rest".into(), "Sludge Bomb".into(), "Protect".into()], ..Default::default() };
+        let mut s = strategy::parse::parse("Pikachu:\n  Sludge Bomb until KO\n  when my.atk < +6 and my.hp% < 93: Rest\n").unwrap();
+        for width in [700.0, 1000.0] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let room = ui.max_rect();
+                    section_ui(ui, &mut s.sections[0], &fctx);
+                    assert!(ui.min_rect().right() <= room.right() + 0.5, "width {width}: the rows reach {} past {}", ui.min_rect().right(), room.right());
+                });
+            });
+        }
+    }
 }
+

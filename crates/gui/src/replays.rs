@@ -6,6 +6,7 @@
 //! The states go under `%APPDATA%\battlesim\replays\<replay>-<hash>\` with an `index.json`, so a
 //! replay opened again (unchanged) lists at once and only makes the states still missing.
 
+use crate::theme::Bold;
 use crate::prefs;
 use crate::theme;
 use crate::variants::Brief;
@@ -59,6 +60,9 @@ pub struct ReplayView {
     cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     major_only: bool,
+    /// The battle a category chip last went to (outlined in the list), and whether the list
+    /// still has to scroll to it.
+    jumped: Option<(usize, bool)>,
 }
 
 impl Drop for ReplayView {
@@ -90,7 +94,7 @@ impl ReplayView {
                 }
             })
         };
-        ReplayView { path, shared, cancel, handle: Some(handle), major_only: false }
+        ReplayView { path, shared, cancel, handle: Some(handle), major_only: false, jumped: None }
     }
 
     /// The battles found so far, in the order they were fought, and the folder their states are
@@ -118,11 +122,11 @@ impl ReplayView {
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Replay").strong().size(13.0));
+                ui.label(egui::RichText::new("Replay").bold().size(13.0));
                 ui.add(egui::Label::new(egui::RichText::new(prefs::file_name(&self.path.display().to_string())).monospace().size(12.5).color(theme::TEXT2)).truncate())
                     .on_hover_text(self.path.display().to_string());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(theme::ghost("✕")).on_hover_text("Close the replay (its states stay on disk)").clicked() {
+                    if ui.add(theme::ghost("×")).on_hover_text("Close the replay (its states stay on disk)").clicked() {
                         *close = true;
                     }
                     if let Some(d) = &dir
@@ -160,7 +164,7 @@ impl ReplayView {
             });
             if let Some(rom) = &other_rom {
                 ui.label(
-                    egui::RichText::new(format!("Recorded on {rom}, which is not in your ROM folders: the states are made by playing it on another build of the game, so a battle can differ from the recording. Add the folder with that ROM in Settings → ROMs."))
+                    egui::RichText::new(format!("Recorded on {rom}, which is not in your ROM folders: the states are made by playing it on another build of the game, so a battle can differ from the recording. Add the folder with that ROM in Settings > ROMs."))
                         .size(12.0)
                         .color(theme::WARN),
                 );
@@ -182,10 +186,27 @@ impl ReplayView {
                         seen.push(m);
                     }
                 }
+                // Each one, clicked, goes to the next battle of its kind: after the one it went
+                // to last, else after the battle loaded now, round to the first again.
+                let loaded = battles.iter().position(|b| dir.as_ref().zip(b.file.as_ref()).is_some_and(|(d, f)| Path::new(current) == d.join(f)));
                 for m in seen {
-                    egui::Frame::new().fill(theme::major_fill(m)).stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
+                    let chip = egui::Frame::new().fill(theme::major_fill(m)).stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
                         ui.label(egui::RichText::new(m.label()).size(11.0).color(egui::Color32::WHITE));
                     });
+                    let n = battles.iter().filter(|b| b.major == Some(m)).count();
+                    let r = ui
+                        .interact(chip.response.rect, ui.id().with(("major-chip", m.label())), egui::Sense::click())
+                        .on_hover_text(format!("{n} {} battle{}: click to go to the next one in the list", m.label(), if n == 1 { "" } else { "s" }))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.hovered() {
+                        ui.painter().rect_stroke(chip.response.rect, 4.0, egui::Stroke::new(1.0, egui::Color32::WHITE), egui::StrokeKind::Inside);
+                    }
+                    if r.clicked() {
+                        let majors: Vec<_> = battles.iter().map(|b| b.major).collect();
+                        if let Some(i) = next_of(&majors, m, self.jumped.map(|(i, _)| i).or(loaded)) {
+                            self.jumped = Some((i, true));
+                        }
+                    }
                 }
             });
             ui.add_space(4.0);
@@ -197,7 +218,18 @@ impl ReplayView {
                     let path = dir.as_ref().zip(b.file.as_ref()).map(|(d, f)| d.join(f));
                     let here = path.as_ref().is_some_and(|p| Path::new(current) == p);
                     let brief = path.as_ref().and_then(|p| briefs.get(&p.display().to_string().to_lowercase()));
-                    if row(ui, b, fps, here, path.is_some(), brief).clicked() {
+                    let r = row(ui, b, fps, here, path.is_some(), brief);
+                    if let Some((j, scroll)) = self.jumped.as_mut()
+                        && *j == i
+                    {
+                        ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(2.0, egui::Color32::WHITE), egui::StrokeKind::Inside);
+                        if *scroll {
+                            r.scroll_to_me(Some(egui::Align::Center));
+                            *scroll = false;
+                        }
+                    }
+                    if r.clicked() {
+                        self.jumped = None;
                         match path {
                             Some(p) => pick = Some(p),
                             None if b.error.is_none() => self.shared.lock().unwrap().priority = Some(i),
@@ -212,6 +244,13 @@ impl ReplayView {
         }
         pick
     }
+}
+
+/// The first battle of kind `m` after `after` (from the start if none), going round to the first
+/// again after the last.
+fn next_of(majors: &[Option<from_replay::Major>], m: from_replay::Major, after: Option<usize>) -> Option<usize> {
+    let start = after.map_or(0, |a| a + 1);
+    (start..majors.len()).chain(0..start.min(majors.len())).find(|&i| majors[i] == Some(m))
 }
 
 /// One battle: when, who (in the router's colour if major), the party; dim until its state is made.
@@ -229,7 +268,7 @@ fn row(ui: &mut egui::Ui, b: &ReplayBattle, fps: f64, here: bool, ready: bool, b
         p.rect_filled(rect, 4.0, f);
     }
     if here {
-        p.rect_stroke(rect, 4.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(rect, 4.0, egui::Stroke::new(1.5, theme::accent()), egui::StrokeKind::Inside);
     }
     let text = if b.major.is_some() { egui::Color32::WHITE } else { theme::TEXT2 };
     let dim = |c: egui::Color32| if ready { c } else { c.gamma_multiply(0.5) };
@@ -252,7 +291,7 @@ fn row(ui: &mut egui::Ui, b: &ReplayBattle, fps: f64, here: bool, ready: bool, b
             Some(w) => format!("{} variant{} · best {:.1}%", v.count, if v.count == 1 { "" } else { "s" }, w * 100.0),
             None => format!("{} variant{}", v.count, if v.count == 1 { "" } else { "s" }),
         };
-        clip.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, text, egui::FontId::proportional(11.5), if b.major.is_some() { egui::Color32::WHITE } else { theme::ACCENT });
+        clip.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, text, egui::FontId::proportional(11.5), if b.major.is_some() { egui::Color32::WHITE } else { theme::accent() });
     }
     let resp = if let Some(e) = &b.error {
         clip.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, "no state", egui::FontId::proportional(11.5), theme::BAD);
@@ -360,6 +399,24 @@ fn work(path: &Path, paths: Paths, game: Option<Arc<Game>>, shared: &Mutex<Share
 
 #[cfg(test)]
 mod tests {
+    use super::next_of;
+    use sim::from_replay::Major;
+
+    /// Issue 42: a category chip goes to the next battle of its kind, round to the first.
+    #[test]
+    fn chips_go_to_the_next_battle_of_their_kind() {
+        let g = Some(Major::GymLeader);
+        let r = Some(Major::Rival);
+        let list = [None, g, None, r, g, None, g];
+        assert_eq!(next_of(&list, Major::GymLeader, None), Some(1));
+        assert_eq!(next_of(&list, Major::GymLeader, Some(1)), Some(4));
+        assert_eq!(next_of(&list, Major::GymLeader, Some(4)), Some(6));
+        assert_eq!(next_of(&list, Major::GymLeader, Some(6)), Some(1));
+        assert_eq!(next_of(&list, Major::Rival, Some(3)), Some(3), "the only one, again");
+        assert_eq!(next_of(&list, Major::Champion, Some(2)), None);
+        assert_eq!(next_of(&[], Major::Champion, None), None);
+    }
+
     use super::*;
     use sim::backend::FixtureSpec;
     use sim::game::GameKind;

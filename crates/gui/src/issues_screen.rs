@@ -3,6 +3,7 @@
 //! checks it here and presses Resolved, or Still broken to send it back. Resolved issues can be
 //! reopened.
 
+use crate::theme::Bold;
 use crate::issues::{self, Issue, Status};
 use crate::report::size_text;
 use crate::theme;
@@ -101,7 +102,7 @@ impl IssuesScreen {
         let counts = [count(Filter::Active), count(Filter::ToCheck), count(Filter::Open), count(Filter::Resolved), count(Filter::All)];
 
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("Issues").strong());
+            ui.heading(RichText::new("Issues").bold());
             if ui.link(RichText::new("Open folder").size(12.0)).on_hover_text(self.root.display().to_string()).clicked() {
                 let _ = std::fs::create_dir_all(&self.root);
                 open_path(&self.root);
@@ -126,7 +127,7 @@ impl IssuesScreen {
         if self.issues.is_empty() {
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("No issues yet").strong());
+                ui.label(RichText::new("No issues yet").bold());
                 ui.label(RichText::new("When something looks wrong, press F12 (or Report on the left) from any screen. The window is captured so you can mark the problem, then describe it and attach files. Run /issues in Claude Code to have them fixed.").color(theme::MUTED));
             });
             return action;
@@ -179,7 +180,7 @@ impl IssuesScreen {
                     ui.label(RichText::new(format!("· updated {}", issues::ago(&f.updated))).color(theme::MUTED).size(12.0)).on_hover_text(issues::pretty_time(&f.updated));
                 }
             });
-            ui.add(egui::Label::new(RichText::new(&f.title).strong().size(20.0)).wrap());
+            ui.add(egui::Label::new(RichText::new(&f.title).bold().size(20.0)).wrap());
             ui.add_space(6.0);
             ui.horizontal(|ui| match f.status {
                 Status::Open => {
@@ -231,7 +232,7 @@ impl IssuesScreen {
 
         if let Some(text) = &issue.fix_user {
             ui.add_space(10.0);
-            egui::Frame::new().fill(theme::GOOD_BG).stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x2A, 0x5C, 0x45))).corner_radius(10).inner_margin(12).show(ui, |ui| {
+            egui::Frame::new().fill(theme::GOOD_BG).stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x2A, 0x5C, 0x45))).corner_radius(2).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 theme::caption(ui, if f.status == Status::Open { "Previous fix (sent back)" } else { "What was fixed" });
                 markdown(ui, text, false);
@@ -254,7 +255,7 @@ impl IssuesScreen {
                 let [w, h] = t.size();
                 let width = ui.available_width().min(w as f32);
                 let size = vec2(width, width * h as f32 / w as f32);
-                let r = ui.add(egui::Image::new((t.id(), size)).corner_radius(6).sense(egui::Sense::click())).on_hover_text("Click to open").on_hover_cursor(egui::CursorIcon::PointingHand);
+                let r = ui.add(egui::Image::new((t.id(), size)).corner_radius(2).sense(egui::Sense::click())).on_hover_text("Click to open").on_hover_cursor(egui::CursorIcon::PointingHand);
                 if r.clicked() {
                     open_path(&path);
                 }
@@ -273,14 +274,14 @@ impl IssuesScreen {
                 if is_image(&path) && let Some(t) = self.texture(ui.ctx(), &path) {
                     let [w, h] = t.size();
                     let height = 140.0_f32.min(h as f32);
-                    let r = ui.add(egui::Image::new((t.id(), vec2(height * w as f32 / h as f32, height))).corner_radius(6).sense(egui::Sense::click()));
+                    let r = ui.add(egui::Image::new((t.id(), vec2(height * w as f32 / h as f32, height))).corner_radius(2).sense(egui::Sense::click()));
                     if r.on_hover_text(format!("{name} · {size} · click to open")).clicked() {
                         open_path(&path);
                     }
                     continue;
                 }
                 ui.horizontal(|ui| {
-                    if ui.link(RichText::new(&name).strong()).on_hover_text("Open").clicked() {
+                    if ui.link(RichText::new(&name).bold()).on_hover_text("Open").clicked() {
                         open_path(&path);
                     }
                     ui.label(RichText::new(size).size(12.0).color(theme::MUTED));
@@ -362,7 +363,7 @@ fn row(ui: &mut egui::Ui, issue: &Issue, selected: bool) -> bool {
     let frame = egui::Frame::new()
         .fill(if selected { theme::RAISED } else { theme::PANEL })
         .stroke(egui::Stroke::new(1.0, if selected { theme::BORDER2 } else { theme::BORDER }))
-        .corner_radius(8)
+        .corner_radius(2)
         .inner_margin(egui::Margin::symmetric(10, 8));
     let r = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -371,7 +372,7 @@ fn row(ui: &mut egui::Ui, issue: &Issue, selected: bool) -> bool {
             ui.label(RichText::new(issues::ago(&f.updated)).size(12.0).color(theme::FAINT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| status_pill(ui, f.status));
         });
-        ui.add(egui::Label::new(RichText::new(&f.title).strong()).wrap().selectable(false));
+        ui.add(egui::Label::new(RichText::new(&f.title).bold()).wrap().selectable(false));
     });
     let r = ui.interact(r.response.rect, egui::Id::new(("issue-row", issue.key())), egui::Sense::click());
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -436,7 +437,7 @@ fn markdown(ui: &mut egui::Ui, text: &str, technical: bool) {
             ui.add_space(4.0);
         } else if let Some(h) = t.strip_prefix("### ").or_else(|| t.strip_prefix("## ")).or_else(|| t.strip_prefix("# ")) {
             ui.add_space(2.0);
-            ui.label(RichText::new(plain(h)).strong().size(15.0));
+            ui.label(RichText::new(plain(h)).bold().size(15.0));
         } else if let Some(b) = t.trim_start().strip_prefix("- ").or_else(|| t.trim_start().strip_prefix("* ")) {
             ui.horizontal_top(|ui| {
                 ui.add_space(if t.starts_with(' ') { 18.0 } else { 4.0 });

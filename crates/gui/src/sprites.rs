@@ -79,11 +79,13 @@ pub fn dex_number(species: &str) -> Option<u16> {
     NAMES.iter().position(|n| *n == k).map(|i| i as u16 + 1)
 }
 
-/// Decoded once each, the first time they are drawn; `None` if there is no picture.
-static CACHE: LazyLock<Mutex<HashMap<u16, Option<egui::TextureHandle>>>> = LazyLock::new(Default::default);
+/// Textures of one egui context (the window's, or a graphic's being exported), by dex number:
+/// made the first time each is drawn there; `None` if there is no picture.
+type Textures = std::sync::Arc<Mutex<HashMap<u16, Option<egui::TextureHandle>>>>;
 
 fn texture(ctx: &egui::Context, dex: u16) -> Option<egui::TextureHandle> {
-    CACHE
+    let cache: Textures = ctx.data_mut(|d| d.get_temp_mut_or_default::<Textures>(egui::Id::new("sprite-textures")).clone());
+    cache
         .lock()
         .unwrap()
         .entry(dex)
@@ -97,6 +99,11 @@ fn texture(ctx: &egui::Context, dex: u16) -> Option<egui::TextureHandle> {
         .clone()
 }
 
+/// The species' picture as a texture, to paint by hand (the faded art behind a headline).
+pub fn texture_id(ctx: &egui::Context, species: &str) -> Option<egui::TextureId> {
+    dex_number(species).and_then(|d| texture(ctx, d)).map(|t| t.id())
+}
+
 /// The species' picture in a `size` square; the square is left empty when there is none, so rows
 /// line up either way.
 pub fn show(ui: &mut egui::Ui, species: &str, size: f32) -> egui::Response {
@@ -106,9 +113,116 @@ pub fn show(ui: &mut egui::Ui, species: &str, size: f32) -> egui::Response {
     }
 }
 
+/// The species' colour, from its picture: the run colour the app takes on (see
+/// `theme::set_accent`). Worked out once per species.
+pub fn art_colour(species: &str) -> Option<egui::Color32> {
+    static COLOURS: LazyLock<Mutex<HashMap<u16, Option<egui::Color32>>>> = LazyLock::new(Default::default);
+    let dex = dex_number(species)?;
+    *COLOURS.lock().unwrap().entry(dex).or_insert_with(|| {
+        let bytes = SPRITES.iter().find(|(n, _)| *n == dex)?.1;
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?.to_rgba8();
+        prominent_colour(&image::imageops::thumbnail(&img, 120, 120))
+    })
+}
+
+/// ScottsThoughtsData's `prominent_colour`: the most common colour in the art, ignoring the
+/// transparent background, the black outlines, white highlights and greys, so a mostly-purple
+/// Pokémon comes out purple. Shading across one body colour stays one group (hues in 18 bins);
+/// mostly grey art is grouped by brightness instead. The group's average, its saturation x1.2.
+fn prominent_colour(img: &image::RgbaImage) -> Option<egui::Color32> {
+    let pixels: Vec<[f32; 3]> = img.pixels().filter(|p| p[3] > 127).map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]).collect();
+    if pixels.is_empty() {
+        return None;
+    }
+    let hsv: Vec<[f32; 3]> = pixels.iter().map(|&p| rgb_to_hsv(p)).collect();
+    let coloured = hsv.iter().filter(|h| h[1] > 0.15 && h[2] > 0.2).count();
+    let grey = (coloured as f32) < pixels.len() as f32 * 0.05;
+    let key = |h: &[f32; 3]| -> Option<usize> {
+        if grey {
+            (h[2] > 0.15).then(|| (h[2] * 8.0).floor() as usize)
+        } else {
+            (h[1] > 0.15 && h[2] > 0.2).then(|| (h[0] * 18.0).floor() as usize % 18)
+        }
+    };
+    let mut counts = [0usize; 19];
+    for h in &hsv {
+        if let Some(k) = key(h) {
+            counts[k.min(18)] += 1;
+        }
+    }
+    let biggest = (0..counts.len()).max_by_key(|&k| counts[k])?;
+    let mut sum = [0.0f32; 3];
+    let mut n = 0.0;
+    for (p, h) in pixels.iter().zip(&hsv) {
+        if key(h).map(|k| k.min(18)) == Some(biggest) {
+            for c in 0..3 {
+                sum[c] += p[c];
+            }
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        return None;
+    }
+    let [h, s, v] = rgb_to_hsv([sum[0] / n, sum[1] / n, sum[2] / n]);
+    let [r, g, b] = hsv_to_rgb([h, (s * 1.2).min(1.0), v]);
+    let byte = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u8;
+    Some(egui::Color32::from_rgb(byte(r), byte(g), byte(b)))
+}
+
+/// Hue, saturation and value, each 0 to 1 (as Python's `colorsys`).
+fn rgb_to_hsv([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let s = if max > 0.0 { d / max } else { 0.0 };
+    if d == 0.0 {
+        return [0.0, s, max];
+    }
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    [h / 6.0, s, max]
+}
+
+fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match i as i32 % 6 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The run colour is the art's own: Nidoking comes out purple, Charmander orange, Squirtle
+    /// blue.
+    #[test]
+    fn art_colours_are_the_body_colour() {
+        let hue = |name: &str| {
+            let c = art_colour(name).unwrap();
+            rgb_to_hsv([c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0])[0] * 360.0
+        };
+        let nidoking = hue("NIDOKING");
+        assert!((250.0..320.0).contains(&nidoking), "Nidoking {nidoking}");
+        let charmander = hue("Charmander");
+        assert!((0.0..50.0).contains(&charmander), "Charmander {charmander}");
+        let squirtle = hue("Squirtle");
+        assert!((170.0..230.0).contains(&squirtle), "Squirtle {squirtle}");
+        assert_eq!(art_colour("MISSINGNO."), None);
+    }
 
     #[test]
     fn names_from_every_game_find_their_picture() {

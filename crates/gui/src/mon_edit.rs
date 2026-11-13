@@ -5,10 +5,11 @@
 //! Changes are kept per save state between launches (`mon-edits.json` next to the prefs) and go
 //! with a test into the queue and its results.
 
+use crate::theme::Bold;
 use crate::form::display_name;
 use crate::prefs;
 use crate::theme;
-use sim::edit::{EditRules, MonConfig, NATURES, nature_effect};
+use sim::edit::{BadgeBoosts, EditRules, MonConfig, NATURES, nature_effect};
 use sim::game::Game;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -52,7 +53,7 @@ pub fn save_for(state: &str, mon: Option<&MonConfig>) {
 fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16, String)], value: &mut u16, width: f32, original: u16) -> bool {
     let mut picked = None;
     let changed = *value != original;
-    let text = egui::RichText::new(selected).color(if changed { theme::ACCENT } else { theme::TEXT });
+    let text = egui::RichText::new(selected).color(if changed { theme::accent() } else { theme::TEXT });
     egui::ComboBox::from_id_salt(id).selected_text(text).width(width).height(320.0).show_ui(ui, |ui| {
         let key = id.with("filter");
         let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
@@ -135,7 +136,7 @@ fn number<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std:
     let w = egui::DragValue::new(value).range(range).speed(0.25);
     let r = ui.scope(|ui| {
         if changed {
-            ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+            ui.visuals_mut().override_text_color = Some(theme::accent());
         }
         ui.add_sized([width, 22.0], w)
     });
@@ -155,7 +156,7 @@ fn exp_editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
     let changed = exp != original.exp.unwrap_or(exp) || cfg.level != original.level;
     let r = ui.scope(|ui| {
         if changed {
-            ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+            ui.visuals_mut().override_text_color = Some(theme::accent());
         }
         ui.add_sized([72.0, 22.0], egui::DragValue::new(&mut exp).range(lo..=hi).speed(1.0))
     });
@@ -179,6 +180,48 @@ fn exp_editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
     exp != before
 }
 
+/// HP now, to start the battle hurt: a number up to the max HP, and buttons for full, a half and
+/// a third (where Overgrow, Blaze, Torrent and Swarm start). True if it changed.
+fn hp_now_editor(ui: &mut egui::Ui, rules: &EditRules, original: &MonConfig, cfg: &mut MonConfig) -> bool {
+    let (Some(was), max) = (original.hp, cfg.stats[0].max(1)) else { return false };
+    // What the battle will start with, as the game is written.
+    let shown = sim::edit::hp_to_write(cfg, was, original.stats[0]);
+    let mut hp = shown;
+    let mut set = None;
+    ui.horizontal(|ui| {
+        theme::caption(ui, "HP now");
+        let r = ui.scope(|ui| {
+            if shown != sim::edit::hp_to_write(original, was, original.stats[0]) || cfg.hp != original.hp {
+                ui.visuals_mut().override_text_color = Some(theme::accent());
+            }
+            ui.add_sized([56.0, 22.0], egui::DragValue::new(&mut hp).range(1..=max).speed(0.5))
+        });
+        if r.inner.on_hover_text("The HP your Pokémon starts the battle with. Click to type a value, or drag").changed() {
+            set = Some(hp);
+        }
+        ui.label(egui::RichText::new(format!("/ {max}")).size(12.5).color(theme::MUTED));
+        for (label, v, tip) in [
+            ("Full", max, "Full HP".to_string()),
+            ("1/2", (max / 2).max(1), format!("{}: half", (max / 2).max(1))),
+            ("1/3", (max / 3).max(1), format!("{}: a third, where Overgrow, Blaze, Torrent and Swarm power up", (max / 3).max(1))),
+        ] {
+            if ui.add(theme::ghost(label).small()).on_hover_text(tip).clicked() {
+                set = Some(v);
+            }
+        }
+        if rules.abilities {
+            ui.label(egui::RichText::new("Overgrow, Blaze, Torrent, Swarm: a third or less").size(11.5).color(theme::FAINT));
+        }
+    });
+    match set {
+        Some(v) if v != shown => {
+            cfg.hp = Some(v.clamp(1, max));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// What the editor did this frame.
 #[derive(Default)]
 pub struct Outcome {
@@ -188,7 +231,8 @@ pub struct Outcome {
 
 /// The editor for `cfg`, starting from `original` (the save state's own values). `cfg` is kept
 /// normalized; level, IV and EV changes work the stats out again.
-pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut MonConfig) -> Outcome {
+/// `badges`: the boosts the battle gives your Pokémon, shown under the stats.
+pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut MonConfig, badges: Option<BadgeBoosts>) -> Outcome {
     let rules: EditRules = game.backend.edit_rules();
     let mut out = Outcome::default();
     let dvs = rules.uses_dvs();
@@ -209,7 +253,7 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             let mut level = cfg.level as i64;
             let r = ui.scope(|ui| {
                 if cfg.level != original.level {
-                    ui.visuals_mut().override_text_color = Some(theme::ACCENT);
+                    ui.visuals_mut().override_text_color = Some(theme::accent());
                 }
                 theme::stepper(ui, &mut level, 1..=100, "", "")
             });
@@ -274,11 +318,11 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
                 Some((_, down)) if k >= 1 && down == k - 1 => theme::BAD,
                 _ => theme::MUTED,
             };
-            ui.label(egui::RichText::new(name).size(12.0).strong().color(tint));
+            ui.label(egui::RichText::new(name).size(12.0).bold().color(tint));
         }
         ui.end_row();
 
-        ui.label(egui::RichText::new("Stat").size(12.0).color(theme::MUTED)).on_hover_text("Max HP and the stats as the party holds them (badge boosts come on top in battle). Typing one sets it as it is; changing an IV or EV works them all out again.");
+        ui.label(egui::RichText::new("Stat").size(12.0).color(theme::MUTED)).on_hover_text("Max HP and the stats as the party holds them, before badge boosts. Typing one sets it as it is; changing an IV or EV works them all out again.");
         for &(k, _) in &cols {
             let max = if rules.generation <= 2 { 999 } else { 9999 };
             if number(ui, &mut cfg.stats[k], 1..=max, original.stats[k], 46.0) {
@@ -289,6 +333,22 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             }
         }
         ui.end_row();
+
+        // The same stats with this battle's badge boosts, greyed: what the battle works with.
+        if let Some(b) = badges.filter(|b| b.any()) {
+            let tip = if b.in_battle_stats() {
+                "The stats with the badge boosts the battle gives them (an eighth more for each badge's stat, up to 999), as the game writes them when the battle starts"
+            } else {
+                "The stats with the badge boosts (a tenth more for each badge's stat). The game applies them in the damage formula and turn order; the stats themselves stay as above"
+            };
+            ui.label(egui::RichText::new("Badges").size(12.0).color(theme::FAINT)).on_hover_text(tip);
+            let boosted = b.apply([cfg.stats[1], cfg.stats[2], cfg.stats[3], cfg.stats[4], cfg.stats[5]]);
+            for &(k, _) in &cols {
+                let text = if k == 0 { String::new() } else { boosted[k - 1].to_string() };
+                ui.label(egui::RichText::new(text).size(12.5).color(theme::FAINT)).on_hover_text(tip);
+            }
+            ui.end_row();
+        }
 
         ui.label(egui::RichText::new(iv_name).size(12.0).color(theme::MUTED))
             .on_hover_text(if dvs { "0-15. The HP DV is made of the others' lowest bits, and Special is one DV." } else { "0-31." });
@@ -318,6 +378,8 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             ui.label(egui::RichText::new(format!("EVs total {total}, more than the game's {cap}")).size(12.0).color(theme::WARN));
         }
     }
+    ui.add_space(2.0);
+    out.changed |= hp_now_editor(ui, &rules, original, cfg);
     ui.add_space(4.0);
 
     // Moves and PP.
@@ -364,7 +426,7 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
     if cfg != original {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Changed values are in this colour; this variant's tests use them.").size(12.0).color(theme::ACCENT));
+            ui.label(egui::RichText::new("Changed values are in this colour; this variant's tests use them.").size(12.0).color(theme::accent()));
             if ui.add(theme::ghost("Reset to the save state")).clicked() {
                 *cfg = original.clone();
                 out.reset = true;
@@ -396,6 +458,7 @@ mod tests {
                 level: 50,
                 exp: None,
                 stats: [0; 6],
+                hp: Some(1),
                 moves: [game.data.find_move("Tackle").unwrap().id, 0, 0, 0],
                 pp: [35, 0, 0, 0],
                 ivs: [rules.iv_max; 6],
@@ -415,7 +478,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0))), ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let out = editor(ui, &game, &original, &mut cfg);
+                    let out = editor(ui, &game, &original, &mut cfg, Some(sim::edit::BadgeBoosts::Gen3 { badges: 0xff }));
                     assert!(!out.changed && !out.reset);
                 });
             });

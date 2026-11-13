@@ -4,6 +4,7 @@
 //! "Route" variant; on 4 Test, **Test route** runs every battle of the replay that is in the route
 //! (or only the major ones) with your Pokémon as the route has it, each with its current strategy.
 
+use crate::theme::Bold;
 use super::{App, PathBuf, Screen};
 use crate::compare::{self, CompareJob, Kind, Until};
 use crate::form::display_name;
@@ -71,6 +72,7 @@ enum Act {
     Test(bool),
     Stop,
     OpenResult(PathBuf),
+    Graphic,
 }
 
 impl App {
@@ -229,7 +231,7 @@ impl App {
         let mut acts = Vec::new();
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Route").strong().size(13.0));
+            ui.label(egui::RichText::new("Route").bold().size(13.0));
             if self.route_loading.is_some() {
                 ui.spinner();
             } else if self.route.is_some() {
@@ -241,7 +243,7 @@ impl App {
                 let s = r.path.display().to_string();
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(egui::RichText::new(prefs::file_name(&s)).monospace().size(12.5).color(theme::TEXT2)).truncate()).on_hover_text(&s);
-                    if ui.add(theme::ghost("✕").small()).on_hover_text("Close the route").clicked() {
+                    if ui.add(theme::ghost("×").small()).on_hover_text("Close the route").clicked() {
                         acts.push(Act::Close);
                     }
                 });
@@ -277,7 +279,7 @@ impl App {
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Route").strong().size(13.0));
+                ui.label(egui::RichText::new("Route").bold().size(13.0));
                 ui.add(egui::Label::new(egui::RichText::new(&route.name).monospace().size(12.5).color(theme::TEXT2)).truncate()).on_hover_text(route.path.display().to_string());
             });
             let Some((i, fit)) = self.current_route_battle() else {
@@ -287,7 +289,7 @@ impl App {
             let b = &route.battles[i];
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(format!("Battle {} of {}:", i + 1, route.battles.len())).color(theme::MUTED));
-                ui.label(egui::RichText::new(b.label()).strong());
+                ui.label(egui::RichText::new(b.label()).bold());
                 if fit == Fit::Species {
                     theme::pill(ui, "other levels", theme::WARN, theme::WARN_BG).on_hover_text("The route has this trainer's Pokémon at other levels (another build?)");
                 }
@@ -380,7 +382,7 @@ impl App {
         theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Test route").strong().size(13.0));
+                ui.label(egui::RichText::new("Test route").bold().size(13.0));
                 ui.label(
                     egui::RichText::new("every battle of the replay that is in the route, with your Pokémon as the route has it there, each with its current strategy")
                         .size(12.0)
@@ -409,7 +411,7 @@ impl App {
                 ui.label("for each");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
-                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(8)).on_hover_text("Esc · the battles so far are kept").clicked() {
+                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(2)).on_hover_text("Esc · the battles so far are kept").clicked() {
                             acts.push(Act::Stop);
                         }
                         return;
@@ -445,7 +447,14 @@ impl App {
             } else if let Some(t) = &self.route_test {
                 let c = &t.comparison;
                 let mine = self.route.as_ref().is_some_and(|r| r.path.display().to_string() == t.route);
-                ui.label(egui::RichText::new(&c.verdict).strong().color(if c.verdict.contains("hardest") { theme::WARN } else { theme::GOOD }));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&c.verdict).bold().color(if c.verdict.contains("hardest") { theme::WARN } else { theme::GOOD }));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(theme::ghost("Export graphic…")).on_hover_text("Every battle's win rate as a Scott's Thoughts graphic (1920 x 1080 png)").clicked() {
+                            acts.push(Act::Graphic);
+                        }
+                    });
+                });
                 ui.label(
                     egui::RichText::new(format!(
                         "{} · {} · {}{}",
@@ -474,12 +483,12 @@ impl App {
                         } else {
                             theme::TEXT
                         };
-                        ui.label(egui::RichText::new(&row.name).strong().color(color));
+                        ui.label(egui::RichText::new(&row.name).bold().color(color));
                         ui.label(egui::RichText::new(source).size(12.5).color(theme::TEXT2));
                         match (&row.result, &row.error) {
                             (Some(res), _) => {
                                 ui.label(egui::RichText::new(library::group(res.battles)).monospace());
-                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).strong());
+                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).bold());
                                 super::variant_ui::rate_bar(ui, res);
                                 ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
                                 ui.label(egui::RichText::new(&res.top_foe).size(12.5).color(theme::TEXT2));
@@ -588,6 +597,7 @@ impl App {
                 Act::SetAll => self.set_from_route(true),
                 Act::SetMon => self.set_from_route(false),
                 Act::Test(major) => self.start_route_test(major),
+                Act::Graphic => self.export_graphic(super::graphics_ui::Graphic::Route),
                 Act::Stop => {
                     if let Some(c) = &self.compare {
                         c.stop();

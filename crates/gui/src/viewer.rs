@@ -4,6 +4,7 @@
 //! speed controls, so watching starts at once. The recorded buttons and the seeded start state
 //! are also what a Super Shuckie replay file needs, so any watched run can be exported.
 
+use crate::theme::Bold;
 use crate::form::display_name;
 use emu::{Buttons, Machine};
 use sim::backend::MachineKind;
@@ -487,7 +488,7 @@ impl Viewer {
                 };
                 ui.label(egui::RichText::new(text).color(crate::theme::WARN));
                 if let Some(e) = expected.filter(|&e| e > 0) {
-                    ui.add_sized([140.0, 8.0], egui::ProgressBar::new((sim_frame as f32 / e as f32).min(1.0)).desired_height(8.0).fill(crate::theme::ACCENT).corner_radius(255));
+                    ui.add_sized([140.0, 8.0], egui::ProgressBar::new((sim_frame as f32 / e as f32).min(1.0)).desired_height(8.0).fill(crate::theme::accent()).corner_radius(2));
                 }
             })
             .response
@@ -732,11 +733,11 @@ pub fn turn_log_ui(ui: &mut egui::Ui, game: &Game, rec: &RunRecord, current: Opt
             // A level-up shows before the first turn after the knockout that brought it.
             for l in rec.level_ups.iter().filter(|l| l.turn + 1 == t.turn) {
                 ui.label("");
-                ui.label(egui::RichText::new(format!("Lv {}", l.level)).color(crate::theme::ACCENT).strong());
+                ui.label(egui::RichText::new(format!("Lv {}", l.level)).color(crate::theme::accent()).bold());
                 for _ in 0..4 {
                     ui.label("");
                 }
-                ui.label(egui::RichText::new(display_name(&sim::stats::level_up_text(game, l))).color(crate::theme::ACCENT));
+                ui.label(egui::RichText::new(display_name(&sim::stats::level_up_text(game, l))).color(crate::theme::accent()));
                 ui.label("");
                 ui.end_row();
             }

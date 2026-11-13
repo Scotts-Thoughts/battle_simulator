@@ -2,6 +2,7 @@
 //! edits in the variant being edited, switching, adding and copying them (the bar on 2 Configure
 //! and 3 Strategy), comparing them, and testing one across levels (the cards on 4 Test).
 
+use crate::theme::Bold;
 use super::{App, PathBuf, Screen, mtime};
 use crate::compare::{self, CompareJob, Kind, Live, Until};
 use crate::form::display_name;
@@ -33,6 +34,8 @@ enum Act {
     StopCompare,
     TestLevels,
     OpenResult(PathBuf),
+    ExportLevelsGraphic,
+    ExportVariantsGraphic,
 }
 
 impl App {
@@ -596,6 +599,8 @@ impl App {
                     Some(_) => self.say("Wait for the run to finish (or stop it) before opening another result"),
                     None => self.say("That result is no longer on disk (History)"),
                 },
+                Act::ExportLevelsGraphic => self.export_graphic(super::graphics_ui::Graphic::Levels),
+                Act::ExportVariantsGraphic => self.export_graphic(super::graphics_ui::Graphic::Variants),
             }
         }
     }
@@ -641,7 +646,7 @@ impl App {
                     Some(r) => format!("{}  {:.1}%{}", v.name, r.win_rate * 100.0, if stale { "*" } else { "" }),
                     None => v.name.clone(),
                 };
-                let chip = if on { theme::chip(&label, theme::GROUND, theme::ACCENT, theme::ACCENT) } else { theme::chip(&label, theme::TEXT2, theme::PANEL2, theme::BORDER2) };
+                let chip = if on { theme::chip(&label, theme::GROUND, theme::accent(), theme::accent()) } else { theme::chip(&label, theme::TEXT2, theme::PANEL2, theme::BORDER2) };
                 let mut tip = if on { "Being edited. Double-click to rename.".to_string() } else { "Click to switch to it (this one is kept as it is). Double-click to rename.".to_string() };
                 if let Some(r) = &v.last {
                     tip += &format!(
@@ -691,7 +696,7 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(count_id, count));
             }
             if let Some(id) = active {
-                ui.menu_button(egui::RichText::new("⋯").size(14.0), |ui| {
+                ui.menu_button(egui::RichText::new("…").size(14.0), |ui| {
                     if ui.button("Rename").clicked() {
                         acts.push(Act::StartRename(id));
                         ui.close();
@@ -723,7 +728,7 @@ impl App {
         });
         if let Some(id) = self.confirm_delete {
             let name = set.get(id).map(|v| v.name.clone()).unwrap_or_default();
-            egui::Frame::new().fill(theme::BAD_BG).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::BAD_BG).corner_radius(2).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(format!("Delete the variant \"{name}\"? Its strategy file (if saved) stays on disk.")).size(12.5).color(theme::BAD));
                     if ui.add(theme::danger("Delete")).clicked() {
@@ -737,7 +742,7 @@ impl App {
         }
         if self.detached {
             let back = set.current().map(|v| v.name.clone()).unwrap_or_default();
-            egui::Frame::new().fill(theme::WARN_BG).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::WARN_BG).corner_radius(2).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("Opened from a saved test or result: none of this battle's variants, and edits here are not kept in one.").size(12.5).color(theme::WARN));
                     if ui.add(theme::ghost("Save as a new variant").small()).clicked() {
@@ -767,7 +772,7 @@ impl App {
         theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Compare variants").strong().size(13.0));
+                ui.label(egui::RichText::new("Compare variants").bold().size(13.0));
                 ui.label(egui::RichText::new("every variant of this battle on the same battles (the same seed), side by side").size(12.0).color(theme::FAINT));
             });
             let Some(set) = self.variants.as_ref().filter(|s| s.state == state && !s.variants.is_empty()) else {
@@ -806,7 +811,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
-                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(8)).on_hover_text("Esc · the battles so far are kept and compared").clicked() {
+                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(2)).on_hover_text("Esc · the battles so far are kept and compared").clicked() {
                             acts.push(Act::StopCompare);
                         }
                     } else {
@@ -841,7 +846,14 @@ impl App {
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             } else if let Some(c) = &set.comparison {
                 let color = if c.winner.is_some() { theme::GOOD } else { theme::WARN };
-                ui.label(egui::RichText::new(&c.verdict).strong().color(color));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&c.verdict).bold().color(color));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(theme::ghost("Export graphic…")).on_hover_text("The variants ranked, as a Scott's Thoughts graphic (1920 x 1080 png)").clicked() {
+                            acts.push(Act::ExportVariantsGraphic);
+                        }
+                    });
+                });
                 ui.label(egui::RichText::new(format!("{} · {}", c.settings, crate::issues::ago(&c.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&c.finished));
                 ui.add_space(4.0);
                 egui::Grid::new("compare-last").striped(true).num_columns(8).spacing([14.0, 5.0]).show(ui, |ui| {
@@ -859,7 +871,7 @@ impl App {
                         let name = if winner { format!("★ {}", row.name) } else { row.name.clone() };
                         let changed = set.get(row.id).zip(row.result.as_ref()).is_some_and(|(v, r)| v.strategy != r.strategy || v.mon != r.mon);
                         let gone = set.get(row.id).is_none();
-                        let r = ui.label(egui::RichText::new(name).strong().color(if winner { theme::GOOD } else { theme::TEXT }));
+                        let r = ui.label(egui::RichText::new(name).bold().color(if winner { theme::GOOD } else { theme::TEXT }));
                         if gone {
                             r.on_hover_text("This variant has been deleted since");
                         } else if changed {
@@ -868,7 +880,7 @@ impl App {
                         match (&row.result, &row.error) {
                             (Some(res), _) => {
                                 ui.label(egui::RichText::new(library::group(res.battles)).monospace());
-                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).strong());
+                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).bold());
                                 ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
                                 let vs = if row.vs_best.contains("clearly") { theme::BAD } else { theme::MUTED };
                                 ui.label(egui::RichText::new(&row.vs_best).size(12.5).color(if row.vs_best == "best" { theme::GOOD } else { vs }));
@@ -918,11 +930,11 @@ impl App {
                 Kind::Route => "Testing the route",
                 Kind::Variants => "Comparing",
             })
-            .strong(),
+            .bold(),
         );
         let done: u64 = live.rows.iter().map(|r| r.done).sum();
         let total = live.most * live.rows.iter().filter(|r| r.error.is_none()).count() as u64;
-        ui.add_sized([160.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::ACCENT).corner_radius(255));
+        ui.add_sized([160.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::accent()).corner_radius(2));
         ui.label(egui::RichText::new(&live.phase).size(13.0).color(theme::MUTED));
         for r in live.rows.iter().filter(|r| r.error.is_none() && !levels) {
             ui.label(egui::RichText::new(format!("{} {:.1}%", r.name, r.wins as f64 * 100.0 / r.decided.max(1) as f64)).size(13.0));
@@ -951,7 +963,7 @@ impl App {
         theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Across levels").strong().size(13.0));
+                ui.label(egui::RichText::new("Across levels").bold().size(13.0));
                 ui.label(egui::RichText::new("one strategy with your Pokémon at each level of a range, its stats worked out again for each, every level on the same battles").size(12.0).color(theme::FAINT));
             });
             let Some(base) = &base else {
@@ -979,7 +991,7 @@ impl App {
                 ui.label("at each level");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
-                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(8)).on_hover_text("Esc · the battles so far are kept").clicked() {
+                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(2)).on_hover_text("Esc · the battles so far are kept").clicked() {
                             acts.push(Act::StopCompare);
                         }
                     } else {
@@ -1010,7 +1022,18 @@ impl App {
                 live_view(ui, "levels-live", "Level", live, *elapsed, *stopping);
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             } else if let Some(c) = set.and_then(|s| s.levels.as_ref()) {
-                ui.label(egui::RichText::new(&c.verdict).strong().color(theme::GOOD));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&c.verdict).bold().color(theme::GOOD));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(theme::ghost("Export graphic…"))
+                            .on_hover_text("The win rate at each level as a Scott's Thoughts graphic (1920 x 1080 png)")
+                            .clicked()
+                        {
+                            acts.push(Act::ExportLevelsGraphic);
+                        }
+                    });
+                });
                 ui.label(egui::RichText::new(format!("{} · {}", c.settings, crate::issues::ago(&c.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&c.finished));
                 let changed = c.rows.iter().filter_map(|r| r.result.as_ref()).any(|r| r.strategy != text || r.mon.as_ref().or(lead.as_ref()).is_some_and(|m| !same_but_level(m, base)));
                 if changed {
@@ -1033,14 +1056,14 @@ impl App {
                     }
                     ui.end_row();
                     for row in &c.rows {
-                        ui.label(egui::RichText::new(row.id.to_string()).strong());
+                        ui.label(egui::RichText::new(row.id.to_string()).bold());
                         match (&row.result, &row.error) {
                             (Some(res), _) => {
                                 let mon = res.mon.as_ref().or(lead.as_ref());
                                 let stats = mon.map(|m| m.stats[..if split { 6 } else { 5 }].iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" / ")).unwrap_or_default();
                                 ui.label(egui::RichText::new(stats).monospace().size(12.0).color(theme::TEXT2)).on_hover_text(stat_names);
                                 ui.label(egui::RichText::new(library::group(res.battles)).monospace());
-                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).strong());
+                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).bold());
                                 rate_bar(ui, res);
                                 ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
                                 for (x, color) in [(res.win_frames, theme::GOOD), (res.loss_frames, theme::BAD)] {
@@ -1116,7 +1139,7 @@ pub(super) fn rate_bar(ui: &mut egui::Ui, r: &VariantResult) {
     let p = ui.painter();
     p.rect_filled(rect, 3.0, theme::RAISED);
     let x = |v: f64| rect.min.x + rect.width() * v.clamp(0.0, 1.0) as f32;
-    p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(x(r.win_rate).max(rect.min.x + 2.0), rect.max.y)), 3.0, theme::ACCENT);
+    p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(x(r.win_rate).max(rect.min.x + 2.0), rect.max.y)), 3.0, theme::accent());
     p.line_segment([egui::pos2(x(r.ci_low), rect.center().y), egui::pos2(x(r.ci_high), rect.center().y)], egui::Stroke::new(1.5, theme::TEXT));
     resp.on_hover_text(format!("{:.1}% (95% CI {:.1} – {:.1})", r.win_rate * 100.0, r.ci_low * 100.0, r.ci_high * 100.0));
 }
@@ -1125,10 +1148,10 @@ pub(super) fn rate_bar(ui: &mut egui::Ui, r: &VariantResult) {
 pub(super) fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, elapsed: Duration, stopping: bool) {
     ui.horizontal(|ui| {
         ui.spinner();
-        ui.label(egui::RichText::new(if stopping { "Stopping…".to_string() } else { live.phase.clone() }).strong());
+        ui.label(egui::RichText::new(if stopping { "Stopping…".to_string() } else { live.phase.clone() }).bold());
         let done: u64 = live.rows.iter().map(|r| r.done).sum();
         let total = live.most * live.rows.iter().filter(|r| r.error.is_none()).count() as u64;
-        ui.add_sized([200.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::ACCENT).corner_radius(255));
+        ui.add_sized([200.0, 8.0], egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_height(8.0).fill(theme::accent()).corner_radius(2));
         if let Some(t) = super::time_left(done, total, elapsed) {
             ui.label(egui::RichText::new(format!("{t} left at most")).size(12.5).color(theme::MUTED));
         }
@@ -1139,7 +1162,7 @@ pub(super) fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, el
         }
         ui.end_row();
         for r in &live.rows {
-            ui.label(egui::RichText::new(&r.name).strong());
+            ui.label(egui::RichText::new(&r.name).bold());
             if let Some(e) = &r.error {
                 ui.label(egui::RichText::new("cannot run").color(theme::BAD)).on_hover_text(e);
                 ui.label("");
@@ -1147,7 +1170,7 @@ pub(super) fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, el
             } else {
                 let (lo, hi) = sim::stats::wilson(r.wins, r.decided);
                 ui.label(egui::RichText::new(library::group(r.done)).monospace());
-                ui.label(egui::RichText::new(format!("{:.1}%", r.wins as f64 * 100.0 / r.decided.max(1) as f64)).strong());
+                ui.label(egui::RichText::new(format!("{:.1}%", r.wins as f64 * 100.0 / r.decided.max(1) as f64)).bold());
                 ui.label(egui::RichText::new(format!("{:.1} – {:.1}", lo * 100.0, hi * 100.0)).size(12.5).color(theme::MUTED));
             }
             ui.end_row();

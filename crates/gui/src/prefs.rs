@@ -38,6 +38,12 @@ pub struct Prefs {
     pub route: String,
     /// Battles for each of the route's battles, testing a route.
     pub route_runs: u64,
+    /// ScottsThoughtsData's `win_rate_graphic.py`, which draws a test across levels as a graphic.
+    pub graphic_script: String,
+    /// The app takes on the loaded Pokémon's colour, as the STP graphics take each run's.
+    pub run_colour: bool,
+    /// Where graphics were last exported to.
+    pub graphics_dir: String,
 }
 
 impl Default for Prefs {
@@ -67,6 +73,9 @@ impl Default for Prefs {
             levels_runs: 500,
             route: String::new(),
             route_runs: 300,
+            graphic_script: String::new(),
+            run_colour: true,
+            graphics_dir: String::new(),
         }
     }
 }
@@ -119,6 +128,9 @@ impl Prefs {
                 "levels_runs" => p.levels_runs = v.parse().unwrap_or(p.levels_runs),
                 "route" => p.route = v.into(),
                 "route_runs" => p.route_runs = v.parse().unwrap_or(p.route_runs),
+                "graphic_script" => p.graphic_script = v.into(),
+                "run_colour" => p.run_colour = v != "0",
+                "graphics_dir" => p.graphics_dir = v.into(),
                 _ => {}
             }
         }
@@ -141,7 +153,7 @@ impl Prefs {
         }
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\nnative={}\n",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\n",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -165,7 +177,10 @@ impl Prefs {
             self.levels_runs,
             self.route,
             self.route_runs,
-            b(self.native)
+            b(self.native),
+            self.graphic_script,
+            b(self.run_colour),
+            self.graphics_dir
         );
         let _ = std::fs::write(path, text);
     }

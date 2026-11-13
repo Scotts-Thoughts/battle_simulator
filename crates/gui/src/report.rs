@@ -3,6 +3,7 @@
 //! gives it a title and description, drops in any photos or text files, and submits. The report
 //! is filed under `issues/` (see `issues.rs`).
 
+use crate::theme::Bold;
 use crate::issues::{self, Draft, Issue};
 use crate::theme;
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, vec2};
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const INK: [(Color32, &str); 3] = [(Color32::from_rgb(0xFF, 0x45, 0x3A), "Red"), (theme::ACCENT, "Amber"), (theme::BLUE, "Blue")];
+const INK: [(Color32, &str); 3] = [(Color32::from_rgb(0xFF, 0x45, 0x3A), "Red"), (theme::GOLD, "Amber"), (theme::BLUE, "Blue")];
 /// Pen widths in points (as the window was when captured).
 const THIN: f32 = 3.0;
 const THICK: f32 = 8.0;
@@ -146,7 +147,7 @@ impl Reporter {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("issue-drop")));
             let rect = ctx.content_rect();
             painter.rect_filled(rect, 0.0, Color32::from_black_alpha(170));
-            painter.rect_stroke(rect.shrink(12.0), 12.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect.shrink(12.0), 12.0, Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Drop to attach to the issue", egui::FontId::proportional(28.0), theme::TEXT);
         }
         outcome
@@ -172,7 +173,7 @@ impl Reporter {
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("Report an issue").strong().size(15.0));
+                    ui.label(RichText::new("Report an issue").bold().size(15.0));
                     ui.label(RichText::new("Draw on the screenshot to show where the problem is, then press Enter").color(theme::MUTED));
                     ui.add_space(12.0);
                     for (i, (color, name)) in INK.iter().enumerate() {
@@ -324,7 +325,7 @@ impl Reporter {
                     ui.vertical(|ui| {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
-                            ui.heading(RichText::new("Report an issue").strong());
+                            ui.heading(RichText::new("Report an issue").bold());
                             ui.label(RichText::new("Describe what went wrong").color(theme::MUTED));
                         });
                         ui.add_space(12.0);
@@ -336,7 +337,7 @@ impl Reporter {
                                 match (&self.annotated_texture, &self.annotated) {
                                     (Some(t), Some(img)) => {
                                         let size = vec2(side, side * img.size[1] as f32 / img.size[0] as f32);
-                                        ui.add(egui::Image::new((t.id(), size)).corner_radius(6));
+                                        ui.add(egui::Image::new((t.id(), size)).corner_radius(2));
                                         if !busy && ui.link("Edit the markings").on_hover_text("Esc").clicked() {
                                             back = true;
                                         }
@@ -415,7 +416,7 @@ impl Reporter {
         );
         ui.add_space(8.0);
         theme::caption(ui, "Attachments");
-        egui::Frame::new().stroke(Stroke::new(1.0, theme::BORDER2)).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        egui::Frame::new().stroke(Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Drop photos or text files anywhere on the window, or").color(theme::MUTED));
@@ -425,10 +426,10 @@ impl Reporter {
             });
             for (i, p) in self.attachments.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                    if ui.small_button("×").on_hover_text("Remove").clicked() {
                         *remove = Some(i);
                     }
-                    ui.label(RichText::new(p.file_name().unwrap_or_default().to_string_lossy()).strong());
+                    ui.label(RichText::new(p.file_name().unwrap_or_default().to_string_lossy()).bold());
                     let size = std::fs::metadata(p).map(|m| size_text(m.len())).unwrap_or_default();
                     ui.label(RichText::new(size).size(12.0).color(theme::MUTED));
                 })

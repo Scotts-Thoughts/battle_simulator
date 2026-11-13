@@ -1,0 +1,38 @@
+{
+  "id": 44,
+  "title": "need a way to set the current hp/max hp - sometimes I may want to start the fight damaged",
+  "description": "for overgrow, blaze, torrent, swarm",
+  "status": "fix-applied",
+  "created": "2026-11-12T18:18:37Z",
+  "updated": "2026-11-12T20:02:37Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/strategy.strat",
+    "attachments/last-run-summary.txt"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.1 (release, windows)",
+    "battle": "Torchic L89 vs ?? Trainer Steven",
+    "game": "Pokémon Emerald (A:/Dropbox/stp-projects/programs/roms\\3-Emerald v1.6.0.gba)",
+    "last_run": "100 battles, win rate 67.0%, Authentic RNG, seed 1",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 100, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\e-torchic-1-20300-51b6463c\\219 Trainer Steven (804).save_state",
+    "screen": "2 Configure",
+    "window": "1672×1035 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-11-12T18:18:37Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "HP now on 2 Configure (Full, 1/2, 1/3), written into the battle for every generation"
+    }
+  ]
+}

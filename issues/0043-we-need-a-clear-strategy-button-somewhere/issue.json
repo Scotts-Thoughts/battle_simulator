@@ -1,0 +1,37 @@
+{
+  "id": 43,
+  "title": "we need a 'clear strategy' button somewhere",
+  "description": "when the user loads a new replay or save state that features a different species, we should automatically clear the strategy so that we don't get the errors saying that the current species doesn't have the moves that the previous was using.",
+  "status": "fix-applied",
+  "created": "2026-11-12T18:09:43Z",
+  "updated": "2026-11-12T20:02:37Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/strategy.strat"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.1 (release, windows)",
+    "battle": "Torchic L89 vs ?? Trainer Steven",
+    "game": "Pokémon Emerald (A:/Dropbox/stp-projects/programs/roms\\3-Emerald v1.6.0.gba)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 100, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\e-torchic-1-20300-51b6463c\\219 Trainer Steven (804).save_state",
+    "screen": "3 Strategy",
+    "strategy_problems": "the strategy has problems:\n  line 3: your Pokémon does not know ATTRACT (it knows FLAMETHROWER, SUBSTITUTE, FIRE BLAST, HIDDEN POWER)\n  line 7: your Pokémon does not know ATTRACT (it knows FLAMETHROWER, SUBSTITUTE, FIRE BLAST, HIDDEN POWER)\n  line 8: your Pokémon does not know GIGA DRAIN (it knows FLAMETHROWER, SUBSTITUTE, FIRE BLAST, HIDDEN POWER)\n  line 10: your Pokémon does not know GIGA DRAIN (it knows FLAMETHROWER, SUBSTITUTE, FIRE BLAST, HIDDEN POWER)\n  line 12: your Pokémon does not know GIGA DRAIN (it knows FLAMETHROWER, SUBSTITUTE, FIRE BLAST, HIDDEN POWER)\n  line 15: your Pokémon does not know ATTRACT (it knows FLAMETHROWER, SUBSTITUTE, FIRE BLAST, HIDDEN POWER)",
+    "window": "1672×860 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-11-12T18:09:43Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Clear button on 3 Strategy; a fresh strategy when your Pokemon changes and lacks the strategy's moves"
+    }
+  ]
+}

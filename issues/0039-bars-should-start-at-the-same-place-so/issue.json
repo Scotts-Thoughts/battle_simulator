@@ -2,9 +2,9 @@
   "id": 39,
   "title": "bars should start at the same place so they are scaled accurately to each other",
   "description": "",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-10-08T01:41:14Z",
-  "updated": "2026-10-08T01:41:14Z",
+  "updated": "2026-11-12T20:02:37Z",
   "screenshot": "screenshot.png",
   "attachments": [
     "attachments/strategy.strat",
@@ -27,6 +27,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Result bars start at the same place after a fixed label column"
     }
   ]
 }

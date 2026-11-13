@@ -1,0 +1,10 @@
+# Torchic vs Steven
+Skarmory:
+  Flamethrower until KO
+  when not foe.attracted: Attract
+  when not my.substitute and my.hp% > 25: Substitute
+default: Flamethrower until KO
+Cradily:
+  Flamethrower until KO
+  when not foe.attracted: Attract
+  when not my.substitute and my.hp% > 25: Substitute

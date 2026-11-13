@@ -2,9 +2,9 @@
   "id": 38,
   "title": "broken button icon",
   "description": "",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-10-07T17:37:21Z",
-  "updated": "2026-10-07T17:37:21Z",
+  "updated": "2026-11-12T20:02:37Z",
   "screenshot": "screenshot.png",
   "attachments": [],
   "context": {
@@ -24,6 +24,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Symbols the fonts lack replaced (variant menu, close buttons, the arrow before use); a test checks every symbol"
     }
   ]
 }

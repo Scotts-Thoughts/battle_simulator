@@ -1,0 +1,26 @@
+Torchic vs ?? TRAINER STEVEN
+Win rate: 67.0%  (95% CI 57.3% – 75.4%)  over 100 decided battles
+  wins 67  losses 33  draws 0  stalled 0
+  RNG mode: Authentic   seed 1   2.68 battles/s   (37 s)
+  Wins: 13647 frames on average, median 13405; 57.1 s at 4x speed
+  Losses: 8512 frames on average, median 8353; 35.6 s at 4x speed
+
+Losses by enemy Pokémon:
+  #4 CRADILY                   18  (54.5% of losses)
+  #2 CLAYDOL                    9  (27.3% of losses)
+  #3 AGGRON                     5  (15.2% of losses)
+  #1 SKARMORY                   1  (3.0% of losses)
+Losses by cause (the move that landed the KO):
+  CRADILY's ANCIENTPOWER                           17
+  CLAYDOL's EARTHQUAKE                              4
+  residual damage vs AGGRON                         4
+  residual damage vs CLAYDOL                        3
+  CLAYDOL's EARTHQUAKE (critical hit)               2
+  AGGRON's EARTHQUAKE (critical hit)                1
+  CRADILY's ANCIENTPOWER (critical hit)             1
+  residual damage vs SKARMORY                       1
+Interrupts fired (total over all runs):
+  Cradily: when line 10 -> Substitute             134
+  Skarmory: when line 5 -> Substitute             120
+  Skarmory: when line 4 -> Attract                100
+  Cradily: when line 9 -> Attract                  85

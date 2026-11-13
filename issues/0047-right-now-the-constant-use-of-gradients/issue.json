@@ -1,0 +1,29 @@
+{
+  "id": 47,
+  "title": "right now, the constant use of gradients is making the ui a bit overwhelming to look at, especially with all of the extremely bright outlines",
+  "description": "",
+  "status": "open",
+  "created": "2026-11-13T03:57:24Z",
+  "updated": "2026-11-13T03:57:24Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.1 (release, windows)",
+    "battle": "Torchic L20 vs Leader Roxanne",
+    "game": "Pokémon Emerald (A:/Dropbox/stp-projects/programs/roms\\3-Emerald v1.6.0.gba)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 100, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\e-torchic-1-20300-51b6463c\\022 Leader Roxanne (265).save_state",
+    "screen": "3 Strategy",
+    "status_message": "Issue #46 saved: \"the way we list variants is clumsy and visually it's really cluttered\" (Issues, Ctrl+I)",
+    "window": "1835×1116 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-11-13T03:57:24Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    }
+  ]
+}

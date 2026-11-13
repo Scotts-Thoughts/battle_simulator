@@ -1,0 +1,17 @@
+# Torchic vs Steven
+Skarmory:
+  Attract until foe.attracted
+  Hidden Power until KO
+  when not my.substitute and my.hp% > 25 and foe.attracted: Substitute
+Armaldo:
+  Attract until foe.attracted
+  Giga Drain until KO
+  when not my.substitute and my.hp% > 25 and foe.attracted: Substitute
+Claydol: Giga Drain until KO
+Aggron:
+  Giga Drain until KO
+  when not my.substitute and my.hp% > 25 and foe.attracted: Substitute
+Cradily:
+  Attract, Hidden Power until KO
+  when not my.substitute and my.hp% > 25 and foe.attracted: Hidden Power
+Metagross: Hidden Power until KO

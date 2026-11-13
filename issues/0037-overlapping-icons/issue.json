@@ -2,9 +2,9 @@
   "id": 37,
   "title": "overlapping icons",
   "description": "",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-10-06T17:51:55Z",
-  "updated": "2026-10-06T17:51:55Z",
+  "updated": "2026-11-12T20:02:37Z",
   "screenshot": "screenshot.png",
   "attachments": [
     "attachments/nidorina-vs-red.strat"
@@ -26,6 +26,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Long condition rows wrap instead of running under the row's buttons"
     }
   ]
 }

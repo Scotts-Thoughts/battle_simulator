@@ -2,9 +2,9 @@
   "id": 40,
   "title": "export button that exports a graphic of this page",
   "description": "make the graphic beautiful. take styling from the modern style within: A:\\Dropbox\\stp-projects\\programs\\ScottsThoughtsData",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-10-21T22:00:56Z",
-  "updated": "2026-10-21T22:00:56Z",
+  "updated": "2026-11-12T20:02:37Z",
   "screenshot": "screenshot.png",
   "attachments": [],
   "context": {
@@ -23,6 +23,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Export graphic button on Across levels: draws the table with ScottsThoughtsData's win_rate_graphic.py"
     }
   ]
 }

@@ -2,9 +2,9 @@
   "id": 41,
   "title": "text overlaps",
   "description": "",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-10-22T19:23:54Z",
-  "updated": "2026-10-22T19:23:54Z",
+  "updated": "2026-11-12T20:02:37Z",
   "screenshot": "screenshot.png",
   "attachments": [],
   "context": {
@@ -23,6 +23,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-12T20:02:37Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Card headers keep their buttons on the right and cut the text to the room left"
     }
   ]
 }

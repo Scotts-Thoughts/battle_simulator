@@ -270,48 +270,39 @@ pub fn slanted(r: Rect, slant: f32) -> Vec<Pos2> {
     vec![pos2(r.left() + slant, r.top()), r.right_top(), pos2(r.right() - slant, r.bottom()), r.left_bottom()]
 }
 
-/// A chevron pointing right, notched on its left: one step of the steps bar.
+/// A chevron pointing right, notched on its left: one step of the steps bar. It is not convex,
+/// so it starts at the notch's point, from which every corner is in sight: [`fill_convex`]'s fan
+/// from the first point then fills it and leaves the notch empty (a fan from any other corner,
+/// as `Shape::convex_polygon` makes, fills the notch too and covers the step before's arrow).
 fn chevron(r: Rect, depth: f32) -> Vec<Pos2> {
     let cy = r.center().y;
-    vec![r.left_top(), pos2(r.right() - depth, r.top()), pos2(r.right(), cy), pos2(r.right() - depth, r.bottom()), r.left_bottom(), pos2(r.left() + depth, cy)]
+    vec![pos2(r.left() + depth, cy), r.left_top(), pos2(r.right() - depth, r.top()), pos2(r.right(), cy), pos2(r.right() - depth, r.bottom()), r.left_bottom()]
 }
 
-/// A vertical gradient from `top` to `bottom` over `r`.
-fn vertical(r: Rect, top: Color32, bottom: Color32) -> impl Fn(Pos2) -> Color32 {
-    move |p| mix(top, bottom, ((p.y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0))
-}
+/// A card's one flat colour, between STP's `CARD_TOP` and `CARD`. Cards were a gradient with a
+/// glow of the run colour and a strip of it along the top; with many cards on a screen that was
+/// too much to look at (issue #47), so the run colour is only a small mark on the cut now.
+pub const CARD: Color32 = Color32::from_rgb(0x15, 0x17, 0x21);
 
-/// The shapes of an STP card in `r`: the gradient, a glow of the run colour from the top-left
-/// corner, the wedge along the cut, the strip along the top and a faint edge.
+/// The shapes of an STP card in `r`: a flat fill, a faint edge, and a thin wedge of the run colour
+/// along the cut, dimmed.
 pub fn card_shapes(r: Rect, big: f32) -> Vec<Shape> {
-    let a = accent();
     let pts = cut_rect(r, big, SMALL_CUT);
-    let base = vertical(r, PANEL2, PANEL);
-    let fill = fill_convex(&pts, move |p| {
-        let u = ((p.x - r.left()) / r.width().max(1.0) + (p.y - r.top()) / r.height().max(1.0)) / 2.0;
-        mix(base(p), a, 0.15 * (1.0 - u.clamp(0.0, 1.0)))
-    });
-    let edge = Shape::closed_line(pts, PathStroke::new(1.0, Color32::from_white_alpha(14)));
-    // The wedge and the strip grow with the cut, so a graphic's big card keeps the proportions.
-    let w = (big * 0.25).max(4.5);
-    let strip_h = (big * 0.14).max(2.5);
-    let wedge = Shape::convex_polygon(vec![pos2(r.left() + big, r.top()), pos2(r.left() + big + w, r.top()), pos2(r.left(), r.top() + big + w), pos2(r.left(), r.top() + big)], a, Stroke::NONE);
-    let strip = Rect::from_min_max(pos2(r.left() + big + w * 0.5, r.top()), pos2(r.right() - SMALL_CUT, r.top() + strip_h));
-    let faded = alpha(a, 0.12);
-    let strip = fill_convex(&[strip.left_top(), strip.right_top(), strip.right_bottom(), strip.left_bottom()], move |p| mix_alpha(a, faded, ((p.x - strip.left()) / strip.width().max(1.0)).clamp(0.0, 1.0)));
-    vec![fill, edge, wedge, strip]
+    let fill = Shape::convex_polygon(pts.clone(), CARD, Stroke::NONE);
+    let edge = Shape::closed_line(pts, PathStroke::new(1.0, Color32::from_white_alpha(8)));
+    if big <= 0.0 {
+        return vec![fill, edge];
+    }
+    // The wedge grows with the cut, so a big card keeps the proportions.
+    let w = (big * 0.16).max(3.0);
+    let wedge = Shape::convex_polygon(vec![pos2(r.left() + big, r.top()), pos2(r.left() + big + w, r.top()), pos2(r.left(), r.top() + big + w), pos2(r.left(), r.top() + big)], alpha(accent(), 0.7), Stroke::NONE);
+    vec![fill, edge, wedge]
 }
 
-/// Between two colours, alpha included (premultiplied, as egui keeps them).
-fn mix_alpha(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
-}
-
-/// A quieter card for stat tiles: the gradient on two cut corners, no run colour.
+/// A quieter card for stat tiles: flat, two cut corners, no run colour.
 pub fn tile_shapes(r: Rect) -> Vec<Shape> {
     let pts = notched(r, 10.0);
-    vec![fill_convex(&pts, vertical(r, PANEL2, Color32::from_rgb(0x12, 0x14, 0x1C))), Shape::closed_line(pts, PathStroke::new(1.0, Color32::from_white_alpha(10)))]
+    vec![Shape::convex_polygon(pts.clone(), CARD, Stroke::NONE), Shape::closed_line(pts, PathStroke::new(1.0, Color32::from_white_alpha(8)))]
 }
 
 /// The run colour's triangle in a corner of `r`, as on the top-left of every STP card.
@@ -433,7 +424,7 @@ pub fn progress(ui: &mut egui::Ui, width: f32, frac: f32, colour: Color32) -> eg
     let w = rect.width() * frac.clamp(0.0, 1.0);
     if w > 1.0 {
         let fill = Rect::from_min_size(rect.min, vec2(w, rect.height()));
-        p.add(fill_convex(&[fill.left_top(), fill.right_top(), fill.right_bottom(), fill.left_bottom()], vertical(fill, lighten(colour, 0.25), colour)));
+        p.add(Shape::rect_filled(fill, 0.0, colour));
         // Diagonal ticks across the filled part.
         let clip = p.with_clip_rect(fill);
         let mut x = fill.left() - rect.height();
@@ -510,7 +501,7 @@ impl egui::Widget for Btn {
             let fg = match self.kind {
                 Kind::Primary => {
                     let c = if down { mix(a, Color32::BLACK, 0.12) } else if hover { lighten(a, 0.12) } else { a };
-                    p.add(fill_convex(&hex(rect, height * 0.32), vertical(rect, lighten(c, 0.3), c)));
+                    p.add(Shape::convex_polygon(hex(rect, height * 0.32), c, Stroke::NONE));
                     ink_on(c)
                 }
                 Kind::Ghost | Kind::Dashed | Kind::Danger => {
@@ -519,7 +510,7 @@ impl egui::Widget for Btn {
                     let (fill, line, fg) = match self.kind {
                         Kind::Danger => (alpha(BAD, if hover { 0.28 } else { 0.16 }), alpha(BAD, 0.4), BAD),
                         Kind::Dashed => (if hover { Color32::from_white_alpha(14) } else { Color32::TRANSPARENT }, BORDER2, MUTED),
-                        _ => (Color32::from_white_alpha(if down { 8 } else if hover { 26 } else { 14 }), if hover { alpha(a, 0.8) } else { Color32::from_white_alpha(16) }, TEXT),
+                        _ => (Color32::from_white_alpha(if down { 8 } else if hover { 26 } else { 14 }), if hover { alpha(a, 0.5) } else { Color32::from_white_alpha(12) }, TEXT),
                     };
                     p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
                     p.add(Shape::closed_line(pts, PathStroke::new(1.0, line)));
@@ -571,20 +562,39 @@ pub fn chip(text: &str, fg: Color32, bg: Color32, border: Color32) -> Btn {
     btn(text, Kind::Chip { fg, bg, border })
 }
 
-/// A segmented control; returns the index clicked, if any. Slanted chips side by side on a
-/// sunken strip, the chosen one in the run colour.
+/// A segmented control; returns the index clicked, if any. Slanted chips side by side, the
+/// chosen one in the run colour.
 pub fn segmented(ui: &mut egui::Ui, items: &[(String, bool)], height: f32) -> Option<usize> {
-    let pad = ui.spacing().button_padding.x;
-    segmented_padded(ui, items, height, pad)
+    segmented_padded(ui, items, height, segment_pad(ui))
+}
+
+/// The room either side of a segment's text: the style's button padding, but never so little
+/// that the values run together (a menu's style has 2 px; issue #48).
+fn segment_pad(ui: &egui::Ui) -> f32 {
+    ui.spacing().button_padding.x.max(8.0)
+}
+
+const SEG_SLANT: f32 = 6.0;
+// The chips interlock by their slant, a hairline apart.
+const SEG_GAP: f32 = 2.0;
+
+fn segment_widths(ui: &egui::Ui, items: &[(String, bool)], pad: f32) -> Vec<f32> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    items.iter().map(|(l, on)| ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), if *on { bold(font.size) } else { font.clone() }, TEXT).size().x) + 2.0 * pad + SEG_SLANT).collect()
+}
+
+/// The width [`segmented`] takes for `items`, to make room for it in a right-to-left row.
+pub fn segmented_width(ui: &egui::Ui, items: &[(String, bool)]) -> f32 {
+    let widths = segment_widths(ui, items, segment_pad(ui));
+    widths.iter().sum::<f32>() - items.len().saturating_sub(1) as f32 * (SEG_SLANT - SEG_GAP) + 4.0
 }
 
 /// [`segmented`] with `pad` either side of each value's text.
 fn segmented_padded(ui: &mut egui::Ui, items: &[(String, bool)], height: f32, pad: f32) -> Option<usize> {
-    const SLANT: f32 = 6.0;
-    // The chips interlock by their slant, a hairline apart.
-    const GAP: f32 = 2.0;
+    const SLANT: f32 = SEG_SLANT;
+    const GAP: f32 = SEG_GAP;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let widths: Vec<f32> = items.iter().map(|(l, on)| ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), if *on { bold(font.size) } else { font.clone() }, TEXT).size().x) + 2.0 * pad + SLANT).collect();
+    let widths = segment_widths(ui, items, pad);
     // In a wrapping row, start a new line when the strip won't fit on this one: the row can't
     // wrap it by itself, as it can't know the strip's width before it is drawn.
     if ui.layout().main_wrap {
@@ -595,7 +605,8 @@ fn segmented_padded(ui: &mut egui::Ui, items: &[(String, bool)], height: f32, pa
         }
     }
     let mut clicked = None;
-    egui::Frame::new().fill(SUNKEN).inner_margin(Margin::same(2)).show(ui, |ui| {
+    // No strip behind the chips (it was black, issue #49): they stand on the card.
+    egui::Frame::new().inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = GAP - SLANT;
         ui.horizontal(|ui| {
             for (i, ((label, on), w)) in items.iter().zip(&widths).enumerate() {
@@ -628,7 +639,7 @@ pub fn step(ui: &mut egui::Ui, number: usize, name: &str, status: &str, done: bo
     let fill = if on {
         a
     } else if done {
-        mix(Color32::from_rgb(0x14, 0x17, 0x22), a, if hover { 0.32 } else { 0.22 })
+        mix(Color32::from_rgb(0x14, 0x17, 0x22), a, if hover { 0.24 } else { 0.14 })
     } else if hover {
         RAISED
     } else {
@@ -636,11 +647,9 @@ pub fn step(ui: &mut egui::Ui, number: usize, name: &str, status: &str, done: bo
     };
     let p = ui.painter();
     let pts = chevron(rect, DEPTH);
-    if on {
-        p.add(fill_convex(&pts, vertical(rect, lighten(fill, 0.18), fill)));
-    } else {
-        p.add(Shape::convex_polygon(pts, fill, Stroke::NONE));
-    }
+    p.add(fill_convex(&pts, |_| fill));
+    // A hairline of the same colour smooths the mesh's slanted edges.
+    p.add(Shape::closed_line(pts, PathStroke::new(1.0, fill)));
     let ink = ink_on(a);
     let (num_c, name_c, status_c) = if on {
         (ink, ink, alpha(ink, 0.8))
@@ -962,6 +971,36 @@ mod tests {
 
     /// Dark run colours are lightened until they read on the cards; text on a plate picks ink or
     /// white by the plate's brightness.
+    #[test]
+    fn segmented_width_is_what_the_strip_takes() {
+        // The top bar reserves this width for its battles strip (issue #52) in a right-to-left row.
+        let items: Vec<(String, bool)> = ["50", "100", "1 000", "5 000"].iter().enumerate().map(|(i, s)| (s.to_string(), i == 1)).collect();
+        let (want, got) = layout(|ui| {
+            let want = segmented_width(ui, &items);
+            let r = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| egui::Frame::new().show(ui, |ui| segmented(ui, &items, 30.0)).response.rect.width()).inner;
+            (want, r)
+        });
+        assert!((want - got).abs() < 1.0, "reserved {want}, drawn {got}");
+    }
+
+    #[test]
+    fn a_step_leaves_its_notch_empty() {
+        // Issue #45: the notch was filled, so each step covered the arrow of the one before it.
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 44.0));
+        let Shape::Mesh(mesh) = fill_convex(&chevron(r, 14.0), |_| Color32::WHITE) else { panic!("not a mesh") };
+        let covered = |q: Pos2| {
+            mesh.indices.chunks(3).any(|t| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[t[i] as usize].pos);
+                let side = |p: Pos2, q1: Pos2, q2: Pos2| (q2.x - q1.x) * (p.y - q1.y) - (q2.y - q1.y) * (p.x - q1.x);
+                let (d1, d2, d3) = (side(q, a, b), side(q, b, c), side(q, c, a));
+                !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+            })
+        };
+        assert!(!covered(pos2(5.0, 22.0)), "the notch is filled");
+        assert!(covered(pos2(195.0, 22.0)), "the arrow's point is not");
+        assert!(covered(pos2(3.0, 2.0)) && covered(pos2(3.0, 42.0)) && covered(pos2(100.0, 22.0)));
+    }
+
     #[test]
     fn run_colours_stay_legible() {
         let dark_purple = Color32::from_rgb(0x50, 0x20, 0x70);

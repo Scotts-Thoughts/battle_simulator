@@ -1,0 +1,41 @@
+{
+  "id": 51,
+  "title": "can we add trainer art here?",
+  "description": "for trainer art, follow the guidelines in the unified frontend - we need to center the trainer's face within the bubble we show them in.",
+  "status": "fix-applied",
+  "created": "2026-11-17T17:45:49Z",
+  "updated": "2026-11-17T18:26:18Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.1.1 (release, windows)",
+    "battle": "Cloyster L73 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2026 desktop backups\\Crystal-2026 v2.0.0.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 100, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\C200-Cloyster-1-12812-8a140875\\157 Pkmn Trainer Red (63-1).save_state",
+    "screen": "4 Test",
+    "status_message": "Issue #50 saved: \"make gradient areas far more subtle so ui elements pop more\" (Issues, Ctrl+I)",
+    "window": "1820×1146 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-11-17T17:45:49Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-11-17T18:12:17Z",
+      "by": "claude",
+      "status": "open",
+      "note": "Question before building: ready-made face pictures (the unified frontend's split_images) exist only for gym leaders, Elite Four, champions and rivals (rivals numbered per battle). Show those and nothing for other trainers, or use the full trainer art library (needs a face position for each picture)? No written face-centring rule was found in the unified frontend; where is it?"
+    },
+    {
+      "at": "2026-11-17T18:26:18Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Major trainers' faces (the frontend's split icons) in a round bubble beside the trainer's name in the top bar"
+    }
+  ]
+}

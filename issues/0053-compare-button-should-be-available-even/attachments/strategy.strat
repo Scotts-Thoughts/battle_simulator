@@ -1,0 +1,10 @@
+# Cloyster vs Red
+Snorlax:
+  Curse to atk +6
+  when in_ko_range(Body Slam, crit): Rest
+  when my.status == any: Rest
+  when my.hp% < 100 and my.atk == +6: Rest
+Venusaur: best
+Blastoise: best
+Charizard: best
+default: Return until KO

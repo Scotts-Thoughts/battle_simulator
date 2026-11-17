@@ -2,9 +2,9 @@
   "id": 46,
   "title": "the way we list variants is clumsy and visually it's really cluttered",
   "description": "i think they should go in a drop down menu, or a table that shows them as a list",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-11-13T03:56:44Z",
-  "updated": "2026-11-13T03:56:44Z",
+  "updated": "2026-11-17T17:22:24Z",
   "screenshot": "screenshot.png",
   "attachments": [
     "attachments/strategy.strat"
@@ -25,6 +25,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-17T17:22:24Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Variants are a searchable dropdown list with win rates instead of a row of chips"
     }
   ]
 }

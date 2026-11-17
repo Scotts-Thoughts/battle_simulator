@@ -240,18 +240,27 @@ pub struct ResultMeta {
 
 pub fn results() -> Vec<ResultMeta> {
     let Some(dir) = root("results") else { return vec![] };
-    let mut out: Vec<ResultMeta> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let mut m: ResultMeta = serde_json::from_slice(&std::fs::read(e.path().join("result.json")).ok()?).ok()?;
-            m.dir = e.path();
-            Some(m)
-        })
-        .collect();
+    let mut out: Vec<ResultMeta> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| result_at(&e.path())).collect();
     out.sort_by(|a, b| b.finished.cmp(&a.finished));
     out
+}
+
+/// The result saved in `dir`; read again only when its `result.json` has changed since.
+pub fn result_at(dir: &Path) -> Option<ResultMeta> {
+    type Seen = std::collections::HashMap<PathBuf, (std::time::SystemTime, u64, ResultMeta)>;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let file = dir.join("result.json");
+    let stat = std::fs::metadata(&file).ok()?;
+    let (modified, len) = (stat.modified().ok()?, stat.len());
+    if let Some((t, n, m)) = SEEN.lock().unwrap().as_ref().and_then(|s| s.get(&file))
+        && (*t, *n) == (modified, len)
+    {
+        return Some(m.clone());
+    }
+    let mut m: ResultMeta = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    m.dir = dir.to_owned();
+    SEEN.lock().unwrap().get_or_insert_default().insert(file, (modified, len, m.clone()));
+    Some(m)
 }
 
 /// Write a finished run (on the calling thread; the records can be large).

@@ -38,6 +38,7 @@ use crate::report::{self, Reporter};
 use crate::reset_times::{self, ResetTime};
 use crate::sprites;
 use crate::theme;
+use crate::trainer_art;
 use crate::variants::{self, VariantResult, VariantSet};
 use crate::viewer::{Viewer, ViewerJob, turn_log_ui};
 use sim::driver::{Driver, Outcome, RngMode, RunConfig, RunRecord};
@@ -54,6 +55,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 use strategy::Strategy;
 use strategy::ast::{Section, Target};
+
+/// The numbers of battles one click away: in the top bar and the run settings.
+const RUN_PRESETS: [u64; 4] = [50, 100, 1000, 5000];
 
 mod graphics_ui;
 mod roms_ui;
@@ -167,6 +171,68 @@ struct Results {
     turbo: bool,
     seed: u64,
     elapsed: f64,
+    /// Frames the wins and the losses take (average, median), worked out once.
+    frames: [Option<(f64, f64)>; 2],
+    /// The battles table: the records' order for a filter and sort, kept until they change.
+    order: std::cell::RefCell<Option<((Filter, SortBy, Option<u8>), Vec<usize>)>>,
+    /// The battles table's column widths and row height, grown to what was drawn.
+    columns: std::cell::Cell<([f32; 7], f32)>,
+}
+
+impl Results {
+    #[allow(clippy::too_many_arguments)]
+    fn new(meta: ResultMeta, records: Vec<RunRecord>, summary: Summary, strategy: Strategy, mode: RngMode, turbo: bool, seed: u64, elapsed: f64) -> Results {
+        let frames = [frame_stats(&records, Outcome::Win), frame_stats(&records, Outcome::Loss)];
+        Results { meta, records, summary, strategy, mode, turbo, seed, elapsed, frames, order: Default::default(), columns: std::cell::Cell::new(([0.0; 7], 0.0)) }
+    }
+
+    /// The records shown for a filter and sort, as indices into `records`.
+    fn order(&self, filter: Filter, sort: SortBy, foe: Option<u8>) -> std::cell::Ref<'_, Vec<usize>> {
+        let key = (filter, sort, foe);
+        if self.order.borrow().as_ref().is_none_or(|(k, _)| *k != key) {
+            let r = &self.records;
+            let mut rows: Vec<usize> = (0..r.len())
+                .filter(|&i| match filter {
+                    Filter::All => true,
+                    Filter::Wins => r[i].outcome == Outcome::Win,
+                    Filter::Losses => r[i].outcome == Outcome::Loss,
+                    Filter::Stalled => r[i].outcome == Outcome::Stalled,
+                })
+                .filter(|&i| foe.is_none_or(|f| r[i].foe_slot == f))
+                .collect();
+            match sort {
+                SortBy::Run => rows.sort_by_key(|&i| r[i].run),
+                SortBy::Turns => rows.sort_by_key(|&i| std::cmp::Reverse(r[i].turns)),
+                SortBy::Foe => rows.sort_by_key(|&i| (r[i].foe_slot, r[i].run)),
+                SortBy::HpLeft => rows.sort_by_key(|&i| std::cmp::Reverse(r[i].my_hp)),
+            }
+            *self.order.borrow_mut() = Some((key, rows));
+        }
+        std::cell::Ref::map(self.order.borrow(), |o| &o.as_ref().unwrap().1)
+    }
+}
+
+/// One row of a table laid out by hand: a cell per column, `widths` wide and `gap` apart, each
+/// left to right and centred, on a stripe if `stripe`. The widths grow to what was drawn (for the
+/// next row and frame); returns the tallest cell.
+fn table_row(ui: &mut egui::Ui, widths: &mut [f32], gap: f32, height: f32, stripe: bool, mut cell: impl FnMut(usize, &mut egui::Ui)) -> f32 {
+    let total = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total.max(ui.available_width()), height), egui::Sense::hover());
+    if stripe {
+        ui.painter().rect_filled(rect.expand2(egui::vec2(4.0, 2.0)), 0.0, ui.visuals().faint_bg_color);
+    }
+    let mut x = rect.left();
+    let mut tallest: f32 = 0.0;
+    for (i, w) in widths.iter_mut().enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w.max(1.0), height));
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(i).max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        cell(i, &mut child);
+        let used = child.min_rect();
+        *w = w.max(used.width());
+        tallest = tallest.max(used.height());
+        x += *w + gap;
+    }
+    tallest
 }
 
 /// One finished run of this session, for comparing strategy changes.
@@ -323,6 +389,12 @@ pub struct App {
     tests: Vec<SavedTest>,
     past: Vec<ResultMeta>,
     last_scan: Option<Instant>,
+    /// Saved tests and past results being read on another thread.
+    library_scan: Option<JoinHandle<(Vec<SavedTest>, Vec<ResultMeta>)>>,
+    /// Each History card's height when last drawn, so the ones out of view need not be.
+    card_heights: std::collections::HashMap<PathBuf, f32>,
+    /// A scan of them has finished (before that, empty lists only mean not read yet).
+    library_read: bool,
     pending_results: Option<PendingResults>,
     queue: Vec<QueueItem>,
     queue_running: bool,
@@ -438,6 +510,9 @@ impl App {
             tests: Vec::new(),
             past: Vec::new(),
             last_scan: None,
+            library_scan: None,
+            card_heights: Default::default(),
+            library_read: false,
             pending_results: None,
             queue: library::load_queue(),
             queue_running: false,
@@ -671,7 +746,7 @@ impl App {
         };
         let summary = sim::stats::summarize(&game, &strategy, &records);
         let (mode, turbo, seed, elapsed) = (meta.spec.mode(), meta.spec.turbo, meta.spec.seed, meta.elapsed);
-        self.results = Some(Results { meta: meta.clone(), records, summary, strategy, mode, turbo, seed, elapsed });
+        self.results = Some(Results::new(meta.clone(), records, summary, strategy, mode, turbo, seed, elapsed));
         self.refresh_reset_time();
         self.selected = None;
         self.foe_filter = None;
@@ -1063,13 +1138,34 @@ impl App {
     }
 
     /// Rescan saved tests and past results now and then while their screens are open.
-    fn scan_library(&mut self) {
+    /// Read on another thread (hundreds of results take a while); what it found is shown when it
+    /// is done. A scan started before `last_scan` was cleared (a result added or deleted) is
+    /// thrown away and started again.
+    fn scan_library(&mut self, ctx: &egui::Context) {
+        if self.library_scan.as_ref().is_some_and(|h| h.is_finished()) {
+            let found = self.library_scan.take().unwrap().join();
+            if self.last_scan.is_some()
+                && let Ok((tests, past)) = found
+            {
+                (self.tests, self.past) = (tests, past);
+                self.library_read = true;
+            }
+        }
+        if self.library_scan.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return;
+        }
         if self.last_scan.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
             return;
         }
         self.last_scan = Some(Instant::now());
-        self.tests = library::tests();
-        self.past = library::results();
+        self.library_scan = Some(std::thread::spawn(|| (library::tests(), library::results())));
+        ctx.request_repaint_after(Duration::from_millis(30));
+    }
+
+    /// Nothing saved yet, as far as is known (not while the first scan is still reading).
+    fn library_empty(&self, list_empty: bool) -> bool {
+        list_empty && self.library_read
     }
 
     fn ready(&self) -> bool {
@@ -1355,7 +1451,7 @@ impl App {
                     self.record_variant_result(state, *id, r);
                 }
             }
-            self.results = Some(Results { meta, records, summary, strategy: job.strategy, mode: job.mode, turbo: job.turbo, seed: job.seed, elapsed });
+            self.results = Some(Results::new(meta, records, summary, job.strategy, job.mode, job.turbo, job.seed, elapsed));
             self.refresh_reset_time();
             self.selected = None;
             self.foe_filter = None;
@@ -1666,6 +1762,7 @@ impl App {
         let prepared = self.prepared.clone();
         let loading = self.loading.is_some();
         let state_name = prefs::file_name(self.state.trim());
+        let game_kind = self.game.as_ref().map(|g| g.kind);
         let reason = self.not_ready_reason();
         let queue_reason = self.not_queueable_reason();
         let running = self.job.is_some();
@@ -1679,8 +1776,8 @@ impl App {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin { left: 70, right: 20, top: 0, bottom: 3 }))
             .show(ctx, |ui| {
-                // The bar is a broadcast scoreboard: STP's gradient, the run colour's wedge in the
-                // corner and its line along the bottom.
+                // The bar is a broadcast scoreboard: the card colour, the run colour's wedge in
+                // the corner and its line along the bottom.
                 let bar = ui.max_rect();
                 let full = egui::Rect::from_min_max(egui::pos2(bar.left() - 70.0, bar.top()), egui::pos2(bar.right() + 20.0, bar.bottom() + 3.0));
                 let p = ui.painter().with_clip_rect(full);
@@ -1729,14 +1826,21 @@ impl App {
                             if b.clicked() {
                                 queue = true;
                             }
-                            let summary = format!("⚙  {} · {}", self.runs_text(), crate::library::mode_name(self.mode));
-                            ui.menu_button(egui::RichText::new(summary).size(13.0), |ui| {
+                            // The gear opens every run setting; the number of battles is one click
+                            // beside it (issue #52).
+                            let gear = format!("⚙  {}", crate::library::mode_name(self.mode));
+                            ui.menu_button(egui::RichText::new(gear).size(13.0), |ui| {
+                                // A menu's own style takes the padding and frames off the widgets,
+                                // which left the values cramped and unclear (issue #48).
+                                ui.set_style(ui.ctx().style());
                                 ui.set_min_width(460.0);
                                 ui.label(egui::RichText::new("Run settings").bold());
+                                ui.add_space(4.0);
                                 self.run_settings_ui(ui);
                             })
                             .response
-                            .on_hover_text("How many battles, RNG, seed, threads (also on 4 Test and in Settings)");
+                            .on_hover_text("Run settings: battles, RNG, seed, threads (also on 4 Test and in Settings)");
+                            self.quick_runs(ui);
                             if let Some(w) = win {
                                 // The headline number, as on the top right of an STP graphic.
                                 ui.add_space(12.0);
@@ -1766,6 +1870,12 @@ impl App {
                                 ui.add_space(4.0);
                                 theme::plate(ui, "VS", 14.0, theme::TEXT, theme::RAISED);
                                 ui.add_space(4.0);
+                                // The trainer's face, for the major trainers that have one (issue #51).
+                                if let Some(kind) = game_kind
+                                    && trainer_art::bubble(ui, kind, p.info.trainer_class, &p.info.class_name, &p.info.trainer_name, 46.0).is_some()
+                                {
+                                    ui.add_space(2.0);
+                                }
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     ui.add_space(10.0);
@@ -1821,9 +1931,28 @@ impl App {
         if self.use_ci { format!("until ±{} pt", self.ci) } else { format!("{} battles", library::group(self.runs)) }
     }
 
+    /// The number of battles in the top bar, one click to change: the presets, and the current
+    /// number when it is none of them ("until ±1 pt", a typed number; set in the gear's menu).
+    fn quick_runs(&mut self, ui: &mut egui::Ui) {
+        let preset = (!self.use_ci && !self.custom_runs).then(|| RUN_PRESETS.iter().position(|&n| n == self.runs)).flatten();
+        let mut items: Vec<(String, bool)> = RUN_PRESETS.iter().enumerate().map(|(i, &n)| (library::group(n), preset == Some(i))).collect();
+        if preset.is_none() {
+            items.push((self.runs_text(), true));
+        }
+        // The top bar's row runs right to left; the strip itself reads left to right.
+        let size = egui::vec2(theme::segmented_width(ui, &items), 30.0);
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| theme::segmented(ui, &items, 30.0));
+        r.response.on_hover_text("Battles per run (the gear has the rest)");
+        if let Some(i) = r.inner.filter(|&i| i < RUN_PRESETS.len()) {
+            self.custom_runs = false;
+            self.use_ci = false;
+            self.runs = RUN_PRESETS[i];
+        }
+    }
+
     /// Battles, RNG, seed, threads and turbo: in the top bar's menu, on 4 Test and in Settings.
     fn run_settings_ui(&mut self, ui: &mut egui::Ui) {
-        const PRESETS: [u64; 4] = [50, 100, 1000, 5000];
+        const PRESETS: [u64; 4] = RUN_PRESETS;
         let mut accurate_changed = false;
         egui::Grid::new(ui.id().with("run-settings")).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(if self.use_ci { "Battles (at most)" } else { "Battles" });
@@ -3665,8 +3794,7 @@ impl App {
                     tile(ui, "Elapsed", if secs >= 60 { format!("{}m {:02}s", secs / 60, secs % 60) } else { format!("{:.1}s", r.elapsed) }, theme::TEXT, 18.0);
                     ui.end_row();
                     // How long the battles take, in the game's own frames.
-                    let wins = frame_stats(&r.records, Outcome::Win);
-                    let losses = frame_stats(&r.records, Outcome::Loss);
+                    let [wins, losses] = r.frames;
                     let frames = |x: Option<(f64, f64)>| x.map(|(mean, median)| format!("{} · {}", library::group(mean.round() as u64), library::group(median.round() as u64))).unwrap_or_else(|| "-".into());
                     let note = if r.turbo { "\nTurbo was on: the game's fixed delays were cut, so these are shorter than on the console." } else { "" };
                     tile(ui, "Win length", frames(wins), theme::GOOD, 18.0)
@@ -3850,60 +3978,56 @@ impl App {
                         ui.label(egui::RichText::new("click a row for its log · double-click to watch").size(12.0).color(theme::FAINT));
                     });
                 });
-                let mut rows: Vec<&RunRecord> = r
-                    .records
-                    .iter()
-                    .filter(|x| match self.filter {
-                        Filter::All => true,
-                        Filter::Wins => x.outcome == Outcome::Win,
-                        Filter::Losses => x.outcome == Outcome::Loss,
-                        Filter::Stalled => x.outcome == Outcome::Stalled,
-                    })
-                    .filter(|x| self.foe_filter.is_none_or(|f| x.foe_slot == f))
-                    .collect();
-                match self.sort {
-                    SortBy::Run => rows.sort_by_key(|x| x.run),
-                    SortBy::Turns => rows.sort_by_key(|x| std::cmp::Reverse(x.turns)),
-                    SortBy::Foe => rows.sort_by_key(|x| (x.foe_slot, x.run)),
-                    SortBy::HpLeft => rows.sort_by_key(|x| std::cmp::Reverse(x.my_hp)),
-                }
-                let shown = rows.len().min(500);
+                let order = r.order(self.filter, self.sort, self.foe_filter);
                 // The rest of the window, less the selected run's log below it; at least 240.
                 let used = ui.cursor().min.y - top;
                 let log = if self.selected.is_some() { 300.0 } else { 0.0 };
                 let height = (view_h - used - log - 24.0).max(240.0);
-                egui::ScrollArea::vertical().id_salt("runs").max_height(height).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
-                        egui::Grid::new("run-list").striped(true).num_columns(7).spacing([14.0, 4.0]).show(ui, |ui| {
-                            for h in ["Run", "Result", "Turns", "Enemy at end", "KO by", "Your HP", ""] {
-                                ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
-                            }
-                            ui.end_row();
-                            for x in rows.iter().take(500) {
-                                let resp = ui.selectable_label(self.selected == Some(x.run), egui::RichText::new(x.run.to_string()).monospace());
-                                if resp.clicked() {
-                                    self.selected = Some(x.run);
-                                }
-                                if resp.double_clicked() {
-                                    watch = Some((x.run, None));
-                                }
-                                let (label, color) = match x.outcome {
-                                    Outcome::Win => ("Win", theme::GOOD),
-                                    Outcome::Loss => ("Loss", theme::BAD),
-                                    Outcome::Stalled => ("Stalled", theme::WARN),
-                                    _ => ("Draw", theme::MUTED),
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.label(egui::RichText::new(label).color(color));
-                                    run_flags(ui, &game, x);
-                                });
-                                ui.label(egui::RichText::new(x.turns.to_string()).monospace());
-                                ui.label(format!("#{} {}", x.foe_slot + 1, display_name(game.data.species_name(x.foe_species))));
-                                match (&x.ko, &x.gave_up) {
-                                    (Some(k), _) => {
-                                        // The move, then what else was against me: a crit, my status.
-                                        ui.horizontal(|ui| {
+                // Only the rows in view are laid out, so every battle can be listed.
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
+                    const GAP: f32 = 14.0;
+                    let (mut widths, mut row_h) = r.columns.get();
+                    row_h = row_h.max(ui.spacing().interact_size.y);
+                    table_row(ui, &mut widths, GAP, row_h, false, |i, ui| {
+                        let h = ["Run", "Result", "Turns", "Enemy at end", "KO by", "Your HP", ""][i];
+                        ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+                    });
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let mut tallest = row_h;
+                    egui::ScrollArea::vertical().id_salt("runs").max_height(height - row_h - 4.0).show_rows(ui, row_h, order.len(), |ui, range| {
+                        for n in range {
+                            let x = &r.records[order[n]];
+                            ui.push_id(x.run, |ui| {
+                                tallest = tallest.max(table_row(ui, &mut widths, GAP, row_h, n % 2 == 1, |i, ui| match i {
+                                    0 => {
+                                        let resp = ui.selectable_label(self.selected == Some(x.run), egui::RichText::new(x.run.to_string()).monospace());
+                                        if resp.clicked() {
+                                            self.selected = Some(x.run);
+                                        }
+                                        if resp.double_clicked() {
+                                            watch = Some((x.run, None));
+                                        }
+                                    }
+                                    1 => {
+                                        let (label, color) = match x.outcome {
+                                            Outcome::Win => ("Win", theme::GOOD),
+                                            Outcome::Loss => ("Loss", theme::BAD),
+                                            Outcome::Stalled => ("Stalled", theme::WARN),
+                                            _ => ("Draw", theme::MUTED),
+                                        };
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.label(egui::RichText::new(label).color(color));
+                                        run_flags(ui, &game, x);
+                                    }
+                                    2 => {
+                                        ui.label(egui::RichText::new(x.turns.to_string()).monospace());
+                                    }
+                                    3 => {
+                                        ui.label(format!("#{} {}", x.foe_slot + 1, display_name(game.data.species_name(x.foe_species))));
+                                    }
+                                    4 => match (&x.ko, &x.gave_up) {
+                                        (Some(k), _) => {
+                                            // The move, then what else was against me: a crit, my status.
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             ui.label(if k.move_id != 0 { display_name(game.data.move_name(k.move_id)) } else { "residual".into() });
                                             if k.crit {
@@ -3912,36 +4036,35 @@ impl App {
                                             for s in ko_conditions(k) {
                                                 theme::pill(ui, s, theme::WARN, theme::WARN_BG);
                                             }
-                                        });
+                                        }
+                                        (None, Some(rule)) => {
+                                            ui.label(egui::RichText::new("counted as lost").color(theme::BAD)).on_hover_text(rule);
+                                        }
+                                        (None, None) => {
+                                            ui.label("-");
+                                        }
+                                    },
+                                    5 => {
+                                        ui.label(egui::RichText::new(format!("{}/{}", x.my_hp, x.my_max_hp)).monospace());
                                     }
-                                    (None, Some(rule)) => {
-                                        ui.label(egui::RichText::new("counted as lost").color(theme::BAD)).on_hover_text(rule);
+                                    _ => {
+                                        if ui.add(theme::ghost("▶ watch").small()).clicked() {
+                                            watch = Some((x.run, None));
+                                        }
+                                        let b = ui.add_enabled(export_problem.is_none(), theme::ghost(".replay…").small());
+                                        let b = match export_problem {
+                                            Some(why) => b.on_disabled_hover_text(why),
+                                            None => b.on_hover_text("Write a Super Shuckie replay file of this battle"),
+                                        };
+                                        if b.clicked() {
+                                            export = Some(x.run);
+                                        }
                                     }
-                                    (None, None) => {
-                                        ui.label("-");
-                                    }
-                                }
-                                ui.label(egui::RichText::new(format!("{}/{}", x.my_hp, x.my_max_hp)).monospace());
-                                ui.horizontal(|ui| {
-                                    if ui.add(theme::ghost("▶ watch").small()).clicked() {
-                                        watch = Some((x.run, None));
-                                    }
-                                    let b = ui.add_enabled(export_problem.is_none(), theme::ghost(".replay…").small());
-                                    let b = match export_problem {
-                                        Some(why) => b.on_disabled_hover_text(why),
-                                        None => b.on_hover_text("Write a Super Shuckie replay file of this battle"),
-                                    };
-                                    if b.clicked() {
-                                        export = Some(x.run);
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                        });
-                        if rows.len() > shown {
-                            ui.label(egui::RichText::new(format!("showing {shown} of {}", rows.len())).size(12.0).color(theme::FAINT));
+                                }));
+                            });
                         }
                     });
+                    r.columns.set((widths, tallest));
                 });
                 if let Some(sel) = self.selected
                     && let Some(rec) = r.records.iter().find(|x| x.run == sel)
@@ -4153,7 +4276,7 @@ impl App {
     }
 
     fn tests_screen(&mut self, ui: &mut egui::Ui) {
-        self.scan_library();
+        self.scan_library(ui.ctx());
         let mut open: Option<TestSpec> = None;
         let mut queue: Option<TestSpec> = None;
         let mut delete: Option<PathBuf> = None;
@@ -4168,7 +4291,7 @@ impl App {
                     }
                 });
             });
-            if self.tests.is_empty() {
+            if self.library_empty(self.tests.is_empty()) {
                 ui.label(egui::RichText::new("No saved tests yet. Build one (1 Load to 4 Test) and press Save test on 6 Save.").color(theme::FAINT));
             }
             for t in &self.tests {
@@ -4260,9 +4383,10 @@ impl App {
 
     /// History: this session's runs compared, then every finished run kept on disk.
     fn history_screen(&mut self, ui: &mut egui::Ui) {
-        self.scan_library();
+        self.scan_library(ui.ctx());
         let mut open: Option<ResultMeta> = None;
         let mut delete: Option<PathBuf> = None;
+        let mut heights = std::mem::take(&mut self.card_heights);
         egui::ScrollArea::vertical().id_salt("past").show(ui, |ui| {
             Self::page_title(ui, "History", "Every finished run, newest first, from Run and from the queue. Open one to see its battles again.");
             if !self.history.is_empty() {
@@ -4271,11 +4395,21 @@ impl App {
                 ui.label(egui::RichText::new("All runs").bold().size(14.0));
                 ui.add_space(2.0);
             }
-            if self.past.is_empty() {
+            if self.library_empty(self.past.is_empty()) {
                 ui.label(egui::RichText::new("Nothing yet: results appear here as runs finish.").color(theme::FAINT));
             }
+            // Only the cards in view (and a screen's worth around it) are laid out; the others
+            // keep the height they had when last drawn.
+            let view = ui.clip_rect().expand2(egui::vec2(0.0, ui.clip_rect().height()));
             for m in &self.past {
-                theme::card().inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                let top = ui.cursor().min.y;
+                if let Some(&h) = heights.get(&m.dir)
+                    && (top + h < view.top() || top > view.bottom())
+                {
+                    ui.add_space(h);
+                    continue;
+                }
+                ui.push_id(&m.dir, |ui| theme::card().inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -4310,10 +4444,12 @@ impl App {
                             ui.label(egui::RichText::new(format!("{} · {from}", crate::issues::ago(&m.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&m.finished));
                         });
                     });
-                });
+                }));
                 ui.add_space(2.0);
+                heights.insert(m.dir.clone(), ui.cursor().min.y - top);
             }
         });
+        self.card_heights = heights;
         if let Some(m) = open {
             if self.job.is_some() {
                 self.say("Wait for the run to finish (or stop it) before opening another result");
@@ -4472,8 +4608,7 @@ impl App {
                 }
                 "open" => {
                     let dir = self.queue[i].result.clone().unwrap_or_default();
-                    self.scan_library();
-                    match self.past.iter().find(|m| m.dir == dir).cloned() {
+                    match library::result_at(&dir) {
                         Some(m) => self.open_result(&m),
                         None => self.say("That result is no longer under History"),
                     }
@@ -5282,5 +5417,68 @@ Spearow: Vine Whip
             shot(&mut app, &format!("09-{}", s.name().to_lowercase().replace(' ', "-")));
         }
         eprintln!("snapshots in {}", out.display());
+    }
+
+    /// How long a frame of Results and History takes with the real saved results (the largest
+    /// one, and all of History), and whether a still screen keeps asking to be drawn again.
+    /// Run alone: `cargo test --release --workspace --bins frame_times -- --ignored --exact app::tests::frame_times --nocapture`.
+    #[test]
+    #[ignore]
+    fn frame_times() {
+        let past = library::results();
+        // The most battles (drawn with Red's names: the largest kept are gen 1 ones).
+        let big = past.iter().max_by_key(|m| m.battles).cloned();
+        prefs::use_temp_dir();
+        let Ok(game) = Game::load(&GamePaths::for_game(sim::game::GameKind::Red)) else { return };
+        let game = Arc::new(game);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = App::new(PathOverrides::default());
+        app.game = Some(game.clone());
+        app.past = past.clone();
+        app.last_scan = Some(Instant::now() + Duration::from_secs(3600));
+        let time = |app: &mut App, label: &str| {
+            let mut ms = vec![];
+            let mut again = vec![];
+            for frame in 0..40 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+                let t = Instant::now();
+                let out = ctx.run(input, |ctx| app.frame(ctx));
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                if out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero()) {
+                    again.push(frame);
+                }
+            }
+            let tail = &mut ms[10..];
+            tail.sort_by(f64::total_cmp);
+            eprintln!("{label}: median {:.2} ms, worst {:.2} ms; frames {again:?} of 40 asked for another at once", tail[tail.len() / 2], tail[tail.len() - 1]);
+        };
+        app.screen = Screen::History;
+        time(&mut app, &format!("History ({} results)", past.len()));
+        let Some(meta) = big else { return };
+        let records = library::load_records(&meta.dir).unwrap();
+        let strategy = strategy::parse(&meta.spec.strategy).unwrap();
+        let summary = sim::stats::summarize(&game, &strategy, &records);
+        let n = records.len();
+        app.results = Some(Results::new(meta.clone(), records, summary, strategy, meta.spec.mode(), meta.spec.turbo, meta.spec.seed, meta.elapsed));
+        app.screen = Screen::Results;
+        app.filter = Filter::All;
+        time(&mut app, &format!("Results ({n} battles, all shown)"));
+        app.filter = Filter::Losses;
+        time(&mut app, "Results (losses)");
+        // Pictures of both, tall enough to show the battles table, with `SNAPSHOT_DIR` set.
+        if let Ok(out) = std::env::var("SNAPSHOT_DIR")
+            && let Some(mut renderer) = crate::export::Renderer::new()
+        {
+            // A new context: the timed one's textures were never handed to a renderer.
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            app.filter = Filter::All;
+            for s in [Screen::Results, Screen::History] {
+                app.screen = s;
+                let name = format!("timed-{}.png", s.name().to_lowercase());
+                renderer.render(&ctx, egui::vec2(1400.0, 1500.0), 1.0, 3, false, |ctx| app.frame(ctx)).save(PathBuf::from(&out).join(name)).unwrap();
+            }
+        }
     }
 }

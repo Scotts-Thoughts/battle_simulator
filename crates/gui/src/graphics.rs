@@ -2,6 +2,11 @@
 //! transparent 1920 x 1080 frame (laid out on a 1280 x 720 canvas drawn at 1.5x), so it drops
 //! into a 1080p video unscaled, as ScottsThoughtsData's STP graphics do.
 //!
+//! The card, the header (kicker, title, the headline number and its picture, the rule under
+//! them), the footer (a rule and a note on what is measured) and the chart marks are ports of
+//! ScottsThoughtsData's `Scripts/modern_graphics.py` in its STP style, at its sizes: its charts
+//! are drawn at 300 dpi and halved onto the canvas, so one of its points is [`PT`] points here.
+//!
 //! - [`setup`]: the battle before it starts, your Pokémon against the trainer's team in the order
 //!   they come out.
 //! - [`stat_sheet`]: every Pokémon's stats side by side, the enemy's better than yours lit up.
@@ -9,23 +14,32 @@
 //!   breaks into them and when the battle counts as lost.
 //! - [`results`]: a run's win rate, who beats you and how.
 //! - [`ranking`]: a comparison of the battle's variants.
-//! - [`levels`]: one strategy tested across levels.
+//! - [`levels`]: one strategy tested across levels (`win_rate_chart` in modern_graphics.py).
 //! - [`route`]: every battle of a route tested.
 //!
 //! Each draws from plain data (built from the app in `app/graphics_ui.rs`), so a test can draw
 //! them all without a game.
 
 use crate::theme;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The canvas, in points; drawn at [`PPP`] it is 1920 x 1080.
 pub const SIZE: egui::Vec2 = egui::vec2(1280.0, 720.0);
 pub const PPP: f32 = 1.5;
 /// Transparent space round the card (STP's `FRAME_MARGIN`, 40 px).
-const MARGIN: f32 = 26.0;
-/// From the card's edge to its contents.
-const PAD: f32 = 34.0;
+const MARGIN: f32 = 40.0 / PPP;
+/// From the card's edge to its contents (STP's card pad, 45 px, and matplotlib's 0.03 inch).
+const PAD: f32 = 50.0 / PPP;
+
+/// One point of modern_graphics.py's STP charts, in points here: they are drawn at 300 dpi and
+/// halved onto the 1080p canvas.
+const PT: f32 = 300.0 / 72.0 * 0.5 / PPP;
+
+fn pt(v: f32) -> f32 {
+    v * PT
+}
 
 /// Save `draw` as an STP graphic at `path`.
 pub fn save(path: &Path, draw: impl FnMut(&mut Ui)) -> anyhow::Result<()> {
@@ -38,10 +52,17 @@ pub fn save_sized(path: &Path, size: egui::Vec2, draw: impl FnMut(&mut Ui)) -> a
     crate::export::save_png(path, size, PPP, draw)
 }
 
-/// Above the card's contents: the title and subtitle.
-const HEADER_H: f32 = 112.0;
-/// Below the card's contents.
-const FOOTER_H: f32 = 26.0;
+// Where the header and footer sit, from the card's top and bottom edges, as STP's `_stp_header`
+// and `_stp_footer` place them: the kicker row (it also holds the headline's label), the title
+// 27 pt under it, the rule 30 pt under that, the body 22 pt under the rule; at the bottom the
+// note, the rule 24 pt over it and the body 16 pt over that.
+const KICKER_BASE: f32 = 45.3;
+const TITLE_BASE: f32 = KICKER_BASE + 27.0 * PT;
+const RULE_Y: f32 = TITLE_BASE + 29.5 * PT;
+const BODY_TOP: f32 = RULE_Y + 22.0 * PT;
+const NOTE_BASE: f32 = 36.7;
+const FOOTER_RULE: f32 = NOTE_BASE + 24.0 * PT;
+const BODY_BOTTOM: f32 = FOOTER_RULE + 16.0 * PT;
 
 // -------------------------------------------------------------------------------------------------
 // Data
@@ -255,52 +276,399 @@ pub fn type_colour(kind: &str) -> Color32 {
     theme::legible(Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8))
 }
 
+/// STP's kicker colour: always this light grey, the colour kept for the headline number.
+const KICKER: Color32 = Color32::from_rgb(0xC3, 0xC8, 0xD3);
+/// STP's letter spacing of its small upper case labels, as a fraction of the font size.
+const TRACK: f32 = 0.14;
+/// STP's grid lines (`GRID_ALPHA` 0.09, x1.3 on the win rate chart) and rules.
+const GRID: f32 = 0.09 * 1.3;
+const RULE: f32 = 0.16;
+
+fn reg(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+/// `c` mixed toward white (`amount` > 0) or black (< 0): STP's `_tint`.
+fn tint(c: Color32, amount: f32) -> Color32 {
+    if amount > 0.0 { theme::mix(c, Color32::WHITE, amount) } else { theme::mix(c, Color32::BLACK, -amount) }
+}
+
 /// Upper case, spaced: STP's small labels.
 fn tracked(text: &str, size: f32, colour: Color32) -> egui::text::LayoutJob {
-    egui::text::LayoutJob::single_section(text.to_uppercase(), egui::TextFormat { font_id: theme::bold(size), extra_letter_spacing: size * 0.14, color: colour, ..Default::default() })
+    egui::text::LayoutJob::single_section(text.to_uppercase(), egui::TextFormat { font_id: theme::bold(size), extra_letter_spacing: size * TRACK, color: colour, ..Default::default() })
 }
 
-/// Paint a species' picture into `rect`, faded by `alpha`.
-fn picture(ui: &Ui, species: &str, rect: Rect, alpha: f32) {
-    if let Some(tex) = crate::sprites::texture_id(ui.ctx(), species) {
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        ui.painter().image(tex, rect, uv, Color32::from_white_alpha((alpha * 255.0) as u8));
+/// A laid out text's baseline, from its top.
+fn ascent(g: &egui::Galley) -> f32 {
+    g.rows.first().and_then(|r| r.row.glyphs.first().map(|gl| r.pos.y + gl.pos.y)).unwrap_or(g.size().y * 0.8)
+}
+
+/// Paint `g` with its baseline at `y` and its left, centre or right (`align`) at `x`; `trail` is
+/// space laid out after the last letter that isn't part of it (letter spacing).
+fn put(ui: &Ui, x: f32, y: f32, align: Align, g: Arc<egui::Galley>, trail: f32) -> Rect {
+    let w = g.size().x - trail;
+    let left = match align {
+        Align::Min => x,
+        Align::Center => x - w / 2.0,
+        Align::Max => x - w,
+    };
+    let at = pos2(left, y - ascent(&g));
+    let rect = Rect::from_min_size(at, vec2(w, g.size().y));
+    ui.painter().galley(at, g, theme::TEXT);
+    rect
+}
+
+/// Text on a baseline at `y`.
+fn text(ui: &Ui, x: f32, y: f32, align: Align, s: impl Into<String>, font: FontId, colour: Color32) -> Rect {
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(s.into(), font, colour));
+    put(ui, x, y, align, g, 0.0)
+}
+
+/// STP's letter spaced upper case text on a baseline at `y`, cut short with "…" before `width`.
+fn tracked_at(ui: &Ui, x: f32, y: f32, align: Align, s: &str, size: f32, colour: Color32, width: f32) -> Rect {
+    let mut job = tracked(s, size, colour);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    put(ui, x, y, align, g, size * TRACK)
+}
+
+/// Text that stops with "…" before `width`.
+fn fit(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, colour));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// A species' picture trimmed to its visible pixels and scaled to fill `square` (up as well as
+/// down, so every Pokémon looks the same size, as STP's tables draw them). The rect it took.
+fn picture(ui: &Ui, species: &str, square: Rect) -> Option<Rect> {
+    let (tex, uv, aspect) = crate::sprites::trimmed(ui.ctx(), species)?;
+    let size = if aspect >= 1.0 { vec2(square.width(), square.width() / aspect) } else { vec2(square.height() * aspect, square.height()) };
+    let r = Rect::from_center_size(square.center(), size);
+    ui.painter().image(tex, r, uv, Color32::WHITE);
+    Some(r)
+}
+
+/// Snapped to the pixel grid, so the edges of a gradient fill (which egui can't smooth) are crisp.
+fn snap(v: f32) -> f32 {
+    (v * PPP).round() / PPP
+}
+
+/// A convex outline filled with a colour that changes across it (`colour` at each corner).
+/// Under it, the outline in `edge` with egui's smoothing, so its edges blend like the rest.
+fn gradient(ui: &Ui, pts: Vec<Pos2>, edge: Color32, colour: impl Fn(Pos2) -> Color32) {
+    let mut mesh = egui::epaint::Mesh::default();
+    for &p in &pts {
+        mesh.colored_vertex(p, colour(p));
+    }
+    for i in 1..pts.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    ui.painter().add(Shape::convex_polygon(pts, edge, Stroke::NONE));
+    ui.painter().add(Shape::mesh(mesh));
+}
+
+/// Points round a quarter circle about `c` from `from` to `to` (radians).
+fn arc(c: Pos2, r: f32, from: f32, to: f32) -> impl Iterator<Item = Pos2> {
+    (0..=6).map(move |k| {
+        let a = from + (to - from) * k as f32 / 6.0;
+        c + r * vec2(a.cos(), a.sin())
+    })
+}
+
+/// STP's column: rounded top corners, deeper at the base (`_tint` -0.35) and the colour at the top.
+fn column(ui: &Ui, x0: f32, x1: f32, top: f32, base: f32, colour: Color32) {
+    let (x0, x1) = (snap(x0), snap(x1));
+    if base - top < 0.5 {
+        return;
+    }
+    let r = pt(2.0).min((x1 - x0) / 2.0).min(base - top);
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut pts = vec![pos2(x0, base), pos2(x1, base)];
+    pts.extend(arc(pos2(x1 - r, top + r), r, 0.0, -FRAC_PI_2));
+    pts.extend(arc(pos2(x0 + r, top + r), r, -FRAC_PI_2, -PI));
+    let (hi, lo) = (tint(colour, 0.02), tint(colour, -0.35));
+    gradient(ui, pts, theme::mix(hi, lo, 0.5), move |p| theme::mix(hi, lo, ((p.y - top) / (base - top)).clamp(0.0, 1.0)));
+}
+
+/// [`column`] lying down: from `x0` to `x1`, the colour at its rounded right end.
+fn bar(ui: &Ui, x0: f32, x1: f32, top: f32, bottom: f32, colour: Color32) {
+    let (top, bottom) = (snap(top), snap(bottom));
+    if x1 - x0 < 0.5 {
+        return;
+    }
+    let r = pt(2.0).min((bottom - top) / 2.0).min(x1 - x0);
+    use std::f32::consts::FRAC_PI_2;
+    let mut pts = vec![pos2(x0, bottom), pos2(x0, top)];
+    pts.extend(arc(pos2(x1 - r, top + r), r, -FRAC_PI_2, 0.0));
+    pts.extend(arc(pos2(x1 - r, bottom - r), r, 0.0, FRAC_PI_2));
+    let (hi, lo) = (tint(colour, 0.02), tint(colour, -0.35));
+    gradient(ui, pts, theme::mix(hi, lo, 0.5), move |p| theme::mix(lo, hi, ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0)));
+}
+
+/// A faint track behind a [`bar`], as long as 100%.
+fn track(ui: &Ui, r: Rect) {
+    ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), snap(r.top())), pos2(r.right(), snap(r.bottom()))), pt(2.0), Color32::from_white_alpha(10));
+}
+
+/// STP's 95% interval whisker: a thin line with caps, `cap` long, from `a` to `b`.
+fn whisker(ui: &Ui, a: Pos2, b: Pos2, cap: f32) {
+    let s = Stroke::new(pt(1.6), theme::alpha(theme::TEXT, 0.75));
+    let p = ui.painter();
+    p.line_segment([a, b], s);
+    let across = if (a.x - b.x).abs() < 0.01 { vec2(cap / 2.0, 0.0) } else { vec2(0.0, cap / 2.0) };
+    for e in [a, b] {
+        p.line_segment([e - across, e + across], s);
     }
 }
 
-/// The STP card with its header, and the room under it for `body`.
-struct Header<'a> {
-    title: &'a str,
-    subtitle: String,
-    /// Top right: a small label over a big number, in a colour.
-    headline: Option<(String, String, Color32)>,
-    /// A picture beside the headline.
-    hero: Option<String>,
+/// STP's even-odds line: dashed, from `a` to `b`.
+fn dashed(ui: &Ui, a: Pos2, b: Pos2) {
+    let len = (b - a).length();
+    let dir = (b - a) / len.max(0.01);
+    let (on, off) = (pt(4.0), pt(4.0));
+    let s = Stroke::new(pt(1.0), Color32::from_white_alpha((0.28 * 255.0) as u8));
+    let mut t = 0.0;
+    while t < len {
+        ui.painter().line_segment([a + dir * t, a + dir * (t + on).min(len)], s);
+        t += on + off;
+    }
 }
 
-fn page(ui: &mut Ui, h: Header, body: impl FnOnce(&mut Ui)) {
-    let card = ui.max_rect().shrink(MARGIN);
-    ui.painter().extend(theme::card_shapes(card, 34.0));
-    let p = ui.painter();
-    let left = card.left() + PAD;
-    let right = card.right() - PAD;
-    let title = p.text(pos2(left, card.top() + 26.0), Align2::LEFT_TOP, h.title, theme::bold(38.0), theme::TEXT);
-    p.text(pos2(left, title.bottom() + 4.0), Align2::LEFT_TOP, &h.subtitle, FontId::proportional(16.0), theme::MUTED);
-    if let Some((label, value, colour)) = &h.headline {
-        let v = ui.fonts_mut(|f| f.layout_no_wrap(value.clone(), theme::bold(44.0), *colour));
-        let l = ui.fonts_mut(|f| f.layout_job(tracked(label, 12.0, theme::MUTED)));
-        let vx = right - v.size().x;
-        p.galley(pos2(right - l.size().x, card.top() + 26.0), l, theme::MUTED);
-        p.galley(pos2(vx, card.top() + 42.0), v.clone(), *colour);
-        if let Some(s) = &h.hero {
-            let side = 96.0;
-            picture(ui, s, Rect::from_min_size(pos2(vx - side - 8.0, card.top() + 14.0), vec2(side, side)), 1.0);
+/// A rule across `x0`..`x1` at `y`, as STP's header and footer rules.
+fn rule(ui: &Ui, x0: f32, x1: f32, y: f32) {
+    ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(pt(0.9), Color32::from_white_alpha((RULE * 255.0) as u8)));
+}
+
+/// "93%" when whole, else "92.8%", as STP labels its bars.
+fn pct(v: f64) -> String {
+    let v = v * 100.0;
+    if (v - v.round()).abs() < 0.05 { format!("{v:.0}%") } else { format!("{v:.1}%") }
+}
+
+/// A fill whose opacity fades across `r` from `from` (left) to `to` (right) of `alpha`: STP's
+/// `fade=('horizontal', from, to)`.
+fn faded(ui: &Ui, pts: Vec<Pos2>, r: Rect, colour: Color32, alpha: f32, from: f32, to: f32) {
+    let mut mesh = egui::epaint::Mesh::default();
+    for &p in &pts {
+        let t = ((p.x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0);
+        mesh.colored_vertex(p, theme::alpha(colour, (alpha * (from + (to - from) * t)).clamp(0.0, 1.0)));
+    }
+    for i in 1..pts.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    ui.painter().add(Shape::mesh(mesh));
+}
+
+fn corners(r: Rect) -> Vec<Pos2> {
+    vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
+}
+
+/// STP's table header: a soft band with the panel's cut corner (stronger at its foot) and a rule under it.
+fn table_head(ui: &Ui, r: Rect) {
+    let pts = theme::cut_rect(r, pt(10.0), pt(3.0));
+    let mut mesh = egui::epaint::Mesh::default();
+    for &p in &pts {
+        let t = ((p.y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0);
+        mesh.colored_vertex(p, Color32::from_white_alpha((0.07 * (0.45 + 0.55 * t) * 255.0) as u8));
+    }
+    for i in 1..pts.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    ui.painter().add(Shape::mesh(mesh));
+    ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), snap(r.bottom())), pos2(r.right(), snap(r.bottom()) + 1.0)), 0.0, Color32::from_white_alpha((0.3 * 255.0) as u8));
+}
+
+/// STP's table row stripe: a faint white wash fading to the right.
+fn stripe(ui: &Ui, r: Rect) {
+    faded(ui, corners(r), r, Color32::WHITE, 0.045, 1.2, 0.5);
+}
+
+/// STP's highlighted row: tinted with `c`, fading to the right, with a bar of `c` in its left margin.
+fn highlight(ui: &Ui, r: Rect, c: Color32) {
+    faded(ui, corners(r), r, c, 0.1, 1.0, 0.35);
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(snap(pt(2.4)), r.height())), 0.0, c);
+}
+
+/// STP's plate (pointed ends, like the frontend's Ability plate) with `text` centred at `c`:
+/// `colour` faded to the right, the text in `fg`. `alpha` 1 is a solid plate.
+fn plate_at(ui: &Ui, c: Pos2, text: &str, size: f32, fg: Color32, colour: Color32, alpha: f32) -> Rect {
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::bold(size), fg));
+    let h = g.size().y + 6.0;
+    let rect = Rect::from_center_size(c, vec2((g.size().x + h * 0.9 + 6.0).max(h * 1.4), h));
+    if alpha >= 1.0 {
+        ui.painter().add(Shape::convex_polygon(theme::hex(rect, h * 0.3), colour, Stroke::NONE));
+    } else {
+        faded(ui, theme::hex(rect, h * 0.3), rect, colour, alpha, 1.0, 0.45);
+    }
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    rect
+}
+
+/// The place plates of STP's rankings: gold, silver and bronze, then plain.
+fn medal(k: usize) -> (Color32, Color32) {
+    match k {
+        0 => (theme::INK, theme::GOLD),
+        1 => (theme::INK, theme::SILVER),
+        2 => (theme::INK, theme::BRONZE),
+        _ => (theme::TEXT, theme::RAISED),
+    }
+}
+
+/// A solid tag with `text` whose left edge is at `at`'s x, centred on its y.
+fn tag_at(ui: &Ui, at: Pos2, text: &str, size: f32, colour: Color32) -> Rect {
+    let ink = theme::ink_on(colour);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::bold(size), ink));
+    let rect = Rect::from_min_size(pos2(at.x, at.y - (g.size().y + 4.0) / 2.0), g.size() + vec2(16.0, 4.0));
+    ui.painter().add(Shape::convex_polygon(theme::slanted(rect, 4.0), colour, Stroke::NONE));
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
+    rect
+}
+
+/// A small heading inside a graphic: the title, a note on the right, a rule under them.
+/// The y under the rule.
+fn section(ui: &Ui, x0: f32, x1: f32, top: f32, title: &str, note: &str) -> f32 {
+    let base = top + 17.0;
+    let t = text(ui, x0, base, Align::Min, title, theme::bold(19.0), theme::TEXT);
+    if !note.is_empty() {
+        tracked_at(ui, x1, base, Align::Max, note, 12.0, theme::MUTED, x1 - t.right() - 20.0);
+    }
+    rule(ui, x0, x1, base + 9.0);
+    base + 9.0
+}
+
+// -------------------------------------------------------------------------------------------------
+// The card
+
+/// STP's card (`_save_card`) as a picture `w` x `h` pixels, at `k` times the 1080p canvas: the
+/// frontend panel outline (a big cut on the top-left corner, small cuts on the others), lighter
+/// at the top, 88% opaque, faint glows of the run colour in two corners, a solid strip of it
+/// along the top that wraps round the cut, light bleeding down from that strip, and a double
+/// frame: a hairline edge and a fainter line inside it, both brighter at the top.
+fn card_image(w: usize, h: usize, k: f32, colour: Color32) -> egui::ColorImage {
+    // modern_graphics.py's sizes, halved onto the canvas: the cut (0.3 inch x STP_CUT 1.4), the
+    // small cuts (x STP_SMALL_CUT 0.22), the strip (pad / 11), the hairline (pad / 40), the frame
+    // (pad x STP_FRAME 0.16), the pad (0.3 inch at 300 dpi).
+    let (cut, small, strip, hair, frame, pad) = (63.0 * k, 10.0 * k, 4.0 * k, 1.0 * k, 7.0 * k, 45.0 * k);
+    const ALPHA: f32 = 0.88; // CARD_ALPHA
+    const GLOW: f32 = 0.13;
+    let s2 = std::f32::consts::SQRT_2;
+    let rgb = |c: Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
+    let (top, bottom, acc) = (rgb(theme::PANEL2), rgb(theme::PANEL), rgb(colour));
+    let (wf, hf) = (w as f32, h as f32);
+    let reach = 0.9 * wf.min(hf);
+    let mut out = vec![0u8; w * h * 4];
+    for j in 0..h {
+        let y = j as f32 + 0.5;
+        let ty = y / hf;
+        for i in 0..w {
+            let x = i as f32 + 0.5;
+            // How far inside the outline, smoothing its edges over a pixel.
+            let d = [x, y, wf - x, hf - y, (x + y - cut) / s2, (wf - x + y - small) / s2, (wf - x + hf - y - small) / s2, (x + hf - y - small) / s2].into_iter().fold(f32::MAX, f32::min);
+            let cover = |inset: f32| (d - inset + 0.5).clamp(0.0, 1.0);
+            let shape = cover(0.0);
+            if shape <= 0.0 {
+                continue;
+            }
+            let mut c = [0.0f32; 3];
+            for n in 0..3 {
+                c[n] = top[n] + (bottom[n] - top[n]) * ty;
+            }
+            let towards = |c: &mut [f32; 3], a: f32| {
+                for n in 0..3 {
+                    c[n] += (acc[n] - c[n]) * a;
+                }
+            };
+            for (dist, strength) in [((x * x + y * y).sqrt(), GLOW), (((wf - x).powi(2) + (hf - y).powi(2)).sqrt(), GLOW * 0.7)] {
+                towards(&mut c, strength * (1.0 - dist / reach).max(0.0).powi(2));
+            }
+            towards(&mut c, 0.16 * (-(y - strip).max(0.0) / (pad * 0.55)).exp());
+            let band = (strip - y + 0.5).clamp(0.0, 1.0).max(((cut + 2.4 * strip * s2 - x - y) / s2 + 0.5).clamp(0.0, 1.0));
+            towards(&mut c, band);
+            let a = shape * (ALPHA + (1.0 - ALPHA) * band);
+            // (The reference's lines are drawn at twice the size and shrunk, which softens the
+            // outer one a little and spreads the inner one: 0.75 and 0.55 match them.)
+            let ring = (0.75 * (shape - cover(hair)) + 0.55 * (cover(frame) - cover(frame + hair))).max(0.0) * (1.0 - band) * (0.17 - 0.12 * ty);
+            let over = ring + a * (1.0 - ring);
+            let px = &mut out[(j * w + i) * 4..][..4];
+            for n in 0..3 {
+                px[n] = ((255.0 * ring + c[n] * a * (1.0 - ring)) / over.max(1e-6)).round().clamp(0.0, 255.0) as u8;
+            }
+            px[3] = (over * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
-    let room = Rect::from_min_max(pos2(left, card.top() + HEADER_H), pos2(right, card.bottom() - FOOTER_H));
+    egui::ColorImage::from_rgba_unmultiplied([w, h], &out)
+}
+
+/// Paint the STP card into `r`, in the run colour.
+fn card(ui: &Ui, r: Rect) {
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let (w, h) = ((r.width() * ppp).round() as usize, (r.height() * ppp).round() as usize);
+    let colour = theme::accent();
+    let id = egui::Id::new(("stp-card", w, h, colour));
+    let tex = ctx.data_mut(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let t = ctx.load_texture("stp-card", card_image(w, h, ppp / PPP, colour), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+/// What goes round a graphic's body.
+struct Header<'a> {
+    title: &'a str,
+    /// Above the title, letter spaced: what the graphic is of ("Nidoking L65 vs Champion Blue").
+    kicker: String,
+    /// Top right: a small label over a big number, in a colour.
+    headline: Option<(String, String, Color32)>,
+    /// A picture left of the headline.
+    hero: Option<String>,
+    /// Under the rule at the bottom: what is measured and how to read it.
+    note: String,
+}
+
+/// The card, the header over a rule (STP's `_stp_header`), the footer (`_stp_footer`), and the
+/// room between them for `body`.
+fn page(ui: &mut Ui, h: Header, body: impl FnOnce(&mut Ui)) {
+    let c = ui.max_rect().shrink(MARGIN);
+    card(ui, c);
+    let (left, right) = (c.left() + PAD, c.right() - PAD);
+    let (kicker_y, title_y) = (c.top() + KICKER_BASE, c.top() + TITLE_BASE);
+    let mut hero_left = right;
+    if let Some((label, value, colour)) = &h.headline {
+        let v = text(ui, right, title_y, Align::Max, value.as_str(), theme::bold(pt(30.0)), *colour);
+        let l = tracked_at(ui, right, kicker_y, Align::Max, label, pt(12.0), theme::MUTED, right - left - 400.0);
+        hero_left = v.left().min(l.left());
+        if let Some(s) = &h.hero {
+            // Left of the label and number, centred on the two of them.
+            let side = pt(46.0);
+            let cy = (title_y + kicker_y - pt(9.0)) / 2.0;
+            if let Some(r) = picture(ui, s, Rect::from_center_size(pos2(hero_left - pt(14.0) - side / 2.0, cy), vec2(side, side))) {
+                hero_left = r.left();
+            }
+        }
+    }
+    let t = fit(ui, h.title, theme::bold(pt(25.0)), theme::TEXT, hero_left - left - 30.0);
+    put(ui, left, title_y, Align::Min, t, 0.0);
+    if !h.kicker.is_empty() {
+        tracked_at(ui, left + 1.0, kicker_y, Align::Min, &h.kicker, pt(12.0), KICKER, hero_left - left - 30.0);
+    }
+    rule(ui, left, right, c.top() + RULE_Y);
+    if !h.note.is_empty() {
+        rule(ui, left, right, c.bottom() - FOOTER_RULE);
+        let g = fit(ui, &h.note, reg(pt(13.5)), theme::MUTED, right - left);
+        put(ui, left, c.bottom() - NOTE_BASE, Align::Min, g, 0.0);
+    }
+    let room = Rect::from_min_max(pos2(left, c.top() + BODY_TOP), pos2(right, c.bottom() - BODY_BOTTOM));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
-    child.set_clip_rect(card);
+    child.set_clip_rect(c);
     body(&mut child);
+}
+
+/// " · " between the parts that aren't empty.
+fn joined<const N: usize>(parts: [&str; N]) -> String {
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// A move chip: a slanted plate tinted with the move's type, a bar of the type's colour on its
@@ -310,12 +678,13 @@ fn move_chip(ui: &Ui, at: Pos2, m: &Move, height: f32, size: f32, sub: Option<&s
     let label = if m.best { "Best move".to_string() } else { name(&m.name) };
     let g = ui.fonts_mut(|f| f.layout_no_wrap(label, theme::bold(size), theme::TEXT));
     let sub_text = sub.map(str::to_owned).unwrap_or_else(|| if m.best { "picked each turn".into() } else { m.detail() });
-    let sg = ui.fonts_mut(|f| f.layout_no_wrap(sub_text.clone(), FontId::proportional(size * 0.68), theme::MUTED));
+    let sg = ui.fonts_mut(|f| f.layout_no_wrap(sub_text.clone(), reg(size * 0.68), theme::MUTED));
     let two = !sub_text.is_empty() && height >= size * 2.2;
     let w = g.size().x.max(if two { sg.size().x } else { 0.0 }) + 30.0;
     let rect = Rect::from_min_size(at, vec2(w, height));
     let p = ui.painter();
-    p.add(Shape::convex_polygon(theme::slanted(rect, 7.0), theme::mix(theme::PANEL, c, 0.22), Stroke::new(1.0, theme::alpha(c, 0.55))));
+    faded(ui, theme::slanted(rect, 7.0), rect, c, 0.3, 1.0, 0.45);
+    p.add(Shape::closed_line(theme::slanted(rect, 7.0), Stroke::new(1.0, theme::alpha(c, 0.4))));
     p.add(Shape::convex_polygon(theme::slanted(Rect::from_min_size(rect.min, vec2(12.0, height)), 7.0), c, Stroke::NONE));
     let x = rect.left() + 18.0;
     if two {
@@ -333,48 +702,6 @@ fn arrow(ui: &Ui, tip: Pos2, colour: Color32) {
     let p = ui.painter();
     p.line_segment([tip - vec2(11.0, 0.0), tip - vec2(2.0, 0.0)], Stroke::new(2.0, colour));
     p.add(Shape::convex_polygon(vec![tip, tip + vec2(-6.0, -5.0), tip + vec2(-6.0, 5.0)], colour, Stroke::NONE));
-}
-
-/// A hex plate with `text`, centred at `c`.
-fn plate_at(ui: &Ui, c: Pos2, text: &str, size: f32, fg: Color32, bg: Color32) -> Rect {
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::bold(size), fg));
-    let h = g.size().y + 6.0;
-    let rect = Rect::from_center_size(c, vec2((g.size().x + h * 0.9 + 6.0).max(h * 1.4), h));
-    ui.painter().add(Shape::convex_polygon(theme::hex(rect, h * 0.3), bg, Stroke::NONE));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
-    rect
-}
-
-/// A solid tag with `text` whose left edge is at `at`'s x, centred on its y.
-fn tag_at(ui: &Ui, at: Pos2, text: &str, size: f32, colour: Color32) -> Rect {
-    let ink = theme::ink_on(colour);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::bold(size), ink));
-    let rect = Rect::from_min_size(pos2(at.x, at.y - (g.size().y + 4.0) / 2.0), g.size() + vec2(16.0, 4.0));
-    ui.painter().add(Shape::convex_polygon(theme::slanted(rect, 4.0), colour, Stroke::NONE));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
-    rect
-}
-
-/// A bar from `track.left()`, `frac` of the track long, graded from a lighter `colour` on top.
-fn bar(ui: &Ui, track: Rect, frac: f32, colour: Color32) -> Rect {
-    ui.painter().add(Shape::convex_polygon(theme::slanted(track, 3.0), Color32::from_white_alpha(12), Stroke::NONE));
-    let fill = Rect::from_min_size(track.min, vec2((track.width() * frac.clamp(0.0, 1.0)).max(3.0), track.height()));
-    let top = theme::lighten(colour, 0.25);
-    let mut mesh = egui::epaint::Mesh::default();
-    for (pos, c) in [(fill.left_top(), top), (fill.right_top(), top), (fill.right_bottom(), colour), (fill.left_bottom(), colour)] {
-        mesh.colored_vertex(pos, c);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    ui.painter().add(Shape::mesh(mesh));
-    fill
-}
-
-/// Text that stops with "…" before `width`.
-fn fit(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, colour));
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
-    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 fn stat_labels(one_special: bool) -> Vec<(&'static str, usize)> {
@@ -395,6 +722,16 @@ fn speed_colour(me: u16, foe: u16) -> Color32 {
     }
 }
 
+/// A quiet panel inside the card: STP's tile, the frontend panel outline with a faint frame.
+fn tile(ui: &Ui, r: Rect) {
+    let pts = theme::cut_rect(r, 12.0, 3.0);
+    gradient(ui, pts.clone(), theme::alpha(theme::PANEL2, 0.0), move |p| {
+        let t = ((p.y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0);
+        theme::alpha(theme::mix(theme::PANEL2, theme::PANEL, t), 0.75)
+    });
+    ui.painter().add(Shape::closed_line(pts, Stroke::new(1.0, Color32::from_white_alpha(16))));
+}
+
 // -------------------------------------------------------------------------------------------------
 // The graphics
 
@@ -404,107 +741,117 @@ pub fn setup(ui: &mut Ui, s: &Setup) {
     let faster = s.foes.iter().filter(|f| f.stats[2] > s.me.stats[2]).count();
     let header = Header {
         title: "Battle Setup",
-        subtitle: [s.battle(), s.game.clone(), s.badges.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
+        kicker: joined([&s.battle(), &s.game, &s.badges]),
         headline: Some(("Faster than you".into(), format!("{faster} of {}", s.foes.len()), if faster == 0 { theme::GOOD } else { theme::BAD })),
         hero: None,
+        note: "The enemy team in the order it comes out · speed tags: red moves before you, green after".into(),
     };
     page(ui, header, |ui| {
         let room = ui.max_rect();
         let a = theme::accent();
-        // Your Pokémon on the left.
-        let left = Rect::from_min_size(room.min, vec2(410.0, room.height()));
         let p = ui.painter().clone();
-        p.extend(theme::tile_shapes(left));
-        let pic = Rect::from_min_size(left.min + vec2(10.0, 4.0), vec2(150.0, 150.0));
-        p.circle_filled(pic.center(), 58.0, theme::alpha(a, 0.14));
-        picture(ui, &s.me.species, pic, 1.0);
-        let x = pic.right() + 8.0;
-        p.galley(pos2(x, left.top() + 18.0), ui.fonts_mut(|f| f.layout_job(tracked("Your Pokémon", 11.0, theme::MUTED))), theme::MUTED);
-        let n = p.text(pos2(x, left.top() + 36.0), Align2::LEFT_TOP, name(&s.me.species), theme::bold(32.0), a);
+        // Your Pokémon on the left.
+        let left = Rect::from_min_size(room.min, vec2(400.0, room.height()));
+        tile(ui, left);
+        let pic = Rect::from_min_size(left.min + vec2(14.0, 14.0), vec2(108.0, 108.0));
+        p.circle_filled(pic.center(), 50.0, theme::alpha(a, 0.14));
+        picture(ui, &s.me.species, pic.shrink(4.0));
+        let x = pic.right() + 14.0;
+        tracked_at(ui, x, left.top() + 32.0, Align::Min, "Your Pokémon", 11.0, theme::MUTED, 300.0);
+        let n = text(ui, x, left.top() + 66.0, Align::Min, name(&s.me.species), theme::bold(30.0), a);
         let mut line = format!("L{}", s.me.level);
         if !s.me.item.is_empty() && s.me.item != "no item" {
             line += &format!(" · {}", name(&s.me.item));
         }
-        let l = p.text(pos2(x, n.bottom() + 2.0), Align2::LEFT_TOP, line, FontId::proportional(16.0), theme::TEXT2);
-        p.text(pos2(x, l.bottom() + 4.0), Align2::LEFT_TOP, format!("{}/{} HP", s.me.hp, s.me.max_hp), FontId::proportional(14.0), theme::MUTED);
+        let l = text(ui, x, n.bottom() + 16.0, Align::Min, line, reg(16.0), theme::TEXT2);
+        text(ui, x, l.bottom() + 16.0, Align::Min, format!("{}/{} HP", s.me.hp, s.me.max_hp), reg(14.0), theme::MUTED);
         // Stats: each bar against the highest of that stat in the battle.
-        let mut y = pic.bottom() + 12.0;
+        let mut y = pic.bottom() + 14.0;
         for (label, i) in stat_labels(s.one_special) {
             let top = std::iter::once(&s.me).chain(&s.foes).map(|m| stat(m, i)).max().unwrap_or(1).max(1);
             let mine = stat(&s.me, i);
-            p.text(pos2(left.left() + 18.0, y + 9.0), Align2::LEFT_CENTER, label.to_uppercase(), theme::bold(12.0), theme::MUTED);
-            bar(ui, Rect::from_min_size(pos2(left.left() + 64.0, y + 3.0), vec2(250.0, 12.0)), mine as f32 / top as f32, a);
-            p.text(pos2(left.right() - 18.0, y + 9.0), Align2::RIGHT_CENTER, mine.to_string(), theme::bold(18.0), theme::TEXT);
-            y += 25.0;
+            let cy = y + 9.0;
+            text(ui, left.left() + 18.0, cy + 4.5, Align::Min, label.to_uppercase(), theme::bold(12.0), theme::MUTED);
+            let t = Rect::from_min_size(pos2(left.left() + 64.0, cy - 6.0), vec2(250.0, 12.0));
+            track(ui, t);
+            bar(ui, t.left(), t.left() + t.width() * mine as f32 / top as f32, t.top(), t.bottom(), a);
+            text(ui, left.right() - 18.0, cy + 6.0, Align::Max, mine.to_string(), theme::bold(18.0), theme::TEXT);
+            y += 24.0;
         }
         // Moves, two by two.
-        y += 6.0;
+        y += 8.0;
+        let chip_h = ((left.bottom() - 12.0 - y - 8.0) / 2.0).min(46.0);
         for (k, m) in s.me.moves.iter().enumerate() {
-            let at = pos2(left.left() + 16.0 + (k % 2) as f32 * 192.0, y + (k / 2) as f32 * 52.0);
-            move_chip(ui, at, m, 46.0, 15.0, None);
+            let at = pos2(left.left() + 16.0 + (k % 2) as f32 * 188.0, y + (k / 2) as f32 * (chip_h + 8.0));
+            move_chip(ui, at, m, chip_h, 15.0, None);
         }
 
         // The enemy team on the right, in send-out order.
-        let right = Rect::from_min_max(pos2(left.right() + 22.0, room.top()), room.max);
-        let vs = plate_at(ui, pos2(right.left() + 26.0, right.top() + 16.0), "VS", 16.0, theme::TEXT, theme::RAISED);
-        let t = p.text(pos2(vs.right() + 12.0, vs.center().y), Align2::LEFT_CENTER, &s.trainer, theme::bold(26.0), theme::TEXT);
-        p.galley(pos2(t.right() + 14.0, vs.center().y - 7.0), ui.fonts_mut(|f| f.layout_job(tracked("in the order they come out", 11.0, theme::MUTED))), theme::MUTED);
-        let grid = Rect::from_min_max(pos2(right.left(), right.top() + 42.0), right.max);
+        let right = Rect::from_min_max(pos2(left.right() + 20.0, room.top()), room.max);
+        let vs = plate_at(ui, pos2(right.left() + 24.0, right.top() + 14.0), "VS", 15.0, theme::TEXT, theme::RAISED, 1.0);
+        let t = text(ui, vs.right() + 12.0, vs.center().y + 9.0, Align::Min, s.trainer.as_str(), theme::bold(25.0), theme::TEXT);
+        tracked_at(ui, t.right() + 14.0, vs.center().y + 5.0, Align::Min, "in the order they come out", 11.0, theme::MUTED, right.right() - t.right() - 14.0);
+        let grid = Rect::from_min_max(pos2(right.left(), right.top() + 36.0), right.max);
         let cols = 2;
         let rows = s.foes.len().div_ceil(cols).max(1);
-        let gap = 12.0;
+        let gap = 10.0;
         let cw = (grid.width() - gap) / 2.0;
-        let ch = ((grid.height() - gap * (rows as f32 - 1.0)) / rows as f32).min(170.0);
+        let ch = ((grid.height() - gap * (rows as f32 - 1.0)) / rows as f32).min(150.0);
         for (k, f) in s.foes.iter().enumerate() {
             let cell = Rect::from_min_size(grid.min + vec2((k % cols) as f32 * (cw + gap), (k / cols) as f32 * (ch + gap)), vec2(cw, ch));
-            p.extend(theme::tile_shapes(cell));
+            tile(ui, cell);
             let num = if f.order_known { (k + 1).to_string() } else { "?".into() };
-            plate_at(ui, cell.left_top() + vec2(26.0, 20.0), &num, 15.0, theme::INK, if f.order_known { a } else { theme::MUTED });
-            let side = (ch - 34.0).min(92.0);
-            picture(ui, &f.species, Rect::from_min_size(cell.left_top() + vec2(6.0, 34.0), vec2(side, side)), 1.0);
-            let x = cell.left() + side + 16.0;
-            let n = p.text(pos2(x, cell.top() + 10.0), Align2::LEFT_TOP, name(&f.species), theme::bold(21.0), theme::TEXT);
-            p.text(pos2(n.right() + 8.0, n.center().y + 1.0), Align2::LEFT_CENTER, format!("#{}", f.slot), FontId::proportional(12.0), theme::FAINT);
-            let info = p.text(pos2(x, n.bottom() + 1.0), Align2::LEFT_TOP, format!("L{} · {} HP", f.level, f.max_hp), FontId::proportional(14.0), theme::TEXT2);
+            plate_at(ui, cell.left_top() + vec2(24.0, 18.0), &num, 14.0, theme::INK, if f.order_known { a } else { theme::MUTED }, 1.0);
+            let side = (ch - 40.0).min(80.0);
+            picture(ui, &f.species, Rect::from_min_size(cell.left_top() + vec2(12.0, 34.0), vec2(side, side)));
+            let x = cell.left() + side + 24.0;
+            let n = text(ui, x, cell.top() + 28.0, Align::Min, name(&f.species), theme::bold(20.0), theme::TEXT);
+            text(ui, n.right() + 8.0, cell.top() + 28.0, Align::Min, format!("#{}", f.slot), reg(12.0), theme::FAINT);
+            let info = text(ui, x, n.bottom() + 15.0, Align::Min, format!("L{} · {} HP", f.level, f.max_hp), reg(14.0), theme::TEXT2);
             let sp = f.stats[2];
             tag_at(ui, pos2(info.right() + 10.0, info.center().y), &format!("Spe {sp}"), 12.5, speed_colour(s.me.stats[2], sp));
             // Its moves, small, two by two.
             let my = info.bottom() + 8.0;
             let mw = (cell.right() - x - 10.0) / 2.0;
+            let mh = ((cell.bottom() - 8.0 - my - 4.0) / 2.0).clamp(14.0, 20.0);
             for (j, m) in f.moves.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(x + (j % 2) as f32 * mw, my + (j / 2) as f32 * 24.0), vec2(mw - 6.0, 20.0));
-                p.add(Shape::convex_polygon(theme::slanted(r, 4.0), theme::mix(theme::PANEL, type_colour(&m.kind), 0.25), Stroke::NONE));
-                p.add(Shape::convex_polygon(theme::slanted(Rect::from_min_size(r.min, vec2(7.0, r.height())), 4.0), type_colour(&m.kind), Stroke::NONE));
-                p.galley(pos2(r.left() + 12.0, r.center().y - 7.5), fit(ui, &name(&m.name), FontId::proportional(13.0), theme::TEXT, r.width() - 16.0), theme::TEXT);
+                let r = Rect::from_min_size(pos2(x + (j % 2) as f32 * mw, my + (j / 2) as f32 * (mh + 4.0)), vec2(mw - 6.0, mh));
+                let c = type_colour(&m.kind);
+                faded(ui, theme::slanted(r, 4.0), r, c, 0.3, 1.0, 0.45);
+                p.add(Shape::convex_polygon(theme::slanted(Rect::from_min_size(r.min, vec2(7.0, r.height())), 4.0), c, Stroke::NONE));
+                let g = fit(ui, &name(&m.name), reg(13.0), theme::TEXT, r.width() - 16.0);
+                p.galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, theme::TEXT);
             }
         }
     });
 }
 
-/// Every Pokémon's stats side by side: yours on top in the run colour, then the enemy team in
-/// send-out order, each value bright where it beats yours, dim where it doesn't, and the speed
-/// gap as a plate (red: it moves first).
+/// Every Pokémon's stats side by side, as an STP table: yours on top in the run colour, then the
+/// enemy team in send-out order, each value bright where it beats yours, dim where it doesn't,
+/// and the speed gap as a plate (red: it moves first).
 pub fn stat_sheet(ui: &mut Ui, s: &Setup) {
-    let header = Header { title: "Stat Sheet", subtitle: [s.battle(), s.game.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), headline: Some(("Your speed".into(), s.me.stats[2].to_string(), theme::accent())), hero: Some(s.me.species.clone()) };
+    let header = Header {
+        title: "Stat Sheet",
+        kicker: joined([&s.battle(), &s.game]),
+        headline: Some(("Your speed".into(), s.me.stats[2].to_string(), theme::accent())),
+        hero: Some(s.me.species.clone()),
+        note: "Enemy stats bright where they beat yours · speed gap: red moves before you, green after".into(),
+    };
     page(ui, header, |ui| {
         let room = ui.max_rect();
-        let p = ui.painter().clone();
         let stats = stat_labels(s.one_special);
         // Columns: picture, name, level, the stats, the speed gap.
         let name_w = 250.0;
         let col0 = room.left() + 70.0 + name_w;
-        let gap_w = 120.0;
+        let gap_w = 130.0;
         let sw = (room.right() - col0 - 70.0 - gap_w) / stats.len() as f32;
         let x_level = col0 + 35.0;
         let x_stat = |k: usize| col0 + 70.0 + sw * (k as f32 + 0.5);
         let x_gap = room.right() - gap_w / 2.0;
-        // Header row on a lighter strip, as the STP tables.
-        let head = Rect::from_min_size(room.min, vec2(room.width(), 32.0));
-        p.rect_filled(head, 0.0, Color32::from_white_alpha(10));
-        p.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, theme::BORDER2));
+        let head = Rect::from_min_size(room.min, vec2(room.width(), 30.0));
+        table_head(ui, head);
         let cap = |x: f32, t: &str, c: Color32| {
-            let g = ui.fonts_mut(|f| f.layout_job(tracked(t, 12.0, c)));
-            p.galley(pos2(x - g.size().x / 2.0, head.center().y - g.size().y / 2.0), g, c);
+            tracked_at(ui, x, head.center().y + 4.5, Align::Center, t, 12.0, c, 200.0);
         };
         cap(room.left() + 70.0 + 46.0, "Pokémon", theme::MUTED);
         cap(x_level, "Lv", theme::MUTED);
@@ -513,23 +860,23 @@ pub fn stat_sheet(ui: &mut Ui, s: &Setup) {
         }
         cap(x_gap, "Speed gap", theme::MUTED);
         let n = s.foes.len() + 1;
-        let rh = ((room.height() - 40.0) / n as f32).min(80.0);
+        let top = head.bottom() + 6.0;
+        let rh = ((room.bottom() - top) / n as f32).min(72.0);
         for (r, m) in std::iter::once(&s.me).chain(&s.foes).enumerate() {
-            let row = Rect::from_min_size(pos2(room.left(), head.bottom() + 6.0 + r as f32 * rh), vec2(room.width(), rh - 4.0));
+            let row = Rect::from_min_size(pos2(room.left(), top + r as f32 * rh), vec2(room.width(), rh - 4.0));
             let me = r == 0;
             if me {
-                p.rect_filled(row, 0.0, theme::alpha(theme::accent(), 0.12));
-                p.rect_filled(Rect::from_min_size(row.min, vec2(4.0, row.height())), 0.0, theme::accent());
+                highlight(ui, row, theme::accent());
             } else if r % 2 == 0 {
-                p.rect_filled(row, 0.0, Color32::from_white_alpha(6));
+                stripe(ui, row);
             }
-            let side = (rh - 4.0).min(72.0);
-            picture(ui, &m.species, Rect::from_center_size(pos2(row.left() + 40.0, row.center().y), vec2(side, side)), 1.0);
-            let label = if me { name(&m.species) } else { format!("{}", name(&m.species)) };
-            let nm = p.text(pos2(row.left() + 80.0, row.center().y), Align2::LEFT_CENTER, label, theme::bold(22.0), if me { theme::accent() } else { theme::TEXT });
+            let cy = row.center().y;
+            let side = (rh - 10.0).min(58.0);
+            picture(ui, &m.species, Rect::from_center_size(pos2(row.left() + 42.0, cy), vec2(side, side)));
+            let nm = text(ui, row.left() + 82.0, cy + 7.5, Align::Min, name(&m.species), theme::bold(21.0), if me { theme::accent() } else { theme::TEXT });
             let tagline = if me { "you".to_string() } else if m.order_known { format!("{} out", ordinal(r)) } else { "order varies".into() };
-            p.text(pos2(nm.right() + 10.0, row.center().y + 1.0), Align2::LEFT_CENTER, tagline, FontId::proportional(13.0), theme::FAINT);
-            p.text(pos2(x_level, row.center().y), Align2::CENTER_CENTER, m.level.to_string(), theme::bold(20.0), theme::TEXT2);
+            text(ui, nm.right() + 10.0, cy + 7.5, Align::Min, tagline, reg(13.0), theme::FAINT);
+            text(ui, x_level, cy + 7.0, Align::Center, m.level.to_string(), theme::bold(20.0), theme::TEXT2);
             for (k, (label, i)) in stats.iter().enumerate() {
                 let v = stat(m, *i);
                 let mine = stat(&s.me, *i);
@@ -542,13 +889,13 @@ pub fn stat_sheet(ui: &mut Ui, s: &Setup) {
                 } else {
                     theme::FAINT
                 };
-                p.text(pos2(x_stat(k), row.center().y), Align2::CENTER_CENTER, v.to_string(), theme::bold(22.0), colour);
+                text(ui, x_stat(k), cy + 7.5, Align::Center, v.to_string(), theme::bold(21.0), colour);
             }
             if !me {
                 let d = m.stats[2] as i32 - s.me.stats[2] as i32;
                 let c = speed_colour(s.me.stats[2], m.stats[2]);
-                let text = if d == 0 { "tie".to_string() } else { format!("{d:+}") };
-                plate_at(ui, pos2(x_gap, row.center().y), &text, 17.0, c, theme::alpha(c, 0.2));
+                let label = if d == 0 { "tie".to_string() } else { format!("{d:+}") };
+                plate_at(ui, pos2(x_gap, cy), &label, 17.0, c, c, 0.3);
             }
         }
     });
@@ -568,15 +915,15 @@ fn ordinal(n: usize) -> String {
 /// The plan's "Every turn" strip, when it has one.
 const PLAN_STRIP_H: f32 = 46.0;
 /// The tallest a plan's lane gets, and the gap between lanes.
-const LANE_H: f32 = 120.0;
+const LANE_H: f32 = 108.0;
 const LANE_GAP: f32 = 8.0;
 
 /// The plan graphic's size: as tall as its lanes need (one per enemy), up to the full 1080.
 pub fn plan_size(plan: &Plan) -> egui::Vec2 {
     let n = plan.lanes.len().max(1) as f32;
     let strip = if plan.every.is_empty() && plan.lose.is_empty() && plan.learn.is_empty() { 0.0 } else { PLAN_STRIP_H };
-    let h = 2.0 * MARGIN + HEADER_H + FOOTER_H + strip + n * LANE_H + (n - 1.0) * LANE_GAP;
-    vec2(SIZE.x, h.min(SIZE.y).round())
+    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + strip + n * LANE_H + (n - 1.0) * LANE_GAP;
+    vec2(SIZE.x, snap(h.min(SIZE.y)))
 }
 
 /// The strategy as what will happen: a lane for each enemy in send-out order, its moves as a
@@ -586,9 +933,10 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
     let s = &plan.setup;
     let header = Header {
         title: "Battle Plan",
-        subtitle: format!("{} · what happens against each enemy, in the order they come out", s.battle()),
+        kicker: s.battle(),
         headline: Some(("Your Pokémon".into(), name(&s.me.species), theme::accent())),
         hero: Some(s.me.species.clone()),
+        note: "What happens against each enemy, in the order they come out · on the right, what breaks in".into(),
     };
     page(ui, header, |ui| {
         let room = ui.max_rect();
@@ -604,11 +952,10 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
             .chain(plan.learn.iter().map(|l| (format!("Level-up: {l}"), None, theme::WARN)))
             .collect();
         if !globals.is_empty() {
-            let g = ui.fonts_mut(|f| f.layout_job(tracked("Every turn", 12.0, theme::MUTED)));
-            p.galley(pos2(room.left(), top + 10.0), g.clone(), theme::MUTED);
-            let mut x = room.left() + g.size().x + 14.0;
-            for (text, mv, colour) in globals {
-                let t = fit(ui, &text, theme::bold(15.0), colour, 420.0);
+            let label = tracked_at(ui, room.left(), top + 22.0, Align::Min, "Every turn", 12.0, theme::MUTED, 200.0);
+            let mut x = label.right() + 16.0;
+            for (txt, mv, colour) in globals {
+                let t = fit(ui, &txt, theme::bold(15.0), colour, 420.0);
                 let mut w = t.size().x + 24.0;
                 let chip_w = mv.map(|m| ui.fonts_mut(|f| f.layout_no_wrap(name(&m.name), theme::bold(14.0), theme::TEXT).size().x) + 44.0).unwrap_or(0.0);
                 w += chip_w;
@@ -616,7 +963,8 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
                     break;
                 }
                 let r = Rect::from_min_size(pos2(x, top), vec2(w, 34.0));
-                p.add(Shape::convex_polygon(theme::slanted(r, 7.0), theme::alpha(colour, 0.14), Stroke::new(1.0, theme::alpha(colour, 0.5))));
+                faded(ui, theme::slanted(r, 7.0), r, colour, 0.22, 1.0, 0.45);
+                p.add(Shape::closed_line(theme::slanted(r, 7.0), Stroke::new(1.0, theme::alpha(colour, 0.45))));
                 p.galley(pos2(r.left() + 12.0, r.center().y - t.size().y / 2.0), t.clone(), colour);
                 if let Some(m) = mv {
                     let at = pos2(r.left() + 12.0 + t.size().x + 8.0, r.top() + 4.0);
@@ -634,19 +982,19 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
         let flow_right = room.left() + room.width() * 0.64;
         for (k, lane) in plan.lanes.iter().enumerate() {
             let r = Rect::from_min_size(pos2(room.left(), top + k as f32 * (lh + gap)), vec2(room.width(), lh));
-            p.extend(theme::tile_shapes(r));
+            tile(ui, r);
             // The enemy.
             let num = if lane.foe.order_known { (k + 1).to_string() } else { "?".into() };
-            plate_at(ui, pos2(r.left() + 24.0, r.center().y), &num, 15.0, theme::INK, if lane.foe.order_known { a } else { theme::MUTED });
-            let side = (lh - 10.0).min(76.0);
-            picture(ui, &lane.foe.species, Rect::from_center_size(pos2(r.left() + 52.0 + side / 2.0, r.center().y), vec2(side, side)), 1.0);
-            let nx = r.left() + 60.0 + side;
-            let nm = p.text(pos2(nx, r.center().y - 2.0), Align2::LEFT_BOTTOM, name(&lane.foe.species), theme::bold(19.0), theme::TEXT);
+            plate_at(ui, pos2(r.left() + 24.0, r.center().y), &num, 15.0, theme::INK, if lane.foe.order_known { a } else { theme::MUTED }, 1.0);
+            let side = (lh - 16.0).min(68.0);
+            picture(ui, &lane.foe.species, Rect::from_center_size(pos2(r.left() + 56.0 + side / 2.0, r.center().y), vec2(side, side)));
+            let nx = r.left() + 68.0 + side;
+            let nm = text(ui, nx, r.center().y - 4.0, Align::Min, name(&lane.foe.species), theme::bold(19.0), theme::TEXT);
             let mut sub = format!("L{}", lane.foe.level);
             if lane.from_default {
                 sub += " · default plan";
             }
-            p.text(pos2(nx, nm.bottom() + 1.0), Align2::LEFT_TOP, sub, FontId::proportional(13.0), theme::MUTED);
+            text(ui, nx, nm.bottom() + 14.0, Align::Min, sub, reg(13.0), theme::MUTED);
             // The moves, left to right, joined by arrows; each step's length under it.
             let mut x = r.left() + 250.0;
             let chip_h = 34.0;
@@ -676,9 +1024,11 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
                 let lasts = if step.moves.len() > 1 && !lasts.is_empty() { format!("in turn · {lasts}") } else if step.moves.len() > 1 { "in turn".into() } else { lasts };
                 if !lasts.is_empty() {
                     // The step is as wide as its label, so the next one starts after it.
-                    let g = fit(ui, &lasts.to_uppercase(), theme::bold(11.0), a, flow_right - start - 10.0);
+                    let mut job = tracked(&lasts, 10.5, a);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((flow_right - start - 10.0).max(10.0));
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
                     x = x.max(start + 4.0 + g.size().x + 6.0);
-                    p.galley(pos2(start + 4.0, cy + chip_h / 2.0 + 4.0), g, a);
+                    p.galley(pos2(start + 4.0, cy + chip_h / 2.0 + 5.0), g, a);
                 }
                 if si + 1 < steps.len() {
                     // A chevron to the next step.
@@ -689,28 +1039,28 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
             }
             // What breaks in: the rules, the reset conditions, the fallback.
             let rx = flow_right + 10.0;
-            p.line_segment([pos2(flow_right, r.top() + 10.0), pos2(flow_right, r.bottom() - 10.0)], Stroke::new(1.0, Color32::from_white_alpha(16)));
+            p.line_segment([pos2(flow_right, r.top() + 10.0), pos2(flow_right, r.bottom() - 10.0)], Stroke::new(1.0, Color32::from_white_alpha(20)));
             let mut lines: Vec<(String, Option<&Move>, Color32)> = lane.rules.iter().map(|ru| (format!("If {}", ru.when), Some(&ru.then), theme::TEXT2)).collect();
             lines.extend(lane.lose.iter().map(|l| (format!("Reset if {l}"), None, theme::BAD)));
             if let Some(f) = &lane.fallback {
                 lines.push(("Out of PP".into(), Some(f), theme::MUTED));
             }
             if lines.is_empty() {
-                p.text(pos2(rx + 4.0, r.center().y), Align2::LEFT_CENTER, "no interruptions", FontId::proportional(13.0), theme::FAINT);
+                p.text(pos2(rx + 4.0, r.center().y), Align2::LEFT_CENTER, "no interruptions", reg(13.0), theme::FAINT);
             }
-            let line_h = 24.0;
-            let fits = ((lh - 12.0) / line_h).floor().max(1.0) as usize;
+            let line_h = if lh < 70.0 { 21.0 } else { 24.0 };
+            let fits = ((lh - 6.0) / line_h).floor().max(1.0) as usize;
             let shown = if lines.len() > fits { fits - 1 } else { lines.len() };
             let y0 = r.center().y - (shown.min(lines.len()) + usize::from(lines.len() > shown)) as f32 * line_h / 2.0;
-            for (li, (text, mv, colour)) in lines.iter().take(shown).enumerate() {
+            for (li, (txt, mv, colour)) in lines.iter().take(shown).enumerate() {
                 let y = y0 + li as f32 * line_h + line_h / 2.0;
                 let chip_w = mv.map(|m| ui.fonts_mut(|f| f.layout_no_wrap(name(&m.name), theme::bold(13.0), theme::TEXT).size().x) + 34.0).unwrap_or(0.0);
-                let t = fit(ui, text, FontId::proportional(14.0), *colour, r.right() - rx - chip_w - 30.0);
+                let t = fit(ui, txt, reg(14.0), *colour, r.right() - rx - chip_w - 30.0);
                 p.galley(pos2(rx + 4.0, y - t.size().y / 2.0), t.clone(), *colour);
                 if let Some(m) = mv {
                     let ax = rx + 4.0 + t.size().x + 6.0;
                     arrow(ui, pos2(ax + 12.0, y), theme::MUTED);
-                    move_chip(ui, pos2(ax + 18.0, y - 10.0), m, 20.0, 13.0, Some(""));
+                    move_chip(ui, pos2(ax + 18.0, y - (line_h - 4.0) / 2.0), m, line_h - 4.0, 13.0, Some(""));
                 }
             }
             if lines.len() > shown {
@@ -721,41 +1071,95 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
     });
 }
 
+/// Rows of a count each, as STP's split ranking: a place plate (gold, silver, bronze for the top
+/// three, when `medals`), the Pokémon's picture when the label names one ("#2 Alakazam"), the
+/// label, a bar against the biggest, the count.
+fn count_rows(ui: &Ui, r: Rect, rows: &[(String, u64)], colour: Color32, medals: bool, row_h: f32) {
+    let max = rows.iter().map(|r| r.1).max().unwrap_or(1).max(1);
+    let font = reg(15.0);
+    let widest = rows.iter().map(|(l, _)| ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), font.clone(), theme::TEXT).size().x)).fold(0.0, f32::max);
+    for (i, (label, n)) in rows.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(r.left(), r.top() + i as f32 * row_h), vec2(r.width(), row_h - 3.0));
+        if row.bottom() > r.bottom() + 1.0 {
+            break;
+        }
+        if i % 2 == 1 {
+            stripe(ui, row);
+        }
+        let cy = row.center().y;
+        let mut x = row.left() + 6.0;
+        if medals {
+            let (fg, bg) = medal(i);
+            plate_at(ui, pos2(x + 15.0, cy), &(i + 1).to_string(), 13.0, fg, bg, 1.0);
+            x += 38.0;
+            // "#3 Snorlax": the slot apart, the species for its picture.
+            let (slot, species) = match label.split_once(' ') {
+                Some((s, rest)) if s.starts_with('#') => (Some(s), rest),
+                _ => (None, label.as_str()),
+            };
+            let side = (row_h - 6.0).min(34.0);
+            picture(ui, species, Rect::from_center_size(pos2(x + side / 2.0, cy), vec2(side, side)));
+            x += side + 8.0;
+            if let Some(s) = slot {
+                let g = text(ui, x, cy + 5.0, Align::Min, s, reg(11.0), theme::FAINT);
+                x = g.right() + 5.0;
+            }
+            let g = fit(ui, species, theme::bold(16.0), theme::TEXT, r.width() * 0.32);
+            put(ui, x, cy + 6.0, Align::Min, g, 0.0);
+            x = row.left() + 38.0 + side + 8.0 + r.width() * 0.32 + 30.0;
+        } else {
+            let label_w = (widest + 14.0).min(r.width() * 0.45);
+            let g = fit(ui, label, font.clone(), theme::TEXT2, label_w - 10.0);
+            put(ui, x, cy + 5.0, Align::Min, g, 0.0);
+            x += label_w;
+        }
+        let t = Rect::from_min_max(pos2(x, cy - 6.0), pos2(row.right() - 52.0, cy + 6.0));
+        track(ui, t);
+        bar(ui, t.left(), t.left() + t.width() * *n as f32 / max as f32, t.top(), t.bottom(), colour);
+        text(ui, row.right() - 6.0, cy + 6.5, Align::Max, crate::library::group(*n), theme::bold(18.0), theme::TEXT);
+    }
+}
+
 /// A run: the win rate as the headline; wins, losses and the interval; who beats you; how; and
 /// the HP left after wins.
 pub fn results(ui: &mut Ui, r: &Results) {
     let header = Header {
         title: "Results",
-        subtitle: [r.battle.clone(), r.settings.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
-        headline: Some(("Win rate".into(), format!("{:.1}%", r.win_rate * 100.0), theme::accent())),
+        kicker: r.battle.clone(),
+        headline: Some(("Win rate".into(), pct(r.win_rate), theme::accent())),
         hero: Some(r.species.clone()).filter(|s| !s.is_empty()),
+        note: joined([&r.settings, "the interval is 95%"]),
     };
     page(ui, header, |ui| {
         let room = ui.max_rect();
-        let p = ui.painter().clone();
-        let left = Rect::from_min_size(room.min, vec2(room.width() * 0.42, 268.0));
+        let half = (room.width() - 40.0) / 2.0;
+        let left = Rect::from_min_size(room.min, vec2(half, 200.0));
         // Wins, losses, stalled as tiles.
         let tw = (left.width() - 20.0) / 3.0;
         for (k, (label, value, colour)) in [("Wins", r.wins, theme::GOOD), ("Losses", r.losses, theme::BAD), ("Stalled", r.stalled, if r.stalled > 0 { theme::WARN } else { theme::TEXT })].into_iter().enumerate() {
-            let t = Rect::from_min_size(left.min + vec2(k as f32 * (tw + 10.0), 0.0), vec2(tw, 92.0));
-            p.extend(theme::tile_shapes(t));
-            p.galley(t.left_top() + vec2(16.0, 14.0), ui.fonts_mut(|f| f.layout_job(tracked(label, 12.0, theme::MUTED))), theme::MUTED);
-            p.text(t.left_top() + vec2(16.0, 34.0), Align2::LEFT_TOP, crate::library::group(value), theme::bold(40.0), colour);
+            let t = Rect::from_min_size(left.min + vec2(k as f32 * (tw + 10.0), 0.0), vec2(tw, 84.0));
+            tile(ui, t);
+            rule(ui, t.left() + 16.0, t.right() - 16.0, t.top() + 34.0);
+            tracked_at(ui, t.left() + 16.0, t.top() + 25.0, Align::Min, label, 12.0, theme::MUTED, tw - 30.0);
+            text(ui, t.left() + 16.0, t.top() + 72.0, Align::Min, crate::library::group(value), theme::bold(34.0), colour);
         }
-        // The interval on a 0-100 track.
-        let y = left.top() + 120.0;
-        p.galley(pos2(left.left(), y), ui.fonts_mut(|f| f.layout_job(tracked(&format!("95% interval · {} decided battles", crate::library::group(r.decided)), 12.0, theme::MUTED))), theme::MUTED);
-        let track = Rect::from_min_size(pos2(left.left(), y + 24.0), vec2(left.width(), 16.0));
-        p.add(Shape::convex_polygon(theme::slanted(track, 5.0), Color32::from_white_alpha(14), Stroke::NONE));
-        let x = |v: f64| track.left() + track.width() * v as f32;
-        p.rect_filled(Rect::from_min_max(pos2(x(r.ci_low), track.top()), pos2(x(r.ci_high).max(x(r.ci_low) + 4.0), track.bottom())), 0.0, theme::GOOD);
-        p.rect_filled(Rect::from_center_size(pos2(x(r.win_rate), track.center().y), vec2(3.0, 24.0)), 0.0, theme::TEXT);
-        for (t, at, al) in [("0%", track.left(), Align2::LEFT_TOP), ("50%", track.center().x, Align2::CENTER_TOP), ("100%", track.right(), Align2::RIGHT_TOP)] {
-            p.text(pos2(at, track.bottom() + 6.0), al, t, FontId::proportional(12.0), theme::FAINT);
+        // The interval on a 0-100 axis, as the win rate chart draws it: grid, even odds, whisker.
+        let y = left.top() + 112.0;
+        tracked_at(ui, left.left(), y, Align::Min, &format!("95% interval · {} decided battles", crate::library::group(r.decided)), 12.0, theme::MUTED, left.width());
+        let axis = Rect::from_min_max(pos2(left.left() + 4.0, y + 14.0), pos2(left.right() - 24.0, y + 44.0));
+        let x = |v: f64| axis.left() + axis.width() * v as f32;
+        for q in 0..=5 {
+            let v = q as f64 / 5.0;
+            ui.painter().line_segment([pos2(x(v), axis.top()), pos2(x(v), axis.bottom())], Stroke::new(pt(0.9), Color32::from_white_alpha((GRID * 255.0) as u8)));
+            text(ui, x(v), axis.bottom() + 15.0, Align::Center, format!("{}%", q * 20), reg(pt(10.0)), theme::MUTED);
         }
+        dashed(ui, pos2(x(0.5), axis.top()), pos2(x(0.5), axis.bottom()));
+        let bt = axis.center().y - 7.0;
+        bar(ui, axis.left(), x(r.win_rate), bt, bt + 14.0, theme::accent());
+        whisker(ui, pos2(x(r.ci_low), axis.center().y), pos2(x(r.ci_high), axis.center().y), 12.0);
+        let py = axis.bottom() + 42.0;
         let mut px = left.left();
-        let py = track.bottom() + 46.0;
-        let ci = plate_at(ui, pos2(px + 90.0, py), &format!("{:.1} – {:.1}", r.ci_low * 100.0, r.ci_high * 100.0), 18.0, theme::TEXT, Color32::from_white_alpha(20));
+        let ci = plate_at(ui, pos2(px + 62.0, py), &format!("{:.1} – {:.1}%", r.ci_low * 100.0, r.ci_high * 100.0), 16.0, theme::TEXT, Color32::WHITE, 0.12);
         px = ci.right() + 10.0;
         if let Some((before, real)) = r.before {
             let d = (r.win_rate - before) * 100.0;
@@ -764,205 +1168,339 @@ pub fn results(ui: &mut Ui, r: &Results) {
                 (true, true) => theme::GOOD,
                 (true, false) => theme::BAD,
             };
-            let pl = plate_at(ui, pos2(px + 60.0, py), &format!("{d:+.1} pts"), 18.0, c, theme::alpha(c, 0.18));
-            p.text(pos2(pl.right() + 8.0, py), Align2::LEFT_CENTER, format!("vs {:.1}% last run{}", before * 100.0, if real { "" } else { " (within chance)" }), FontId::proportional(14.0), theme::MUTED);
-        }
-        if let Some(len) = &r.length {
-            p.text(pos2(left.left(), py + 32.0), Align2::LEFT_TOP, len, FontId::proportional(15.0), theme::TEXT2);
+            let pl = plate_at(ui, pos2(px + 52.0, py), &format!("{d:+.1} pts"), 16.0, c, c, 0.3);
+            text(ui, pl.right() + 8.0, py + 5.0, Align::Min, format!("vs {:.1}% last run{}", before * 100.0, if real { "" } else { " (within chance)" }), reg(14.0), theme::MUTED);
         }
         // Who beats you, on the right.
-        let right = Rect::from_min_max(pos2(left.right() + 30.0, room.top()), pos2(room.right(), room.top() + 268.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
-        crate::charts::ranking(&mut child, "Who beats you", &format!("{} losses", r.losses), &r.by_foe.iter().take(6).cloned().collect::<Vec<_>>(), theme::BAD);
+        let right = Rect::from_min_max(pos2(room.left() + half + 40.0, room.top()), pos2(room.right(), room.top() + 200.0));
+        let under = section(ui, right.left(), right.right(), right.top(), "Who beats you", &format!("{} losses", crate::library::group(r.losses)));
+        let foes: Vec<_> = r.by_foe.iter().take(5).cloned().collect();
+        if foes.is_empty() {
+            text(ui, right.left(), under + 30.0, Align::Min, "no losses", reg(15.0), theme::FAINT);
+        }
+        count_rows(ui, Rect::from_min_max(pos2(right.left(), under + 6.0), right.max), &foes, theme::BAD, true, ((right.bottom() - under - 6.0) / 5.0).min(36.0));
         // How, and the HP left, along the bottom.
-        let bottom = Rect::from_min_max(pos2(room.left(), room.top() + 290.0), room.max);
-        let half = (bottom.width() - 30.0) / 2.0;
-        let mut l = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(bottom.min, vec2(half, bottom.height()))).layout(egui::Layout::top_down(egui::Align::Min)));
-        crate::charts::bars(&mut l, "Losses by cause", &r.by_cause.iter().take(6).cloned().collect::<Vec<_>>(), theme::BAD);
-        let mut h = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(bottom.min + vec2(half + 30.0, 0.0), vec2(half, bottom.height()))).layout(egui::Layout::top_down(egui::Align::Min)));
-        crate::charts::histogram(&mut h, "HP left after wins", &r.hp_left, theme::GOOD, ["0%", "50%", "100%"]);
+        let bottom = Rect::from_min_max(pos2(room.left(), room.top() + 222.0), room.max);
+        let cause = Rect::from_min_size(bottom.min, vec2(half, bottom.height()));
+        let under = section(ui, cause.left(), cause.right(), cause.top(), "Losses by cause", "");
+        let causes: Vec<_> = r.by_cause.iter().take(5).cloned().collect();
+        if causes.is_empty() {
+            text(ui, cause.left(), under + 30.0, Align::Min, "none", reg(15.0), theme::FAINT);
+        }
+        count_rows(ui, Rect::from_min_max(pos2(cause.left(), under + 6.0), cause.max), &causes, theme::BAD, false, ((cause.bottom() - under - 6.0) / 5.0).min(34.0));
+        let hp = Rect::from_min_max(pos2(bottom.left() + half + 40.0, bottom.top()), bottom.max);
+        let under = section(ui, hp.left(), hp.right(), hp.top(), "HP left after wins", r.length.as_deref().unwrap_or(""));
+        histogram(ui, Rect::from_min_max(pos2(hp.left(), under + 22.0), hp.max), &r.hp_left, theme::GOOD);
     });
+}
+
+/// Columns of a count each, as STP's bar chart: the count over each, the bucket's start under it.
+fn histogram(ui: &Ui, r: Rect, buckets: &[(String, u64)], colour: Color32) {
+    if buckets.is_empty() {
+        return;
+    }
+    let max = buckets.iter().map(|b| b.1).max().unwrap_or(1).max(1);
+    let plot = Rect::from_min_max(pos2(r.left(), r.top() + 4.0), pos2(r.right(), r.bottom() - 24.0));
+    let n = buckets.len() as f32;
+    let slot = plot.width() / n;
+    let w = slot * 0.72;
+    for q in 1..=3 {
+        let y = plot.bottom() - plot.height() * q as f32 / 4.0;
+        ui.painter().line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(pt(0.9), Color32::from_white_alpha((GRID * 255.0) as u8)));
+    }
+    for (i, (label, v)) in buckets.iter().enumerate() {
+        let cx = plot.left() + slot * (i as f32 + 0.5);
+        let top = plot.bottom() - plot.height() * *v as f32 / max as f32;
+        column(ui, cx - w / 2.0, cx + w / 2.0, top, plot.bottom(), colour);
+        if *v > 0 {
+            ui.painter().text(pos2(cx, top - 4.0), Align2::CENTER_BOTTOM, crate::library::group(*v), theme::bold(13.0), theme::TEXT);
+        }
+        let start = label.split(['–', '-']).next().unwrap_or(label).trim_end_matches('%');
+        text(ui, cx, plot.bottom() + 18.0, Align::Center, format!("{start}%"), reg(pt(10.0)), theme::MUTED);
+    }
+    ui.painter().line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0, Color32::from_white_alpha((0.22 * 255.0) as u8)));
 }
 
 /// A comparison of the battle's variants: ranked by win rate, gold, silver and bronze for the top
-/// three, each a bar with its interval and its gap to the best.
+/// three, each a bar on a 0-100% axis with its interval and its gap to the best; the clear
+/// winner's bar green, as the win rate chart picks out its best.
 pub fn ranking(ui: &mut Ui, c: &Comparison) {
     let mut order: Vec<usize> = (0..c.rows.len()).collect();
     order.sort_by(|&a, &b| c.rows[b].error.is_none().cmp(&c.rows[a].error.is_none()).then(c.rows[b].win_rate.total_cmp(&c.rows[a].win_rate)));
-    let headline = match c.winner.and_then(|w| c.rows.get(w)) {
-        Some(w) => ("Clear winner".to_string(), w.name.clone(), theme::GOOD),
-        None => ("No clear winner".to_string(), order.first().map(|&i| c.rows[i].name.clone()).unwrap_or_default(), theme::MUTED),
+    let top = order.first().map(|&i| &c.rows[i]).filter(|r| r.error.is_none());
+    let headline = match (c.winner.and_then(|w| c.rows.get(w)), top) {
+        (Some(w), _) => Some((format!("Clear winner · {}", w.name), pct(w.win_rate), theme::GOOD)),
+        (None, Some(t)) => Some((format!("Highest · {} · within chance", t.name), pct(t.win_rate), theme::accent())),
+        _ => None,
     };
-    let header = Header { title: "Variant Comparison", subtitle: [c.battle.clone(), c.settings.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), headline: Some(headline), hero: c.species.clone() };
+    let header = Header {
+        title: "Variant Comparison",
+        kicker: c.battle.clone(),
+        headline,
+        hero: c.species.clone(),
+        note: joined([&c.verdict, &c.settings, "lines show the 95% confidence interval"]),
+    };
     page(ui, header, |ui| {
         let room = ui.max_rect();
         let p = ui.painter().clone();
-        let foot = 30.0;
+        let axis_h = 26.0;
         let n = order.len().max(1);
-        let rh = ((room.height() - foot) / n as f32).min(108.0);
-        let name_w = 300.0;
-        let note_w = 200.0;
-        let track_l = room.left() + 60.0 + name_w;
-        let track_r = room.right() - note_w - 70.0;
-        // Faint lines at the quarters, and their labels along the top.
-        for q in 0..=4 {
-            let x = track_l + (track_r - track_l) * q as f32 / 4.0;
-            p.line_segment([pos2(x, room.top()), pos2(x, room.top() + rh * n as f32)], Stroke::new(1.0, Color32::from_white_alpha(if q == 0 { 24 } else { 10 })));
+        let rh = ((room.height() - axis_h) / n as f32).min(96.0);
+        let name_w = 330.0;
+        let note_w = 170.0;
+        let track_l = room.left() + 54.0 + name_w;
+        let track_r = room.right() - note_w - 76.0;
+        let x = |v: f64| track_l + (track_r - track_l) * v as f32;
+        let rows_bottom = room.top() + rh * n as f32;
+        // The grid at every 20%, labelled along the foot, and even odds dashed.
+        for q in 0..=5 {
+            let v = q as f64 / 5.0;
+            p.line_segment([pos2(x(v), room.top()), pos2(x(v), rows_bottom)], Stroke::new(pt(0.9), Color32::from_white_alpha((GRID * 255.0) as u8)));
+            text(ui, x(v), rows_bottom + 18.0, Align::Center, format!("{}%", q * 20), reg(pt(12.0)), theme::MUTED);
         }
+        dashed(ui, pos2(x(0.5), room.top()), pos2(x(0.5), rows_bottom));
         for (k, &i) in order.iter().enumerate() {
             let row = &c.rows[i];
             let r = Rect::from_min_size(pos2(room.left(), room.top() + k as f32 * rh), vec2(room.width(), rh - 6.0));
-            if k % 2 == 0 {
-                p.rect_filled(r, 0.0, Color32::from_white_alpha(6));
+            let win = c.winner == Some(i);
+            if win {
+                highlight(ui, r, theme::GOOD);
+            } else if k % 2 == 1 {
+                stripe(ui, r);
             }
-            let (fg, bg) = match k {
-                0 => (theme::INK, theme::GOLD),
-                1 => (theme::INK, theme::SILVER),
-                2 => (theme::INK, theme::BRONZE),
-                _ => (theme::TEXT, theme::RAISED),
-            };
-            plate_at(ui, pos2(r.left() + 26.0, r.center().y), &(k + 1).to_string(), 18.0, fg, bg);
+            let (fg, bg) = medal(k);
+            plate_at(ui, pos2(r.left() + 26.0, r.center().y), &(k + 1).to_string(), 17.0, fg, bg, 1.0);
             let mut nx = r.left() + 54.0;
             if let Some(s) = &row.species {
-                let side = (rh - 14.0).min(50.0);
-                picture(ui, s, Rect::from_center_size(pos2(nx + side / 2.0, r.center().y), vec2(side, side)), 1.0);
-                nx += side + 6.0;
+                let side = (rh - 18.0).min(46.0);
+                picture(ui, s, Rect::from_center_size(pos2(nx + side / 2.0, r.center().y), vec2(side, side)));
+                nx += side + 8.0;
             }
-            let win = c.winner == Some(i);
             let has_detail = !row.detail.is_empty() || row.error.is_some();
-            let ny = if has_detail { r.center().y - 2.0 } else { r.center().y + 10.0 };
-            let g = fit(ui, &row.name, theme::bold(20.0), if win { theme::accent() } else { theme::TEXT }, track_l - nx - 14.0);
-            p.galley(pos2(nx, ny - g.size().y), g, theme::TEXT);
+            let base = if has_detail { r.center().y - 2.0 } else { r.center().y + 7.0 };
+            let g = fit(ui, &row.name, theme::bold(20.0), theme::TEXT, track_l - nx - 16.0);
+            put(ui, nx, base, Align::Min, g, 0.0);
             if let Some(e) = &row.error {
-                p.galley(pos2(nx, ny + 2.0), fit(ui, e, FontId::proportional(13.0), theme::BAD, track_r - nx), theme::BAD);
+                put(ui, nx, base + 19.0, Align::Min, fit(ui, e, reg(13.0), theme::BAD, track_r - nx), 0.0);
                 continue;
             }
             if !row.detail.is_empty() {
-                p.galley(pos2(nx, ny + 2.0), fit(ui, &format!("loses most to {}", row.detail), FontId::proportional(13.0), theme::MUTED, track_l - nx - 14.0), theme::MUTED);
+                put(ui, nx, base + 19.0, Align::Min, fit(ui, &format!("loses most to {}", row.detail), reg(13.0), theme::MUTED, track_l - nx - 16.0), 0.0);
             }
-            let track = Rect::from_min_max(pos2(track_l, r.center().y - 9.0), pos2(track_r, r.center().y + 9.0));
-            let colour = if win || (c.winner.is_none() && k == 0) { theme::accent() } else { theme::mix(theme::accent(), theme::MUTED, 0.55) };
-            let fill = bar(ui, track, row.win_rate as f32, colour);
-            // The interval as a whisker.
-            let x = |v: f64| track.left() + track.width() * v as f32;
-            let wy = track.center().y;
-            p.line_segment([pos2(x(row.ci_low), wy), pos2(x(row.ci_high), wy)], Stroke::new(2.0, theme::TEXT));
-            for v in [row.ci_low, row.ci_high] {
-                p.line_segment([pos2(x(v), wy - 6.0), pos2(x(v), wy + 6.0)], Stroke::new(2.0, theme::TEXT));
-            }
-            tag_at(ui, pos2(fill.right().max(x(row.ci_high)) + 8.0, wy), &format!("{:.1}%", row.win_rate * 100.0), 15.0, colour);
+            let cy = r.center().y;
+            let thick = (rh * 0.34).clamp(12.0, 26.0);
+            let colour = if win { theme::GOOD } else { theme::accent() };
+            bar(ui, x(0.0), x(row.win_rate), cy - thick / 2.0, cy + thick / 2.0, colour);
+            whisker(ui, pos2(x(row.ci_low), cy), pos2(x(row.ci_high), cy), thick * 0.62);
+            text(ui, x(row.win_rate.max(row.ci_high)) + pt(7.0), cy + 6.0, Align::Min, pct(row.win_rate), theme::bold(pt(12.0)), theme::TEXT);
             let note = row.note.split(',').next().unwrap_or("").trim().to_string();
             let worse = row.note.contains("clearly");
-            let (nc, nb) = if note == "best" { (theme::INK, theme::GOOD) } else if worse { (theme::BAD, theme::alpha(theme::BAD, 0.18)) } else { (theme::MUTED, Color32::from_white_alpha(18)) };
+            let nc = if note == "best" { theme::GOOD } else if worse { theme::BAD } else { theme::MUTED };
             if !note.is_empty() {
-                let pl = plate_at(ui, pos2(r.right() - note_w / 2.0 - 40.0, wy - 6.0), &note, 16.0, nc, nb);
+                let pl = plate_at(ui, pos2(r.right() - note_w / 2.0 - 10.0, cy - 7.0), &note, 16.0, nc, nc, 0.3);
                 let sub = row.note.split_once(',').map(|(_, s)| s.trim().to_string()).unwrap_or_else(|| format!("{} battles", crate::library::group(row.battles)));
-                p.text(pos2(pl.center().x, pl.bottom() + 3.0), Align2::CENTER_TOP, sub, FontId::proportional(11.5), theme::FAINT);
+                p.text(pos2(pl.center().x, pl.bottom() + 3.0), Align2::CENTER_TOP, sub, reg(11.5), theme::FAINT);
             }
         }
-        p.galley(pos2(room.left(), room.bottom() - 20.0), fit(ui, &c.verdict, FontId::proportional(15.0), theme::TEXT2, room.width()), theme::TEXT2);
     });
 }
 
-/// One strategy across levels: a bar for each level, the best in green with its value on a tag,
-/// each with its interval.
+/// One strategy across levels: modern_graphics.py's `win_rate_chart`, the column chart
+/// win_rate_graphic.py makes. A column for each level in the run colour, the best in green (on a
+/// tie, the lowest level), each with its 95% interval as a whisker and its win rate over it, a
+/// dashed line at even odds, and the best as the headline with your Pokémon beside it.
 pub fn levels(ui: &mut Ui, c: &Comparison) {
-    // The best: the highest win rate, the lowest level on a tie (as win_rate_graphic.py).
-    let best = c.rows.iter().enumerate().filter(|(_, r)| r.error.is_none() && r.battles > 0).max_by(|(ia, a), (ib, b)| a.win_rate.total_cmp(&b.win_rate).then(ib.cmp(ia))).map(|(i, _)| i);
-    let headline = best.map(|i| ("Best level".to_string(), format!("{} · {:.1}%", c.rows[i].name, c.rows[i].win_rate * 100.0), theme::GOOD));
-    let header = Header { title: "Win Rate by Level", subtitle: [c.battle.clone(), c.settings.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), headline, hero: c.species.clone() };
+    // "L65" -> "Lv 65", as the reference labels its levels.
+    let labels: Vec<String> = c.rows.iter().map(|r| r.name.strip_prefix('L').filter(|n| !n.is_empty() && n.chars().all(|ch| ch.is_ascii_digit())).map(|n| format!("Lv {n}")).unwrap_or_else(|| r.name.clone())).collect();
+    let ok = |r: &Row| r.error.is_none() && r.battles > 0;
+    let best = c.rows.iter().enumerate().filter(|(_, r)| ok(r)).max_by(|(ia, a), (ib, b)| a.win_rate.total_cmp(&b.win_rate).then(ib.cmp(ia))).map(|(i, _)| i);
+    let all_levels = labels.iter().all(|l| l.starts_with("Lv "));
+    let mut counts: Vec<u64> = c.rows.iter().filter(|r| ok(r)).map(|r| r.battles).collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let each = match counts[..] {
+        [] => String::new(),
+        [n] => crate::library::group(n),
+        [lo, .., hi] => format!("{}–{}", crate::library::group(lo), crate::library::group(hi)),
+    };
+    let note = if each.is_empty() { "lines show the 95% confidence interval".to_string() } else { format!("{each} battles {} · lines show the 95% confidence interval", if all_levels { "at each level" } else { "each" }) };
+    let header = Header {
+        title: "Win Rate by Level",
+        kicker: c.battle.clone(),
+        headline: best.map(|i| (format!("Best win rate · {}", labels[i]), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        hero: c.species.clone(),
+        note,
+    };
     page(ui, header, |ui| {
-        let room = ui.max_rect();
+        let body = ui.max_rect();
         let p = ui.painter().clone();
-        let plot = Rect::from_min_max(room.min + vec2(56.0, 26.0), room.max - vec2(0.0, 34.0));
-        let y = |v: f64| plot.bottom() - plot.height() * v as f32;
-        for q in 0..=4 {
-            let v = q as f64 / 4.0;
-            p.line_segment([pos2(plot.left(), y(v)), pos2(plot.right(), y(v))], Stroke::new(1.0, Color32::from_white_alpha(if q == 0 { 30 } else { 10 })));
-            p.text(pos2(plot.left() - 12.0, y(v)), Align2::RIGHT_CENTER, format!("{}%", q * 25), FontId::proportional(14.0), theme::MUTED);
+        let m = c.rows.len().max(1);
+        // The axis: to the next 10% over the highest interval (with room for the labels), at
+        // most 100%; ticks every 20% (10% when it stops at 60% or under).
+        let top = c.rows.iter().filter(|r| ok(r)).map(|r| r.ci_high.max(r.win_rate) * 100.0).fold(10.0, f64::max);
+        let hi = (((top * 1.08) / 10.0).ceil() * 10.0).min(100.0);
+        let step = if hi > 60.0 { 20 } else { 10 };
+        let tick = reg(pt(12.0));
+        let tick_w = ui.fonts_mut(|f| f.layout_no_wrap("100%".into(), tick.clone(), theme::MUTED).size().x);
+        let tick_h = ui.fonts_mut(|f| f.row_height(&tick));
+        let even_w = if hi > 50.0 { ui.fonts_mut(|f| f.layout_no_wrap("50%".into(), theme::bold(pt(11.0)), theme::MUTED).size().x) + pt(8.0) } else { 0.0 };
+        // egui's line of text has more room over the letters than matplotlib's: `lead` of it.
+        let lead = pt(3.4);
+        let plot = Rect::from_min_max(pos2(body.left() + tick_w + pt(8.0), body.top() + tick_h / 2.0 - lead / 2.0), pos2(body.right() - even_w, body.bottom() - tick_h - pt(8.0) + lead));
+        let y = |v: f64| plot.bottom() - plot.height() * (v / hi) as f32;
+        let x = |j: f32| plot.left() + plot.width() * (j + 0.6) / (m as f32 + 0.2);
+        let grid = Stroke::new(pt(0.9), Color32::from_white_alpha((GRID * 255.0) as u8));
+        let mut v = 0;
+        while v as f64 <= hi + 1e-9 {
+            p.line_segment([pos2(plot.left(), y(v as f64)), pos2(plot.right(), y(v as f64))], grid);
+            p.text(pos2(plot.left() - pt(8.0), y(v as f64)), Align2::RIGHT_CENTER, format!("{v}%"), tick.clone(), theme::MUTED);
+            v += step;
         }
-        let n = c.rows.len().max(1) as f32;
-        let slot = plot.width() / n;
-        let bw = (slot * 0.62).min(80.0);
-        for (i, row) in c.rows.iter().enumerate() {
-            let cx = plot.left() + slot * (i as f32 + 0.5);
-            p.text(pos2(cx, plot.bottom() + 10.0), Align2::CENTER_TOP, &row.name, theme::bold(16.0), if Some(i) == best { theme::GOOD } else { theme::TEXT2 });
-            if row.error.is_some() || row.battles == 0 {
-                p.text(pos2(cx, plot.bottom() - 14.0), Align2::CENTER_CENTER, "–", theme::bold(18.0), theme::FAINT);
+        if hi > 50.0 {
+            dashed(ui, pos2(plot.left(), y(50.0)), pos2(plot.right(), y(50.0)));
+            p.text(pos2(plot.right() + pt(8.0), y(50.0)), Align2::LEFT_CENTER, "50%", theme::bold(pt(11.0)), theme::MUTED);
+        }
+        let pitch = plot.width() / (m as f32 + 0.2);
+        let width = pitch * 0.56;
+        // Many levels: just the numbers under the columns so they stay level (the title says they're levels).
+        let short = m > 14 && all_levels;
+        let names: Vec<String> = labels.iter().map(|l| if short { l.trim_start_matches("Lv ").to_string() } else { l.clone() }).collect();
+        // Under the columns, every level while they fit side by side, else every 2nd, 5th or
+        // 10th (by level number when they are levels), the best always.
+        // (A size smaller first, so every level keeps its number a while longer.)
+        let gap = pt(2.0);
+        let numbered = |j: usize| if short { labels[j].trim_start_matches("Lv ").parse::<usize>().unwrap_or(j) } else { j };
+        // Every k-th fits when each pair of neighbours shown does (only "100" is wide).
+        let fits_every = |k: usize, size: f32| {
+            let w: Vec<(usize, f32)> = (0..m).filter(|&j| numbered(j) % k == 0).map(|j| (j, ui.fonts_mut(|f| f.layout_no_wrap(names[j].clone(), reg(pt(size)), theme::MUTED).size().x))).collect();
+            w.windows(2).all(|p| (p[0].1 + p[1].1) / 2.0 + gap <= (x(p[1].0 as f32) - x(p[0].0 as f32)))
+        };
+        let level_size = if fits_every(1, 12.0) { 12.0 } else { 11.0 };
+        let level_font = reg(pt(level_size));
+        let every = [1, 2, 5, 10, 20, 50].into_iter().find(|&k| fits_every(k, level_size)).unwrap_or(100);
+        // Over them, the win rates: to a tenth while they all fit, else whole, then a little
+        // smaller, then without the % (the axis says what they are). When even those crowd, the
+        // ones that matter most go first (the best, where it passes even odds, the ends, then the
+        // rest left to right); one that would touch a label already placed goes a line higher (so
+        // they zig-zag) if that is clear of the other columns, else it is left off.
+        let label_of = |v: f64, style: u8| match style {
+            0 => pct(v),
+            1 => format!("{:.0}%", v * 100.0),
+            _ => format!("{:.0}", v * 100.0),
+        };
+        let width_at = |s: &str, size: f32| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), theme::bold(pt(size)), theme::TEXT).size().x);
+        let fit_all = |style: u8, size: f32| c.rows.iter().filter(|r| ok(r)).all(|r| width_at(&label_of(r.win_rate, style), size) + gap <= pitch);
+        let (style, size) = [(0, 12.0), (1, 12.0), (1, 11.0), (2, 12.0), (2, 11.0), (2, 10.0)].into_iter().find(|&(st, sz)| fit_all(st, sz)).unwrap_or((2, 10.0));
+        let value_font = theme::bold(pt(size));
+        let value_h = ui.fonts_mut(|f| f.row_height(&value_font));
+        let value_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), value_font.clone(), theme::TEXT).size().x);
+        let value = |r: &Row| label_of(r.win_rate, style);
+        let rate = |j: usize| c.rows[j].win_rate;
+        let shown: Vec<usize> = (0..m).filter(|&j| c.rows.get(j).is_some_and(ok)).collect();
+        let crossing = shown.iter().copied().find(|&j| rate(j) >= 0.5);
+        let mut order: Vec<(u8, usize)> = (0..shown.len())
+            .map(|k| {
+                let j = shown[k];
+                let rank = if Some(j) == best { 0 } else if Some(j) == crossing { 1 } else if k == 0 || k + 1 == shown.len() { 2 } else { 3 };
+                (rank, j)
+            })
+            .collect();
+        order.sort();
+        let column_top = |j: usize| y((rate(j) * 100.0).max(c.rows[j].ci_high * 100.0));
+        let columns: Vec<(usize, Rect)> = shown.iter().map(|&j| (j, Rect::from_min_max(pos2(x(j as f32) - width / 2.0, column_top(j) - pt(2.0)), pos2(x(j as f32) + width / 2.0, plot.bottom())))).collect();
+        let mut placed: Vec<Rect> = vec![];
+        // Where each label's bottom goes (none: left off).
+        let mut labelled: Vec<Option<f32>> = vec![None; m];
+        for (_, j) in order {
+            let w = value_w(&value(&c.rows[j]));
+            for lift in [0.0, value_h * 0.9] {
+                let bottom = column_top(j) - pt(7.0) - lift;
+                let rect = Rect::from_min_max(pos2(x(j as f32) - w / 2.0, bottom - value_h), pos2(x(j as f32) + w / 2.0, bottom));
+                let touches = placed.iter().any(|o| o.expand(gap / 2.0).intersects(rect.expand(gap / 2.0 - 0.01)));
+                let covers = columns.iter().any(|&(k, col)| k != j && col.intersects(rect));
+                // The best's always goes on (it is placed first); a raised one stays under the rule.
+                if Some(j) == best || (!touches && !covers && rect.top() >= plot.top() - value_h * 2.2) {
+                    placed.push(rect);
+                    labelled[j] = Some(bottom);
+                    break;
+                }
+            }
+        }
+        for (j, row) in c.rows.iter().enumerate() {
+            let cx = x(j as f32);
+            // The best's number always, the others only clear of it.
+            let level_w = |k: usize| ui.fonts_mut(|f| f.layout_no_wrap(names[k].clone(), level_font.clone(), theme::MUTED).size().x);
+            let clear = best.is_none_or(|b| b == j || (x(b as f32) - cx).abs() >= (level_w(b) + level_w(j)) / 2.0 + gap);
+            if (numbered(j) % every == 0 && clear) || Some(j) == best {
+                let colour = if Some(j) == best && every > 1 { theme::GOOD } else { theme::MUTED };
+                p.text(pos2(cx, plot.bottom() + pt(8.0) - lead), Align2::CENTER_TOP, names[j].clone(), level_font.clone(), colour);
+            }
+            if !ok(row) {
+                p.text(pos2(cx, plot.bottom() - pt(7.0)), Align2::CENTER_BOTTOM, "–", theme::bold(pt(12.0)), theme::FAINT);
                 continue;
             }
-            let colour = if Some(i) == best { theme::GOOD } else { theme::accent() };
-            let r = Rect::from_min_max(pos2(cx - bw / 2.0, y(row.win_rate)), pos2(cx + bw / 2.0, plot.bottom()));
-            let top = theme::lighten(colour, 0.3);
-            let mut mesh = egui::epaint::Mesh::default();
-            for (pos, c) in [(r.left_top(), top), (r.right_top(), top), (r.right_bottom(), theme::mix(colour, theme::PANEL, 0.35)), (r.left_bottom(), theme::mix(colour, theme::PANEL, 0.35))] {
-                mesh.colored_vertex(pos, c);
+            let rate = row.win_rate * 100.0;
+            let fill = if Some(j) == best { theme::GOOD } else { theme::accent() };
+            if rate > 0.0 {
+                column(ui, cx - width / 2.0, cx + width / 2.0, y(rate), plot.bottom(), fill);
             }
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            p.add(Shape::mesh(mesh));
-            // The interval.
-            p.line_segment([pos2(cx, y(row.ci_high)), pos2(cx, y(row.ci_low))], Stroke::new(2.0, theme::TEXT));
-            for v in [row.ci_low, row.ci_high] {
-                p.line_segment([pos2(cx - 7.0, y(v)), pos2(cx + 7.0, y(v))], Stroke::new(2.0, theme::TEXT));
-            }
-            let label = format!("{:.0}%", row.win_rate * 100.0);
-            let at = pos2(cx, y(row.ci_high) - 16.0);
-            if Some(i) == best {
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(format!("{:.1}%", row.win_rate * 100.0), theme::bold(17.0), theme::INK));
-                tag_at(ui, pos2(cx - g.size().x / 2.0 - 8.0, at.y), &format!("{:.1}%", row.win_rate * 100.0), 17.0, theme::GOOD);
-            } else {
-                p.text(at, Align2::CENTER_CENTER, label, theme::bold(15.0), theme::TEXT2);
+            whisker(ui, pos2(cx, y(row.ci_high * 100.0)), pos2(cx, y(row.ci_low * 100.0)), width * 0.44);
+            if let Some(bottom) = labelled[j] {
+                p.text(pos2(cx, bottom), Align2::CENTER_BOTTOM, value(row), value_font.clone(), theme::TEXT);
             }
         }
+        p.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(pt(1.0), Color32::from_white_alpha((0.22 * 255.0) as u8)));
     });
 }
 
 /// Every battle of a route tested: a row for each in route order, its last Pokémon's picture,
-/// its win rate as a bar, the hardest in red.
+/// its win rate as a bar, the hardest picked out in red.
 pub fn route(ui: &mut Ui, c: &Comparison) {
     let ok: Vec<usize> = (0..c.rows.len()).filter(|&i| c.rows[i].error.is_none() && c.rows[i].battles > 0).collect();
     let hardest = ok.iter().copied().min_by(|&a, &b| c.rows[a].win_rate.total_cmp(&c.rows[b].win_rate));
-    let headline = hardest.map(|i| ("Hardest battle".to_string(), format!("{:.1}%", c.rows[i].win_rate * 100.0), theme::BAD));
-    let header = Header { title: "Route Test", subtitle: [c.battle.clone(), c.settings.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), headline, hero: hardest.and_then(|i| c.rows[i].species.clone()) };
+    let header = Header {
+        title: "Route Test",
+        kicker: c.battle.clone(),
+        headline: hardest.map(|i| (format!("Hardest · {}", c.rows[i].name), pct(c.rows[i].win_rate), theme::BAD)),
+        hero: hardest.and_then(|i| c.rows[i].species.clone()),
+        note: joined([&format!("{} battles", c.rows.len()), &c.verdict, &c.settings]),
+    };
     page(ui, header, |ui| {
         let room = ui.max_rect();
-        let p = ui.painter().clone();
         let n = c.rows.len().max(1);
-        let cols = if n > 12 { 2 } else { 1 };
+        let cols = if n > 10 { 2 } else { 1 };
         let per = n.div_ceil(cols);
-        let gap = 28.0;
+        let gap = 36.0;
         let cw = (room.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-        let rh = ((room.height() - 26.0) / per as f32).min(52.0);
+        let rh = (room.height() / per as f32).min(52.0);
         for (k, row) in c.rows.iter().enumerate() {
             let (col, i) = (k / per, k % per);
             let r = Rect::from_min_size(pos2(room.left() + col as f32 * (cw + gap), room.top() + i as f32 * rh), vec2(cw, rh - 3.0));
-            if i % 2 == 0 {
-                p.rect_filled(r, 0.0, Color32::from_white_alpha(6));
-            }
             let hard = Some(k) == hardest;
             if hard {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 0.0, theme::BAD);
+                highlight(ui, r, theme::BAD);
+            } else if i % 2 == 1 {
+                stripe(ui, r);
             }
-            let side = (rh - 6.0).min(40.0);
+            let cy = r.center().y;
+            let side = (rh - 8.0).min(38.0);
             if let Some(s) = &row.species {
-                picture(ui, s, Rect::from_center_size(pos2(r.left() + 10.0 + side / 2.0, r.center().y), vec2(side, side)), 1.0);
+                picture(ui, s, Rect::from_center_size(pos2(r.left() + 12.0 + side / 2.0, cy), vec2(side, side)));
             }
-            let nx = r.left() + side + 18.0;
+            let nx = r.left() + side + 22.0;
             let name_w = cw * 0.42;
-            p.galley(pos2(nx, r.center().y - 10.0), fit(ui, &row.name, theme::bold(if rh > 40.0 { 17.0 } else { 15.0 }), theme::TEXT, name_w - side - 10.0), theme::TEXT);
-            let track = Rect::from_min_max(pos2(r.left() + name_w + 10.0, r.center().y - 7.0), pos2(r.right() - 84.0, r.center().y + 7.0));
+            let g = fit(ui, &row.name, theme::bold(if rh > 40.0 { 17.0 } else { 15.0 }), theme::TEXT, name_w - side - 14.0);
+            put(ui, nx, cy + 6.0, Align::Min, g, 0.0);
+            let t = Rect::from_min_max(pos2(r.left() + name_w + 10.0, cy - 6.0), pos2(r.right() - 80.0, cy + 6.0));
             if let Some(e) = &row.error {
-                p.galley(pos2(track.left(), r.center().y - 8.0), fit(ui, e, FontId::proportional(13.0), theme::BAD, track.width()), theme::BAD);
+                put(ui, t.left(), cy + 5.0, Align::Min, fit(ui, e, reg(13.0), theme::BAD, t.width()), 0.0);
                 continue;
             }
-            let colour = if hard { theme::BAD } else if row.win_rate >= 0.9 { theme::GOOD } else { theme::accent() };
-            let fill = bar(ui, track, row.win_rate as f32, colour);
-            let _ = fill;
-            p.text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.1}%", row.win_rate * 100.0), theme::bold(18.0), if hard { theme::BAD } else { theme::TEXT });
+            let colour = if hard { theme::BAD } else { theme::accent() };
+            track(ui, t);
+            bar(ui, t.left(), t.left() + t.width() * row.win_rate as f32, t.top(), t.bottom(), colour);
+            text(ui, r.right() - 8.0, cy + 6.5, Align::Max, pct(row.win_rate), theme::bold(18.0), if hard { theme::BAD } else { theme::TEXT });
         }
-        let note = if c.verdict.is_empty() { format!("{} battles", c.rows.len()) } else { c.verdict.clone() };
-        p.galley(pos2(room.left(), room.bottom() - 20.0), fit(ui, &note, FontId::proportional(14.0), theme::MUTED, room.width()), theme::MUTED);
     });
 }
 
@@ -1228,6 +1766,16 @@ mod tests {
         let mut l = sample_comparison(&[("L60", 0.42), ("L61", 0.51), ("L62", 0.58), ("L63", 0.66), ("L64", 0.71), ("L65", 0.87), ("L66", 0.89), ("L67", 0.89), ("L68", 0.92), ("L69", 0.91), ("L70", 0.93)]);
         l.winner = None;
         save(&out.join("g6-levels.png"), |ui| levels(ui, &l)).unwrap();
+        // Lv 60 to 100, as many as a level test can hold: the labels must not crowd.
+        let rates = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.001, 0.017, 0.025, 0.045, 0.052, 0.057, 0.313, 0.687, 0.705, 0.712, 0.731, 0.774, 0.792, 0.824, 0.831, 0.849, 0.875, 0.91, 0.914, 0.926, 0.938, 0.947, 0.96, 0.968, 0.932, 0.926, 0.926, 0.926, 0.926, 0.926, 0.926, 0.915, 0.915, 0.914];
+        let names: Vec<String> = (60..=100).map(|n| format!("L{n}")).collect();
+        let mut many = sample_comparison(&names.iter().map(String::as_str).zip(rates).collect::<Vec<_>>());
+        many.winner = None;
+        save(&out.join("g6-levels-many.png"), |ui| levels(ui, &many)).unwrap();
+        let names: Vec<String> = (20..=100).map(|n| format!("L{n}")).collect();
+        let mut most = sample_comparison(&names.iter().map(String::as_str).zip((0..81).map(|i| (i as f64 / 60.0).min(0.97))).collect::<Vec<_>>());
+        most.winner = None;
+        save(&out.join("g6-levels-most.png"), |ui| levels(ui, &most)).unwrap();
         let mut rt = sample_comparison(&[("1. Rival1 Squirtle", 0.99), ("2. Bug Catcher Rick", 1.0), ("3. Leader Brock", 0.83), ("4. Rival2", 0.95), ("5. Leader Misty", 0.71), ("6. Rocket", 0.97), ("7. Leader Lt. Surge", 0.96), ("8. Leader Erika", 0.99), ("9. Leader Koga", 0.92), ("10. Leader Sabrina", 0.88), ("11. Leader Blaine", 0.94), ("12. Leader Giovanni", 0.9), ("13. Lorelei", 0.86), ("14. Bruno", 0.97), ("15. Agatha", 0.78), ("16. Lance", 0.8), ("17. Champion Blue", 0.87)]);
         for (row, sp) in rt.rows.iter_mut().zip(["Squirtle", "Weedle", "Onix", "Pidgeotto", "Starmie", "Raticate", "Raichu", "Vileplume", "Weezing", "Alakazam", "Arcanine", "Rhydon", "Lapras", "Machamp", "Gengar", "Dragonite", "Blastoise"]) {
             row.species = Some(sp.into());

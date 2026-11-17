@@ -21,6 +21,7 @@ mod reset_times;
 mod report;
 mod sprites;
 mod theme;
+mod trainer_art;
 mod variants;
 mod viewer;
 

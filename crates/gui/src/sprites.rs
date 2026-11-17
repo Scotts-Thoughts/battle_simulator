@@ -104,6 +104,31 @@ pub fn texture_id(ctx: &egui::Context, species: &str) -> Option<egui::TextureId>
     dex_number(species).and_then(|d| texture(ctx, d)).map(|t| t.id())
 }
 
+/// The species' picture trimmed to its visible pixels, as STP's tables and headlines show it:
+/// the texture, the part of it to draw (in UV), and that part's width over its height.
+pub fn trimmed(ctx: &egui::Context, species: &str) -> Option<(egui::TextureId, egui::Rect, f32)> {
+    static BOXES: LazyLock<Mutex<HashMap<u16, Option<(egui::Rect, f32)>>>> = LazyLock::new(Default::default);
+    let dex = dex_number(species)?;
+    let tex = texture(ctx, dex)?;
+    let (uv, aspect) = (*BOXES.lock().unwrap().entry(dex).or_insert_with(|| {
+        let bytes = SPRITES.iter().find(|(n, _)| *n == dex)?.1;
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?.to_rgba8();
+        // STP counts a pixel as visible above alpha 24.
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y, p) in img.enumerate_pixels() {
+            if p[3] > 24 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        Some((egui::Rect::from_min_max(egui::pos2(x0 as f32 / w, y0 as f32 / h), egui::pos2(x1 as f32 / w, y1 as f32 / h)), (x1 - x0) as f32 / (y1 - y0) as f32))
+    }))?;
+    Some((tex.id(), uv, aspect))
+}
+
 /// The species' picture in a `size` square; the square is left empty when there is none, so rows
 /// line up either way.
 pub fn show(ui: &mut egui::Ui, species: &str, size: f32) -> egui::Response {

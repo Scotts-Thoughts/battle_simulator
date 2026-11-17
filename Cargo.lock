@@ -602,7 +602,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -759,7 +759,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crystal"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "emu",
@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "crystal_native"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crystal",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "emu"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "gen1"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crystal",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "gen1_native"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crystal",
@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "gen3"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "emu",
@@ -1289,14 +1289,14 @@ dependencies = [
 
 [[package]]
 name = "gen3_native"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "native_core",
 ]
 
 [[package]]
 name = "gen4"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "emu",
@@ -1305,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "gen4_native"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "native_core",
 ]
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "gui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crystal",
@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "native_core"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "ndk"
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "route"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "sim"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3087,7 +3087,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strategy"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]

@@ -24,4 +24,24 @@ fn main() {
     out += "];
 ";
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("sprites.rs"), out).expect("writing sprites.rs");
+
+    // assets/trainers/<game>/<trainer>.webp: the major trainers' faces, for `src/trainer_art.rs`.
+    println!("cargo:rerun-if-changed=assets/trainers");
+    let dir = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("assets/trainers");
+    let mut faces: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+    for game in std::fs::read_dir(&dir).expect("reading assets/trainers").filter_map(|e| e.ok()).filter(|e| e.path().is_dir()) {
+        println!("cargo:rerun-if-changed={}", game.path().display());
+        for p in std::fs::read_dir(game.path()).expect("reading a game's trainers").filter_map(|e| e.ok().map(|e| e.path())) {
+            if p.extension().is_some_and(|x| x == "webp") {
+                faces.push((game.file_name().to_string_lossy().into_owned(), p.file_stem().unwrap().to_string_lossy().into_owned(), p));
+            }
+        }
+    }
+    faces.sort();
+    let mut out = String::from("pub static FACES: &[(&str, &str, &[u8])] = &[\n");
+    for (game, name, p) in faces {
+        out += &format!("    ({game:?}, {name:?}, include_bytes!({:?})),\n", p.display().to_string());
+    }
+    out += "];\n";
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("trainer_faces.rs"), out).expect("writing trainer_faces.rs");
 }

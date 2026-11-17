@@ -1,0 +1,37 @@
+{
+  "id": 53,
+  "title": "compare button should be available even if the user has a single strategy",
+  "description": "i need to be able to access the ability to test 1 strategy across a bunch of levels, which I can't access if the compare button is greyed out.",
+  "status": "fix-applied",
+  "created": "2026-11-17T18:00:49Z",
+  "updated": "2026-11-17T18:12:17Z",
+  "screenshot": "screenshot.png",
+  "attachments": [
+    "attachments/strategy.strat"
+  ],
+  "context": {
+    "app": "battlesim-gui 0.1.1 (release, windows)",
+    "battle": "Cloyster L73 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2026 desktop backups\\Crystal-2026 v2.0.0.gbc)",
+    "queue": "1 waiting, 0 done, 0 failed",
+    "run_settings": "battles 50, Authentic RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\C200-Cloyster-1-12812-8a140875\\157 Pkmn Trainer Red (63-1).save_state",
+    "screen": "3 Strategy",
+    "status_message": "Issue #52 saved: \"multi-way toggle + settings gear to open additional options\" (Issues, Ctrl+I)",
+    "window": "1547×1146 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-11-17T18:00:49Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-11-17T18:12:17Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Compare is always available, so one strategy can reach Across levels on 4 Test"
+    }
+  ]
+}

@@ -2,9 +2,9 @@
   "id": 47,
   "title": "right now, the constant use of gradients is making the ui a bit overwhelming to look at, especially with all of the extremely bright outlines",
   "description": "",
-  "status": "open",
+  "status": "fix-applied",
   "created": "2026-11-13T03:57:24Z",
-  "updated": "2026-11-13T03:57:24Z",
+  "updated": "2026-11-17T17:22:24Z",
   "screenshot": "screenshot.png",
   "attachments": [],
   "context": {
@@ -24,6 +24,12 @@
       "by": "user",
       "status": "open",
       "note": "Reported"
+    },
+    {
+      "at": "2026-11-17T17:22:24Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Flat cards and buttons, fainter edges, smaller dimmer run-colour wedge"
     }
   ]
 }

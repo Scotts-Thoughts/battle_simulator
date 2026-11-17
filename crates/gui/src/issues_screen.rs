@@ -47,6 +47,8 @@ pub struct IssuesScreen {
     issues: Vec<Issue>,
     errors: Vec<String>,
     scanned: Option<Instant>,
+    /// A rescan on another thread, and when it started.
+    scan: Option<(Instant, std::thread::JoinHandle<(Vec<Issue>, Vec<String>)>)>,
     filter: Filter,
     selected: Option<String>,
     /// Why it is being sent back (Still broken / Reopen).
@@ -62,6 +64,7 @@ impl IssuesScreen {
             issues: vec![],
             errors: vec![],
             scanned: None,
+            scan: None,
             filter: Filter::Active,
             selected: None,
             note: String::new(),
@@ -73,12 +76,27 @@ impl IssuesScreen {
     }
 
     /// Read the folder again if it has been a while (or now, with `force`).
+    /// The rescans every few seconds read on another thread, and are shown once done; `force`
+    /// reads now, on this one (and drops a rescan started before it).
     pub fn refresh(&mut self, force: bool) {
-        if !force && self.scanned.is_some_and(|t| t.elapsed() < RESCAN) {
+        if force {
+            self.scan = None;
+            (self.issues, self.errors) = issues::scan(&self.root);
+            self.scanned = Some(Instant::now());
             return;
         }
-        (self.issues, self.errors) = issues::scan(&self.root);
-        self.scanned = Some(Instant::now());
+        if self.scan.as_ref().is_some_and(|(_, h)| h.is_finished()) {
+            let (started, h) = self.scan.take().unwrap();
+            if let Ok(found) = h.join() {
+                (self.issues, self.errors) = found;
+                self.scanned = Some(started);
+            }
+        }
+        if self.scan.is_some() || self.scanned.is_some_and(|t| t.elapsed() < RESCAN) {
+            return;
+        }
+        let root = self.root.clone();
+        self.scan = Some((Instant::now(), std::thread::spawn(move || issues::scan(&root))));
     }
 
     /// Fixes waiting for a person to check them.
@@ -96,7 +114,7 @@ impl IssuesScreen {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Action {
-        ui.ctx().request_repaint_after(RESCAN);
+        ui.ctx().request_repaint_after(if self.scan.is_some() { Duration::from_millis(30) } else { RESCAN });
         let mut action = Action::None;
         let count = |f: Filter| self.issues.iter().filter(|i| f.admits(i.file.status)).count();
         let counts = [count(Filter::Active), count(Filter::ToCheck), count(Filter::Open), count(Filter::Resolved), count(Filter::All)];

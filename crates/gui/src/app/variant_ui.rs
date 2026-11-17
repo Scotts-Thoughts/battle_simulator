@@ -605,8 +605,9 @@ impl App {
         }
     }
 
-    /// The battle's variants, across the top of 2 Configure and 3 Strategy: one chip each (click
-    /// to switch, double-click to rename), and New, Duplicate, Rename, Delete, Copy from, Compare.
+    /// The battle's variants, across the top of 2 Configure and 3 Strategy: a dropdown listing them
+    /// with their latest win rates (pick one to switch to it), and New, Duplicate, Rename, Delete,
+    /// Copy from, Compare.
     pub(super) fn variant_bar(&mut self, ui: &mut egui::Ui) {
         let state = self.state.trim().to_owned();
         let Some(set) = self.variants.as_ref().filter(|s| s.state == state && !s.variants.is_empty()) else { return };
@@ -623,52 +624,23 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             theme::caption(ui, "Variants");
-            for v in &set.variants {
-                if let Some((id, name)) = renaming.as_mut()
-                    && *id == v.id
-                {
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(140.0));
-                    if !r.has_focus() && !r.lost_focus() {
-                        r.request_focus();
-                    }
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if enter || ui.add(theme::ghost("OK").small()).clicked() {
-                        acts.push(Act::Rename(v.id, name.clone()));
-                    } else if escape || ui.add(theme::ghost("Cancel").small()).clicked() {
-                        acts.push(Act::CancelRename);
-                    }
-                    continue;
+            if let Some((id, name)) = renaming.as_mut() {
+                let id = *id;
+                let r = ui.add(egui::TextEdit::singleline(name).desired_width(220.0));
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
                 }
-                let on = active == Some(v.id);
-                let stale = v.last.as_ref().is_some_and(|r| r.strategy != v.strategy || r.mon != v.mon);
-                let label = match &v.last {
-                    Some(r) => format!("{}  {:.1}%{}", v.name, r.win_rate * 100.0, if stale { "*" } else { "" }),
-                    None => v.name.clone(),
-                };
-                let chip = if on { theme::chip(&label, theme::GROUND, theme::accent(), theme::accent()) } else { theme::chip(&label, theme::TEXT2, theme::PANEL2, theme::BORDER2) };
-                let mut tip = if on { "Being edited. Double-click to rename.".to_string() } else { "Click to switch to it (this one is kept as it is). Double-click to rename.".to_string() };
-                if let Some(r) = &v.last {
-                    tip += &format!(
-                        "\n\nLatest: {:.1}% of {} battles (95% CI {:.1} – {:.1}), {}{}",
-                        r.win_rate * 100.0,
-                        library::group(r.battles),
-                        r.ci_low * 100.0,
-                        r.ci_high * 100.0,
-                        crate::issues::ago(&r.finished),
-                        if stale { "\n* changed since" } else { "" }
-                    );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if enter || ui.add(theme::ghost("OK").small()).clicked() {
+                    acts.push(Act::Rename(id, name.clone()));
+                } else if escape || ui.add(theme::ghost("Cancel").small()).clicked() {
+                    acts.push(Act::CancelRename);
                 }
-                if v.mon.is_some() {
-                    tip += "\nYour Pokémon is changed in this variant (2 Configure).";
-                }
-                let r = ui.add(chip).on_hover_text(tip);
-                if r.double_clicked() {
-                    acts.push(Act::StartRename(v.id));
-                } else if r.clicked() && !on {
-                    acts.push(Act::Switch(v.id));
-                }
+            } else if let Some(id) = variant_dropdown(ui, set, active) {
+                acts.push(Act::Switch(id));
             }
+            ui.add_space(4.0);
             if ui.add(theme::dashed("+ New")).on_hover_text("A fresh strategy for this battle as another variant, your Pokémon as the save state has it").clicked() {
                 acts.push(Act::New);
             }
@@ -721,8 +693,15 @@ impl App {
                 .on_hover_text("Rename, delete, copy from another playthrough");
             }
             ui.add_space(8.0);
-            let b = ui.add_enabled(compare_n >= 2 || set.variants.len() >= 2, theme::ghost(&format!("Compare ({compare_n})")));
-            if b.on_hover_text("Test the variants against each other on the same battles (4 Test)").on_disabled_hover_text("Add a second variant to compare").clicked() {
+            // Always there (issue #53): 4 Test also tests one strategy across levels, which needs
+            // only the one variant.
+            let b = ui.add(theme::ghost(&format!("Compare ({compare_n})")));
+            let tip = if set.variants.len() >= 2 {
+                "Test the variants against each other on the same battles, or this one across levels (4 Test)"
+            } else {
+                "Test this strategy across levels (4 Test); add a second variant to compare them"
+            };
+            if b.on_hover_text(tip).clicked() {
                 acts.push(Act::GoCompare);
             }
         });
@@ -1114,6 +1093,138 @@ impl App {
         }
         self.do_acts(acts);
     }
+}
+
+/// A variant's latest win rate for the dropdown: "14.0%", with "*" when it has changed since.
+fn variant_rate(v: &Variant) -> String {
+    let stale = v.last.as_ref().is_some_and(|r| r.strategy != v.strategy || r.mon != v.mon);
+    v.last.as_ref().map(|r| format!("{:.1}%{}", r.win_rate * 100.0, if stale { "*" } else { "" })).unwrap_or_default()
+}
+
+/// The variants as a dropdown (issue #46: a chip each was cluttered): the one being edited and its
+/// win rate on the button; open, a list with each one's name, win rate and battles, a search box
+/// on top (type to filter, arrows, Enter, as the other dropdowns). The variant picked, if it is
+/// not the one being edited.
+fn variant_dropdown(ui: &mut egui::Ui, set: &variants::VariantSet, active: Option<u64>) -> Option<u64> {
+    const WIDTH: f32 = 340.0;
+    let id = ui.id().with("variant-dropdown");
+    let current = active.and_then(|a| set.get(a));
+    let text: egui::WidgetText = match current {
+        Some(v) => {
+            let rate = variant_rate(v);
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&v.name, 0.0, egui::TextFormat { font_id: theme::bold(13.5), color: theme::TEXT, ..Default::default() });
+            if !rate.is_empty() {
+                job.append(&rate, 10.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::MUTED, ..Default::default() });
+            }
+            job.into()
+        }
+        None => egui::RichText::new("none (opened from a saved test)").color(theme::MUTED).into(),
+    };
+    let mut picked = None;
+    let r = egui::ComboBox::from_id_salt(id).selected_text(text).width(260.0).height(420.0).show_ui(ui, |ui| {
+        ui.set_min_width(WIDTH);
+        let key = id.with("filter");
+        let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+        let sel_key = id.with("highlight");
+        let shown = |filter: &str| -> Vec<&Variant> {
+            let f = sim::backend::normalize(filter);
+            set.variants.iter().filter(|v| f.is_empty() || sim::backend::normalize(&v.name).contains(&f)).collect()
+        };
+        let start = set.variants.iter().position(|v| Some(v.id) == active).unwrap_or(0);
+        let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(start);
+        let before = shown(&filter).len();
+        let mut moved = false;
+        if before > 0 {
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    sel = (sel + 1).min(before - 1);
+                    moved = true;
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    sel = sel.saturating_sub(1);
+                    moved = true;
+                }
+            });
+        }
+        let old = filter.clone();
+        let fr = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("search").desired_width(WIDTH));
+        if !fr.has_focus() && filter.is_empty() {
+            fr.request_focus();
+        }
+        if filter != old {
+            sel = 0;
+        }
+        let list = shown(&filter);
+        sel = sel.min(list.len().saturating_sub(1));
+        if fr.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && let Some(v) = list.get(sel)
+        {
+            picked = Some(v.id);
+            ui.close();
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(key, filter.clone());
+            d.insert_temp(sel_key, sel);
+        });
+        ui.add_space(2.0);
+        // Column heads over the rows below, at the same x as their values.
+        let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(WIDTH), 16.0), egui::Sense::hover());
+        let caption = |text: &str| theme::caption_text(text, theme::FAINT).text().to_owned();
+        let font = theme::bold(10.5);
+        let p = ui.painter();
+        p.text(egui::pos2(head.left() + 10.0, head.center().y), egui::Align2::LEFT_CENTER, caption("Variant"), font.clone(), theme::FAINT);
+        p.text(egui::pos2(head.right() - 86.0, head.center().y), egui::Align2::RIGHT_CENTER, caption("Win rate"), font.clone(), theme::FAINT);
+        p.text(egui::pos2(head.right() - 8.0, head.center().y), egui::Align2::RIGHT_CENTER, caption("Battles"), font, theme::FAINT);
+        for (n, v) in list.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(WIDTH), 26.0), egui::Sense::click());
+            let on = Some(v.id) == active;
+            let p = ui.painter();
+            if n == sel || resp.hovered() {
+                p.rect_filled(rect, 2.0, theme::RAISED);
+            }
+            if on {
+                p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), 0.0, theme::accent());
+            }
+            let y = rect.center().y;
+            let name_clip = p.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 150.0, rect.bottom())));
+            name_clip.text(egui::pos2(rect.left() + 10.0, y), egui::Align2::LEFT_CENTER, &v.name, if on { theme::bold(13.5) } else { egui::FontId::proportional(13.5) }, if on { theme::accent() } else { theme::TEXT });
+            let rate = variant_rate(v);
+            p.text(egui::pos2(rect.right() - 86.0, y), egui::Align2::RIGHT_CENTER, if rate.is_empty() { "–" } else { &rate }, egui::FontId::proportional(13.0), if rate.is_empty() { theme::FAINT } else { theme::TEXT2 });
+            let battles = v.last.as_ref().map(|r| library::group(r.battles)).unwrap_or_else(|| "not run".into());
+            p.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, battles, egui::FontId::proportional(12.0), theme::MUTED);
+            let mut tip = if on { "Being edited".to_string() } else { "Switch to it (the one being edited is kept as it is)".to_string() };
+            if let Some(r) = &v.last {
+                tip += &format!("\n\nLatest: {:.1}% of {} battles (95% CI {:.1} – {:.1}), {}", r.win_rate * 100.0, library::group(r.battles), r.ci_low * 100.0, r.ci_high * 100.0, crate::issues::ago(&r.finished));
+                if rate.ends_with('*') {
+                    tip += "\n* changed since";
+                }
+            }
+            if v.mon.is_some() {
+                tip += "\nYour Pokémon is changed in this variant (2 Configure).";
+            }
+            if moved && n == sel {
+                resp.scroll_to_me(None);
+            }
+            if resp.on_hover_text(tip).clicked() {
+                picked = Some(v.id);
+                ui.close();
+            }
+        }
+        if list.is_empty() {
+            ui.label(egui::RichText::new("No variant has that in its name").color(theme::FAINT));
+        }
+    });
+    r.response.on_hover_text("The battle's variants: pick one to switch to it. Rename and delete are under …");
+    // A closed list starts afresh next time it opens.
+    if r.inner.is_none() {
+        ui.data_mut(|d| {
+            d.remove::<String>(id.with("filter"));
+            d.remove::<usize>(id.with("highlight"));
+        });
+    }
+    picked.filter(|&p| Some(p) != active)
 }
 
 /// `base` at `level`: the stats worked out again from its IVs, EVs (or DVs and stat exp) and

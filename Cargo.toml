@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/emu", "crates/crystal", "crates/native_core", "crates/crystal_native", "crates/gen1", "crates/gen1_native", "crates/gen3", "crates/gen3_native", "crates/gen4", "crates/gen4_native", "crates/strategy", "crates/sim", "crates/route", "crates/cli", "crates/gui"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 

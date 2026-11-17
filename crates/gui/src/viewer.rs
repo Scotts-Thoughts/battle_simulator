@@ -128,11 +128,31 @@ fn argb_to_rgba(src: &[u32], out: &mut Vec<u8>) {
     }
 }
 
+/// A machine state to seek from, with where the host random stream stood (parity and ideal
+/// modes keep it outside the save state; without it a seek plays a different battle).
+struct Checkpoint {
+    state: Vec<u8>,
+    rng: Option<u64>,
+}
+
+impl Checkpoint {
+    fn of(m: &dyn Machine) -> Checkpoint {
+        Checkpoint { state: m.save_state(), rng: m.host_rng() }
+    }
+
+    fn restore(&self, m: &mut dyn Machine) {
+        m.restore(&self.state);
+        if let Some(r) = self.rng {
+            m.set_host_rng(r);
+        }
+    }
+}
+
 /// What the simulating thread has produced and the player has not yet taken.
 #[derive(Default)]
 struct Feed {
     inputs: Vec<u32>,
-    checkpoints: Vec<Vec<u8>>,
+    checkpoints: Vec<Checkpoint>,
     turn_starts: Vec<u64>,
     record: Option<RunRecord>,
     done: bool,
@@ -147,7 +167,7 @@ struct Player<'g> {
     /// The buttons of every frame simulated so far.
     inputs: Vec<u32>,
     /// `checkpoints[k]` is the state at position `k * every`; `[0]` is the start state.
-    checkpoints: Vec<Vec<u8>>,
+    checkpoints: Vec<Checkpoint>,
     every: u64,
     turn_starts: Vec<u64>,
     /// The whole battle has been simulated.
@@ -241,7 +261,7 @@ impl Player<'_> {
         }
         let p = p.clamp(1, self.n());
         let k = (p.saturating_sub(SETTLE) / self.every) as usize;
-        self.emu.restore(&self.checkpoints[k]);
+        self.checkpoints[k].restore(self.emu.as_mut());
         self.pos = k as u64 * self.every;
         while self.pos < p {
             self.advance();
@@ -307,7 +327,7 @@ impl Player<'_> {
                 self.seek_turn(target);
             }
             Cmd::Export(path) => {
-                let result = sim::replay::write_shuckie_replay(&path, self.game, self.machine, &self.rom_path, &self.checkpoints[0], &self.inputs);
+                let result = sim::replay::write_shuckie_replay(&path, self.game, self.machine, &self.rom_path, &self.checkpoints[0].state, &self.inputs);
                 let mut s = self.shared.lock().unwrap();
                 s.message = Some(match result {
                     Ok(()) => format!("Wrote {}", path.display()),
@@ -329,7 +349,16 @@ impl Viewer {
         let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
         let (s2, sp2, st2) = (shared.clone(), speed.clone(), stop.clone());
         let (index, seed) = (job.index, job.seed);
-        let export_problem = sim::replay::export_problem(job.config.rng, job.config.turbo);
+        // A native (parity) battle's random numbers come from the simulator, which a replay cannot
+        // carry: its buttons alone play a different battle. (The results' replay export searches
+        // for button timing that makes the real game roll the same numbers instead.)
+        let export_problem = if job.config.rng == sim::RngMode::Parity {
+            Some(
+                "Not available for battles run on the native battle engine: it feeds the game its own random numbers, which a replay cannot carry, so the replay would play a different battle. Use the .replay… button in the results instead: it searches for button timing that reproduces the battle.",
+            )
+        } else {
+            sim::replay::export_problem(job.config.rng, job.config.turbo)
+        };
         let export_dir = sim::replay::replays_dir_for(&job.state_path)
             .filter(|d| d.is_dir())
             .or_else(|| job.state_path.parent().map(|p| p.to_path_buf()))
@@ -585,6 +614,7 @@ fn run_thread(
     let mut emu = driver.emulator();
     let start_state = driver.start_state(emu.as_mut(), job.index);
     let every = checkpoint_every(start_state.len());
+    let start_state = Checkpoint { state: start_state, rng: emu.host_rng() };
 
     // Simulate on a second emulator, handing over each frame's buttons, a checkpoint every
     // `every` frames and where each turn starts, while this thread plays them back.
@@ -602,7 +632,7 @@ fn run_thread(
                 if stop.load(Ordering::Relaxed) || quit.load(Ordering::Relaxed) {
                     return false;
                 }
-                let checkpoint = pr.frame.is_multiple_of(every).then(|| e.save_state());
+                let checkpoint = pr.frame.is_multiple_of(every).then(|| Checkpoint::of(e));
                 let mut f = feed.lock().unwrap();
                 f.inputs.push(pr.buttons);
                 f.checkpoints.extend(checkpoint);
@@ -860,5 +890,148 @@ mod tests {
         }
         drop(tx);
         thread.join().unwrap();
+    }
+
+    /// A native (parity-mode) Crystal battle: parity feeds the game a host random stream that the
+    /// save states do not hold, so a seek must put the stream back with the checkpoint, or the
+    /// battle from there is another one (issue: watching a native run showed moves the strategy
+    /// never picks). Seeks must show the frames of a straight playback, late in the battle too.
+    /// Skips without the user's Cloyster vs Red state or the Crystal ROM.
+    #[test]
+    fn parity_seeks_play_the_simulated_battle() {
+        let Some(appdata) = std::env::var_os("APPDATA") else { return };
+        let state_path = std::path::Path::new(&appdata).join("battlesim/replays/C200-Cloyster-1-12812-8a140875/157 Pkmn Trainer Red (63-1).save_state");
+        let Ok(state) = std::fs::read(&state_path) else {
+            eprintln!("skipping: {} is missing", state_path.display());
+            return;
+        };
+        let Ok(paths) = GamePaths::resolve(None, None, None, None, Some(&state)) else { return };
+        let Ok(game) = Game::load(&paths) else {
+            eprintln!("skipping: no Crystal ROM");
+            return;
+        };
+        let p = sim::prepare(&game, &state, &sim::SetupOptions { fast: true, ..Default::default() }).unwrap();
+        let text = "Snorlax:\n  Curse to atk +6, Rest, Return until KO\n  when my.status == par: Rest\ndefault: Return until KO\n";
+        let (strategy, _) = sim::load_strategy(text, &game, &p.info).unwrap();
+        let game = Arc::new(game);
+        let snapshot = Arc::new(p.snapshot);
+        let config = RunConfig { rng: sim::RngMode::Parity, ..Default::default() };
+        let job = ViewerJob {
+            game: game.clone(),
+            strategy: strategy.clone(),
+            snapshot: snapshot.clone(),
+            machine: p.machine,
+            config: config.clone(),
+            seed: 1,
+            index: 0,
+            rom_path: paths.rom.clone(),
+            state_path,
+            expected_frames: None,
+        };
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = {
+            let (shared, stop, speed) = (shared.clone(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+            std::thread::spawn(move || run_thread(job, shared, speed, stop, rx, egui::Context::default(), None))
+        };
+        let wait = |done: &dyn Fn(&Shared) -> bool| {
+            let t = Instant::now();
+            while !done(&shared.lock().unwrap()) {
+                assert!(t.elapsed() < Duration::from_secs(300), "the viewer thread did not get there");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&|s| s.phase == Phase::Playing);
+        tx.send(Cmd::Toggle).unwrap();
+        wait(&|s| !s.playing && s.record.is_some());
+        let (n, inputs) = {
+            let s = shared.lock().unwrap();
+            (s.n, s.record.as_ref().unwrap().inputs.clone().unwrap())
+        };
+        assert!(n > 1000, "a battle of {n} frames is too short for this test");
+        let positions = [n / 4, n / 2, 3 * n / 4, n - 5, n];
+
+        let driver = Driver { game: &game, strategy: &strategy, snapshot: &snapshot, machine: p.machine, config, master_seed: 1 };
+        let mut emu = driver.emulator();
+        let start = driver.start_state(emu.as_mut(), 0);
+        emu.restore(&start);
+        emu.set_rendering(true);
+        let mut want = std::collections::BTreeMap::new();
+        let mut buf = Vec::new();
+        for (pos, &b) in (1..=n).zip(&inputs) {
+            emu.run_frame(Buttons(b));
+            if positions.contains(&pos) {
+                argb_to_rgba(emu.frame_pixels(), &mut buf);
+                want.insert(pos, buf.clone());
+            }
+        }
+
+        for &pos in positions.iter().rev().chain(positions.iter()) {
+            let before = shared.lock().unwrap().frame_no;
+            tx.send(Cmd::Seek(pos)).unwrap();
+            wait(&|s| s.frame_no > before);
+            let s = shared.lock().unwrap();
+            assert_eq!(s.pos, pos);
+            let differing = s.frame.chunks_exact(4).zip(want[&pos].chunks_exact(4)).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "after seeking to {pos} of {n}, {differing} pixels differ from the straight playback");
+        }
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// Playback from any checkpoint of a parity battle, as a seek does, must end as the simulated
+    /// battle did: the checkpoint has to carry the host random stream (see [`Checkpoint`]).
+    /// Crystal (the Game Boy core's `Random` override) and Emerald (the GBA shim's hooks); the DS
+    /// keeps its battle RNG in the game's RAM. Skips without the user's states or ROMs.
+    #[test]
+    fn parity_checkpoints_play_on_as_simulated() {
+        check_parity_checkpoints(
+            "battlesim/replays/C200-Cloyster-1-12812-8a140875/157 Pkmn Trainer Red (63-1).save_state",
+            "Snorlax:\n  Curse to atk +6, Rest, Return until KO\n  when my.status == par: Rest\ndefault: Return until KO\n",
+        );
+        check_parity_checkpoints("battlesim/replays/e-torchic-1-20300-51b6463c/022 Leader Roxanne (265).save_state", "default: best\n");
+    }
+
+    fn check_parity_checkpoints(state: &str, text: &str) {
+        let Some(appdata) = std::env::var_os("APPDATA") else { return };
+        let state_path = std::path::Path::new(&appdata).join(state);
+        let Ok(state) = std::fs::read(&state_path) else {
+            eprintln!("skipping: {} is missing", state_path.display());
+            return;
+        };
+        let Ok(paths) = GamePaths::resolve(None, None, None, None, Some(&state)) else { return };
+        let Ok(game) = Game::load(&paths) else {
+            eprintln!("skipping: no ROM for {}", state_path.display());
+            return;
+        };
+        let p = sim::prepare(&game, &state, &sim::SetupOptions { fast: true, ..Default::default() }).unwrap();
+        let (strategy, _) = sim::load_strategy(text, &game, &p.info).unwrap();
+        let config = RunConfig { rng: sim::RngMode::Parity, keep_inputs: true, ..Default::default() };
+        let driver = Driver { game: &game, strategy: &strategy, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 1 };
+        let every = 300;
+        let mut checkpoints = Vec::new();
+        let mut emu = driver.emulator();
+        let mut hook = |e: &dyn Machine, pr: &RunProgress| -> bool {
+            if pr.frame.is_multiple_of(every) {
+                checkpoints.push((pr.frame, Checkpoint::of(e)));
+            }
+            true
+        };
+        let record = driver.run(emu.as_mut(), 0, Some(&mut hook));
+        let inputs = record.inputs.clone().unwrap();
+        let end = |m: &dyn Machine| {
+            let s = game.backend.state(m);
+            (s.me.hp, s.foe.hp, s.foe_slot)
+        };
+        let want = end(emu.as_ref());
+        assert!(checkpoints.len() > 4, "only {} checkpoints", checkpoints.len());
+        for (frame, c) in &checkpoints {
+            let mut m = driver.emulator();
+            c.restore(m.as_mut());
+            for &b in &inputs[*frame as usize..] {
+                m.run_frame(Buttons(b));
+            }
+            assert_eq!(end(m.as_ref()), want, "played on from frame {frame} of {}, the battle ends differently", inputs.len());
+        }
     }
 }

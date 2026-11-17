@@ -34,18 +34,24 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    // wgpu first (DirectX 12 on Windows, on the high-performance GPU); OpenGL only if wgpu can't
-    // start, since Intel's OpenGL driver has crashed the app mid-session.
-    match launch(&args, eframe::Renderer::Wgpu) {
-        Err(eframe::Error::Wgpu(e)) => {
-            eprintln!("wgpu couldn't start ({e}); falling back to OpenGL");
-            launch(&args, eframe::Renderer::Glow)
+    // wgpu on Vulkan alone first. Asked for every backend it starts them all and then draws
+    // with Vulkan anyway (the first one it lists), and looking over DirectX 12's adapters put
+    // about half a second on every launch before the window showed. Without Vulkan, whatever
+    // wgpu finds (DirectX 12); OpenGL only if wgpu can't start at all, since Intel's OpenGL
+    // driver has crashed the app mid-session.
+    for backends in [wgpu::Backends::VULKAN, wgpu::Backends::all()] {
+        match launch(&args, eframe::Renderer::Wgpu, backends) {
+            Err(eframe::Error::Wgpu(e)) => eprintln!("wgpu couldn't start on {backends:?} ({e})"),
+            result => return result,
         }
-        result => result,
     }
+    launch(&args, eframe::Renderer::Glow, wgpu::Backends::all())
 }
 
-fn launch(args: &[String], renderer: eframe::Renderer) -> eframe::Result {
+fn launch(args: &[String], renderer: eframe::Renderer, backends: wgpu::Backends) -> eframe::Result {
+    // WGPU_BACKEND, when set, still picks the backend.
+    let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+    wgpu_setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(backends);
     let paths = app::PathOverrides {
         rom: arg(args, "--rom").map(PathBuf::from),
         sym: arg(args, "--sym").map(PathBuf::from),
@@ -57,6 +63,7 @@ fn launch(args: &[String], renderer: eframe::Renderer) -> eframe::Result {
             .with_title(concat!("Battle Simulator v", env!("CARGO_PKG_VERSION")))
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/porygon-z.png")).expect("bundled icon is a valid PNG")),
         renderer,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: wgpu_setup.into(), ..Default::default() },
         ..Default::default()
     };
     if args.get(1).map(String::as_str) == Some("watch") {

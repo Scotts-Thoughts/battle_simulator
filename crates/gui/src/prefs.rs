@@ -36,6 +36,9 @@ pub struct Prefs {
     pub levels_runs: u64,
     /// The XP router route last opened (reopened on launch).
     pub route: String,
+    /// The replay whose battles were listed on 2 Configure (listed again on launch): blank once
+    /// it was closed, `None` in prefs from before it was kept.
+    pub replay: Option<String>,
     /// Battles for each of the route's battles, testing a route.
     pub route_runs: u64,
     /// ScottsThoughtsData's `win_rate_graphic.py`, which draws a test across levels as a graphic.
@@ -72,6 +75,7 @@ impl Default for Prefs {
             compare_cap: 5000,
             levels_runs: 500,
             route: String::new(),
+            replay: None,
             route_runs: 300,
             graphic_script: String::new(),
             run_colour: true,
@@ -98,9 +102,11 @@ fn list(s: &str) -> Vec<String> {
 
 impl Prefs {
     pub fn load() -> Prefs {
+        file().and_then(|path| std::fs::read_to_string(path).ok()).map(|text| Prefs::parse(&text)).unwrap_or_default()
+    }
+
+    fn parse(text: &str) -> Prefs {
         let mut p = Prefs::default();
-        let Some(path) = file() else { return p };
-        let Ok(text) = std::fs::read_to_string(path) else { return p };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k {
@@ -127,6 +133,7 @@ impl Prefs {
                 "compare_cap" => p.compare_cap = v.parse().unwrap_or(p.compare_cap),
                 "levels_runs" => p.levels_runs = v.parse().unwrap_or(p.levels_runs),
                 "route" => p.route = v.into(),
+                "replay" => p.replay = Some(v.into()),
                 "route_runs" => p.route_runs = v.parse().unwrap_or(p.route_runs),
                 "graphic_script" => p.graphic_script = v.into(),
                 "run_colour" => p.run_colour = v != "0",
@@ -143,6 +150,9 @@ impl Prefs {
         if !p.route.is_empty() && !Path::new(&p.route).exists() {
             p.route.clear();
         }
+        if let Some(r) = p.replay.as_mut().filter(|r| !Path::new(r.as_str()).exists()) {
+            r.clear();
+        }
         p
     }
 
@@ -151,9 +161,13 @@ impl Prefs {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        let _ = std::fs::write(path, self.text());
+    }
+
+    fn text(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
-        let text = format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\n",
+        format!(
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\n{}",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -180,9 +194,9 @@ impl Prefs {
             b(self.native),
             self.graphic_script,
             b(self.run_colour),
-            self.graphics_dir
-        );
-        let _ = std::fs::write(path, text);
+            self.graphics_dir,
+            self.replay.as_ref().map(|r| format!("replay={r}\n")).unwrap_or_default()
+        )
     }
 
     pub fn touch_state(&mut self, p: &str) {
@@ -215,6 +229,30 @@ pub fn short_dir(p: &str) -> String {
         return dir.display().to_string();
     }
     format!("{}\\…\\{}\\{}", parts[0], parts[parts.len() - 2], parts[parts.len() - 1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The replay comes back with the prefs while its file is there, and one that was closed
+    /// stays apart from prefs that never kept one.
+    #[test]
+    fn the_replay_is_kept() {
+        let dir = use_temp_dir();
+        let replay = dir.join("kept.replay");
+        std::fs::write(&replay, b"x").unwrap();
+        let mut p = Prefs::default();
+        assert_eq!(Prefs::parse(&p.text()).replay, None);
+        p.replay = Some(replay.display().to_string());
+        p.graphics_dir = "somewhere".into();
+        let back = Prefs::parse(&p.text());
+        assert_eq!((back.replay, back.graphics_dir), (p.replay.clone(), p.graphics_dir.clone()));
+        p.replay = Some(String::new());
+        assert_eq!(Prefs::parse(&p.text()).replay, Some(String::new()));
+        p.replay = Some(dir.join("gone.replay").display().to_string());
+        assert_eq!(Prefs::parse(&p.text()).replay, Some(String::new()), "its file is gone");
+    }
 }
 
 /// For tests that write the app's files: one temporary folder for the whole test run, set as

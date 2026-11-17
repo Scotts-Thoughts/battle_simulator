@@ -324,11 +324,19 @@ enum CardKind {
 pub struct Card {
     margin: Margin,
     kind: CardKind,
+    top_line: bool,
 }
 
 impl Card {
     pub fn inner_margin(mut self, margin: impl Into<Margin>) -> Card {
         self.margin = margin.into();
+        self
+    }
+
+    /// The run colour carried on from the cut's mark along the whole top edge: for cards stacked
+    /// in a list, where it shows where each one starts (issue #54).
+    pub fn top_line(mut self) -> Card {
+        self.top_line = true;
         self
     }
 
@@ -340,10 +348,15 @@ impl Card {
         let behind = ui.painter().add(Shape::Noop);
         let r = egui::Frame::new().inner_margin(self.margin).show(ui, add);
         let rect = r.response.rect;
-        let shapes = match self.kind {
-            CardKind::Card => card_shapes(rect, if rect.height() < 60.0 { 12.0 } else { CUT }),
+        let big = if rect.height() < 60.0 { 12.0 } else { CUT };
+        let mut shapes = match self.kind {
+            CardKind::Card => card_shapes(rect, big),
             CardKind::Tile => tile_shapes(rect),
         };
+        if self.top_line && self.kind == CardKind::Card {
+            let (l, r, t) = (rect.left() + big, rect.right() - SMALL_CUT, rect.top());
+            shapes.push(Shape::convex_polygon(vec![pos2(l, t), pos2(r, t), pos2(r, t + 2.0), pos2(l - 2.0, t + 2.0)], alpha(accent(), 0.7), Stroke::NONE));
+        }
         ui.painter().set(behind, Shape::Vec(shapes));
         r
     }
@@ -351,12 +364,12 @@ impl Card {
 
 /// A card: the STP cut corner, gradient and run-colour strip.
 pub fn card() -> Card {
-    Card { margin: Margin::symmetric(16, 12), kind: CardKind::Card }
+    Card { margin: Margin::symmetric(16, 12), kind: CardKind::Card, top_line: false }
 }
 
 /// A stat tile: a quieter card.
 pub fn tile() -> Card {
-    Card { margin: Margin::symmetric(14, 10), kind: CardKind::Tile }
+    Card { margin: Margin::symmetric(14, 10), kind: CardKind::Tile, top_line: false }
 }
 
 /// A dialog's frame (egui's modals and windows take an `egui::Frame`): the card colours, the

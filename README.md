@@ -135,8 +135,8 @@ until the 95% interval is within ±1 point), authentic or ideal RNG, a ⚙ menu 
 turbo (Game Boy games) and custom counts, and **Run** (it turns into **Stop** while a run is
 going, and a strip along the bottom shows the progress, live win rate, interval and speed). Run
 saves the strategy first when it has a file, so the file on disk is always the one the results
-belong to. The last state and strategy reopen on launch, and run settings are remembered
-(`%APPDATA%\battlesim\gui.prefs`). Edits made to the strategy file in another editor are picked
+belong to. The last state and strategy reopen on launch, with the replay whose battles were
+listed, and run settings are remembered (`%APPDATA%\battlesim\gui.prefs`). Edits made to the strategy file in another editor are picked
 up within a second; if there are unsaved edits in the app too, it asks which to keep. Any game's
 state can be opened; the game is recognized from it.
 
@@ -154,7 +154,8 @@ state can be opened; the game is recognized from it.
      have the router's colours (rival, gym leader, Elite Four, champion, post-game, boss, team
      admin; *Major* shows only those). Click a battle to load its state; one not made yet is made
      next. The states go under `%APPDATA%\battlesim\replays\` (**Open folder**), so the same
-     replay opens again at once.
+     replay opens again at once. The replay stays listed on the next launch, until it is closed
+     (**×**).
    - **Your Pokémon**, with its picture and its stats as the battle has them, is editable: click
      any stat, IV, EV (DVs and stat experience in Generations 1 and 2), move, PP, the held item or the ability to change it. The level
      has − and + buttons (or type it); its experience is set to the least for that level. **Exp**

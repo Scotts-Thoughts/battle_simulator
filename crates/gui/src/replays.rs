@@ -51,7 +51,23 @@ struct Index {
     size: u64,
     modified: u64,
     game: String,
+    /// The states were made on the ROM the replay was recorded on, so the list needs no warning
+    /// and shows again without the replay being opened (false in an index from before this was
+    /// kept, which is then opened once more to tell).
+    #[serde(default)]
+    same_rom: bool,
     battles: Vec<ReplayBattle>,
+}
+
+/// The replay a save state is a battle of: the one its folder of states was made from (the
+/// folder's index names it), if it is in such a folder.
+pub fn replay_of_state(state: &Path) -> Option<PathBuf> {
+    let dir = state.parent()?;
+    if dir.parent()?.file_name()? != "replays" {
+        return None;
+    }
+    let index: Index = serde_json::from_slice(&std::fs::read(dir.join("index.json")).ok()?).ok()?;
+    Some(PathBuf::from(index.replay))
 }
 
 pub struct ReplayView {
@@ -320,6 +336,38 @@ fn file_name(i: usize, b: &ReplayBattle) -> String {
 }
 
 fn work(path: &Path, paths: Paths, game: Option<Arc<Game>>, shared: &Mutex<Shared>, cancel: &AtomicBool) -> Result<()> {
+    let dir = cache_dir(path)?;
+    let meta = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?;
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let index_path = dir.join("index.json");
+    // The battles as they were listed before, if the replay is the same file still.
+    let mut cached = std::fs::read_to_string(&index_path).ok().and_then(|t| serde_json::from_str::<Index>(&t).ok()).filter(|i| i.size == meta.len() && i.modified == modified);
+    if let Some(i) = &mut cached {
+        // A state deleted since is made again, and one that failed is tried again (the app may
+        // have learned to make it since).
+        for b in i.battles.iter_mut() {
+            if b.file.as_ref().is_some_and(|f| !dir.join(f).exists()) {
+                b.file = None;
+            }
+            b.error = None;
+        }
+    }
+    // They show at once; and with every state made, that is all: the replay is not opened (a
+    // long one takes a while to map and index) and no game is loaded. Not with a ROM set by
+    // hand, which can be another game's than the list was made with.
+    if let Some(i) = cached.as_ref().filter(|i| i.same_rom && paths.rom.is_none())
+        && let Some(kind) = sim::game::GameKind::parse(&i.game)
+    {
+        let mut s = shared.lock().unwrap();
+        s.game = i.game.clone();
+        s.fps = from_replay::frame_rate_of(kind);
+        s.dir = Some(dir.clone());
+        s.battles = i.battles.clone();
+        if i.battles.iter().all(|b| b.file.is_some()) {
+            s.phase = Phase::Done;
+            return Ok(());
+        }
+    }
     let mut player = from_replay::open(path)?;
     let first = from_replay::first_state(&mut player)?;
     let resolved = from_replay::replay_paths(&player, &first, paths.rom, paths.sym, paths.boot_rom)?;
@@ -327,7 +375,6 @@ fn work(path: &Path, paths: Paths, game: Option<Arc<Game>>, shared: &Mutex<Share
         Some(g) => g,
         None => Arc::new(Game::load(&resolved)?),
     };
-    let dir = cache_dir(path)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let (same_rom, recorded) = from_replay::recorded_rom(&game, &player);
     {
@@ -337,29 +384,12 @@ fn work(path: &Path, paths: Paths, game: Option<Arc<Game>>, shared: &Mutex<Share
         s.fps = from_replay::frame_rate(&game);
         s.dir = Some(dir.clone());
     }
-    let meta = std::fs::metadata(path)?;
-    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-    let index_path = dir.join("index.json");
-    let cached = std::fs::read_to_string(&index_path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Index>(&t).ok())
-        .filter(|i| i.size == meta.len() && i.modified == modified && i.game == game.kind.title());
-    let mut index = match cached {
-        Some(mut i) => {
-            // A state deleted since is made again, and one that failed is tried again (the app
-            // may have learned to make it since).
-            for b in i.battles.iter_mut() {
-                if b.file.as_ref().is_some_and(|f| !dir.join(f).exists()) {
-                    b.file = None;
-                }
-                b.error = None;
-            }
-            i
-        }
+    let mut index = match cached.filter(|i| i.game == game.kind.title()) {
+        Some(i) => Index { same_rom, ..i },
         None => {
             shared.lock().unwrap().phase = Phase::Scanning(0.0);
             let found = from_replay::battles_until(&game, &mut player, &|f| shared.lock().unwrap().phase = Phase::Scanning(f), cancel)?;
-            Index { replay: path.display().to_string(), size: meta.len(), modified, game: game.kind.title().to_string(), battles: from_replay::describe(&game, &found) }
+            Index { replay: path.display().to_string(), size: meta.len(), modified, game: game.kind.title().to_string(), same_rom, battles: from_replay::describe(&game, &found) }
         }
     };
     let save = |index: &Index| -> Result<()> {
@@ -477,7 +507,7 @@ mod tests {
         let made = std::fs::metadata(&file).unwrap().modified().unwrap();
 
         // Opened again: from the index, the state as it was.
-        let v2 = ReplayView::open(replay, paths(), Some(game));
+        let v2 = ReplayView::open(replay.clone(), paths(), Some(game));
         wait(&v2);
         assert_eq!(v2.shared.lock().unwrap().battles.len(), 1);
         assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), made);
@@ -494,6 +524,24 @@ mod tests {
                 assert!(!close);
             });
         });
-        drop((v, v2));
+        assert_eq!(replay_of_state(&file), Some(replay.clone()));
+        assert_eq!(replay_of_state(&replay), None);
+
+        // With every state made, the list comes from the index alone: the replay is not read
+        // (its bytes are no replay's now, under the same size and time).
+        let (len, time) = (std::fs::metadata(&replay).unwrap().len(), std::fs::metadata(&replay).unwrap().modified().unwrap());
+        std::fs::write(&replay, vec![0u8; len as usize]).unwrap();
+        std::fs::File::options().write(true).open(&replay).unwrap().set_modified(time).unwrap();
+        let v3 = ReplayView::open(replay.clone(), paths(), None);
+        wait(&v3);
+        assert_eq!(v3.shared.lock().unwrap().phase, Phase::Done);
+        assert_eq!(v3.battles().1.len(), 1);
+        // A state gone missing is made again, which does read it.
+        std::fs::remove_file(&file).unwrap();
+        let v4 = ReplayView::open(replay, paths(), None);
+        wait(&v4);
+        assert!(matches!(v4.shared.lock().unwrap().phase, Phase::Failed(_)));
+        assert_eq!(v4.battles().1.len(), 1, "still listed");
+        drop((v, v2, v3, v4));
     }
 }

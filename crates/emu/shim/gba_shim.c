@@ -459,6 +459,11 @@ void simgba_seed_hooks(struct SimGba* g, uint64_t seed) {
 	g->hook_rng = seed;
 }
 
+// Where the hooks' RNG stands (not part of a save state: a restored state needs it put back).
+uint64_t simgba_hook_rng(struct SimGba* g) {
+	return g->hook_rng;
+}
+
 // The parity hooks' caller ranges: `count` sorted, disjoint [start, end) pairs.
 void simgba_set_parity_ranges(struct SimGba* g, const uint32_t* pairs, size_t count) {
 	free(g->parity_ranges);

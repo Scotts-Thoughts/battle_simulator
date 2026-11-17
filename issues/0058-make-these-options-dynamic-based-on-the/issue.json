@@ -1,0 +1,34 @@
+{
+  "id": 58,
+  "title": "make these options dynamic based on the engine the user is running",
+  "description": "authentic: 50, 100, 250, 500, 1000\nnative: 1000, 5000, 10000, 100000, 1000000\n\nI think we should print the text as: 50, 100, 250, 500, 1k\n1k, 5k, 10k, 100k, 1m. This saves space by removing the space when hitting 1000s and requiring overall less characters.",
+  "status": "fix-applied",
+  "created": "2026-11-17T21:09:03Z",
+  "updated": "2026-11-17T21:20:05Z",
+  "screenshot": "screenshot.png",
+  "attachments": [],
+  "context": {
+    "app": "battlesim-gui 0.2.0 (release, windows)",
+    "battle": "Cloyster L73 vs Pkmn Trainer Red",
+    "game": "Pokémon Crystal (A:/Dropbox/stp-projects/programs/roms\\2026 desktop backups\\Crystal-2026 v2.0.0.gbc)",
+    "run_settings": "battles 100, Parity RNG, seed 1, 14 threads",
+    "save_state": "C:\\Users\\scott\\AppData\\Roaming\\battlesim\\replays\\C200-Cloyster-1-12812-8a140875\\157 Pkmn Trainer Red (63-1).save_state",
+    "screen": "1 Load",
+    "status_message": "Issue #57 saved: \"remove program title, move pokemon info over to fill in space left behind\" (Issues, Ctrl+I)",
+    "window": "1630×1252 points at 1.00 pixels per point"
+  },
+  "history": [
+    {
+      "at": "2026-11-17T21:09:03Z",
+      "by": "user",
+      "status": "open",
+      "note": "Reported"
+    },
+    {
+      "at": "2026-11-17T21:20:05Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "Battle counts follow the engine: 50/100/250/500/1k, or 1k/5k/10k/100k/1m on native"
+    }
+  ]
+}

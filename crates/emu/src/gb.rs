@@ -822,4 +822,12 @@ impl Machine for Emulator {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn host_rng(&self) -> Option<u64> {
+        (self.random_override.is_some() || self.div_override.is_some()).then(|| self.shared.rng_state.load(Ordering::Relaxed))
+    }
+
+    fn set_host_rng(&mut self, state: u64) {
+        self.shared.rng_state.store(state, Ordering::Relaxed);
+    }
 }

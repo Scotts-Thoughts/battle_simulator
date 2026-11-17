@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn simgba_add_hook(g: *mut SimGbaRaw, address: u32, kind: u32, arg: u32) -> i32;
     fn simgba_clear_hooks(g: *mut SimGbaRaw);
     fn simgba_seed_hooks(g: *mut SimGbaRaw, seed: u64);
+    fn simgba_hook_rng(g: *mut SimGbaRaw) -> u64;
     fn simgba_set_parity_ranges(g: *mut SimGbaRaw, pairs: *const u32, count: usize);
     fn simgba_set_parity_edges(g: *mut SimGbaRaw, edges: *const u16, count: usize);
     fn simgba_set_parity_log(g: *mut SimGbaRaw, on: i32);
@@ -582,6 +583,15 @@ impl Machine for Gba {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    /// The parity and reseed hooks' RNG, which the shim keeps outside the save state.
+    fn host_rng(&self) -> Option<u64> {
+        Some(unsafe { simgba_hook_rng(self.raw) })
+    }
+
+    fn set_host_rng(&mut self, state: u64) {
+        self.seed_hooks(state);
     }
 }
 

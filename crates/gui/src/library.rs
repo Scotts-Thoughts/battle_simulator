@@ -107,6 +107,16 @@ pub fn group(n: u64) -> String {
     out
 }
 
+/// A round number of battles, short: 500 -> "500", 5000 -> "5k", 1000000 -> "1m"; any other
+/// number as [`group`] writes it.
+pub fn short_count(n: u64) -> String {
+    match n {
+        n if n >= 1_000_000 && n.is_multiple_of(1_000_000) => format!("{}m", n / 1_000_000),
+        n if n >= 1000 && n.is_multiple_of(1000) => format!("{}k", n / 1000),
+        n => group(n),
+    }
+}
+
 fn root(sub: &str) -> Option<PathBuf> {
     let d = prefs::dir()?.join(sub);
     std::fs::create_dir_all(&d).ok()?;
@@ -308,6 +318,7 @@ mod tests {
         assert_eq!(group(50), "50");
         assert_eq!(group(1000000), "1 000 000");
         assert_eq!(stamp("2026-10-03T14:05:09Z"), "20261003-140509");
+        assert_eq!([50, 500, 1000, 5000, 100_000, 1_000_000, 1500].map(short_count), ["50", "500", "1k", "5k", "100k", "1m", "1 500"]);
         let spec = TestSpec { runs: 5000, seed: 3, ..Default::default() };
         assert_eq!(spec.settings_text(), "5 000 battles · authentic · seed 3");
         // An old queue file without the newer fields still loads.

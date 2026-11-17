@@ -303,7 +303,12 @@ pub fn trainer_key(game: &Game, trainer: u16) -> String {
 
 /// Frames per second of the replay's console (for "when" in a replay).
 pub fn frame_rate(game: &Game) -> f64 {
-    if game.kind.is_nds() { 59.8261 } else { 59.7275 }
+    frame_rate_of(game.kind)
+}
+
+/// [`frame_rate`], from the game alone.
+pub fn frame_rate_of(kind: crate::game::GameKind) -> f64 {
+    if kind.is_nds() { 59.8261 } else { 59.7275 }
 }
 
 /// A battle found in a replay, as listed: who, how many times before, when, and its state.

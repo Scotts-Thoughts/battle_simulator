@@ -57,7 +57,11 @@ use strategy::Strategy;
 use strategy::ast::{Section, Target};
 
 /// The numbers of battles one click away: in the top bar and the run settings.
-const RUN_PRESETS: [u64; 4] = [50, 100, 1000, 5000];
+/// The numbers of battles one click away, by engine (issue #58): the emulator plays a battle in
+/// about a second, the native engine thousands of them.
+fn run_presets(mode: RngMode) -> [u64; 5] {
+    if mode == RngMode::Parity { [1000, 5000, 10_000, 100_000, 1_000_000] } else { [50, 100, 250, 500, 1000] }
+}
 
 mod graphics_ui;
 mod roms_ui;
@@ -382,6 +386,9 @@ pub struct App {
     test_name: String,
     /// "New test" was pressed with unsaved edits: ask first.
     confirm_new: bool,
+    /// The test as it was last saved (Save test or a bundle), as JSON: 6 Save shows as finished
+    /// while the current test still matches it.
+    saved_spec: Option<String>,
     /// The strategy put aside when a battle against another trainer loaded, to bring back.
     put_aside: Option<PutAside>,
     /// Plans saved from a card, to put on another (`presets.json`).
@@ -443,7 +450,7 @@ impl App {
             Some(p) => p.display().to_string(),
             None => saved.to_owned(),
         };
-        let custom_runs = !prefs.use_ci && ![50u64, 100, 1000, 5000].contains(&prefs.runs);
+        let custom_runs = !prefs.use_ci && !run_presets(if prefs.native { RngMode::Parity } else { RngMode::Authentic }).contains(&prefs.runs);
         App {
             screen: Screen::Load,
             rom: pick(&paths.rom, &prefs.rom),
@@ -505,6 +512,7 @@ impl App {
             last_step: Screen::Load,
             test_name: String::new(),
             confirm_new: false,
+            saved_spec: None,
             put_aside: None,
             presets: presets::load(),
             tests: Vec::new(),
@@ -559,6 +567,11 @@ impl App {
             if app.strategy_path.is_some() || app.variants.is_some() {
                 app.screen = Screen::Strategy;
             }
+        }
+        // The replay from last time (kept from here on, where the prefs had none yet).
+        if let Some(r) = app.replay_from_last_time(state.as_deref()) {
+            app.prefs.replay = Some(r.display().to_string());
+            app.show_replay(r);
         }
         // The route from last time.
         if !app.prefs.route.is_empty() {
@@ -974,7 +987,7 @@ impl App {
         self.runs = spec.runs.max(1);
         self.use_ci = spec.use_ci;
         self.ci = spec.ci;
-        self.custom_runs = !spec.use_ci && ![50u64, 100, 1000, 5000].contains(&spec.runs);
+        self.custom_runs = !spec.use_ci && !run_presets(spec.mode()).contains(&spec.runs);
         self.mode = spec.mode();
         self.seed = spec.seed;
         self.turbo = spec.turbo;
@@ -1021,6 +1034,7 @@ impl App {
         match library::save_test(&spec) {
             Ok(_) => {
                 self.test_name = spec.name.clone();
+                self.saved_spec = serde_json::to_string(&spec).ok();
                 self.last_scan = None;
                 self.say(format!("Test \"{}\" saved (Tests)", spec.name));
             }
@@ -1695,12 +1709,29 @@ impl App {
         }
     }
 
-    /// Find the battles in a replay and make their save states (in the background).
+    /// Find the battles in a replay and make their save states (in the background). It comes
+    /// back on the next launch.
     fn open_replay(&mut self, path: PathBuf) {
+        self.prefs.replay = Some(path.display().to_string());
+        self.save_prefs();
+        self.show_replay(path);
+        self.screen = Screen::Configure;
+    }
+
+    /// The replay to list again on launch: the one listed last time; for prefs from before it
+    /// was kept, the replay the save state is a battle of.
+    fn replay_from_last_time(&self, state: Option<&Path>) -> Option<PathBuf> {
+        match &self.prefs.replay {
+            Some(r) => (!r.is_empty()).then(|| PathBuf::from(r)),
+            None => state.and_then(replays::replay_of_state).filter(|r| r.exists()),
+        }
+    }
+
+    /// List a replay's battles on 2 Configure.
+    fn show_replay(&mut self, path: PathBuf) {
         let o = self.overrides();
         let paths = replays::Paths { rom: o.rom, sym: o.sym, boot_rom: o.boot_rom };
         self.replay = Some(ReplayView::open(path, paths, self.game.clone()));
-        self.screen = Screen::Configure;
     }
 
     fn save_strategy(&mut self, as_new: bool) {
@@ -1755,7 +1786,6 @@ impl App {
     // Chrome: top bar, rail, status strip
 
     fn top_bar(&mut self, ctx: &egui::Context) {
-        let mut go_battle = false;
         let mut run = false;
         let mut queue = false;
         let mut open_state = false;
@@ -1787,13 +1817,6 @@ impl App {
                 p.rect_filled(egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - 3.0), full.right_bottom()), 0.0, theme::accent());
                 theme::corner_wedge(&p, full, 56.0);
                 ui.horizontal_centered(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(136.0, 56.0), egui::Sense::hover());
-                    let job = egui::text::LayoutJob::single_section("BATTLE SIMULATOR".into(), egui::TextFormat { font_id: theme::bold(11.0), extra_letter_spacing: 1.4, color: theme::MUTED, ..Default::default() });
-                    let g = ui.fonts_mut(|f| f.layout_job(job));
-                    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - 14.0), g, theme::MUTED);
-                    ui.painter().text(egui::pos2(rect.left(), rect.center().y + 3.0), egui::Align2::LEFT_TOP, concat!("v", env!("CARGO_PKG_VERSION")), egui::FontId::proportional(12.0), theme::FAINT);
-                    ui.add_space(4.0);
-
                     // Run controls on the right get their room first; the scoreboard takes
                     // what is left, truncated, so the two never overlap.
                     theme::split_row(
@@ -1886,13 +1909,6 @@ impl App {
                                             let m = &p.info.foe_party[i];
                                             sprites::show(ui, &m.species_name, 24.0).on_hover_text(format!("#{} {} L{}", i + 1, display_name(&m.species_name), m.level));
                                         }
-                                        ui.add_space(10.0);
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        // The link first, so a long file name truncates instead.
-                                        if ui.link(egui::RichText::new("Change").size(12.0)).on_hover_text(format!("{state_name}\n1 Load (Ctrl+1)")).clicked() {
-                                            go_battle = true;
-                                        }
-                                        ui.add(egui::Label::new(egui::RichText::new(&state_name).monospace().size(11.0).color(theme::FAINT)).truncate());
                                     });
                                 });
                             }
@@ -1911,9 +1927,6 @@ impl App {
                     );
                 });
             });
-        if go_battle {
-            self.screen = Screen::Load;
-        }
         if open_state {
             self.open_state_dialog();
         }
@@ -1934,8 +1947,9 @@ impl App {
     /// The number of battles in the top bar, one click to change: the presets, and the current
     /// number when it is none of them ("until ±1 pt", a typed number; set in the gear's menu).
     fn quick_runs(&mut self, ui: &mut egui::Ui) {
-        let preset = (!self.use_ci && !self.custom_runs).then(|| RUN_PRESETS.iter().position(|&n| n == self.runs)).flatten();
-        let mut items: Vec<(String, bool)> = RUN_PRESETS.iter().enumerate().map(|(i, &n)| (library::group(n), preset == Some(i))).collect();
+        let presets = run_presets(self.mode);
+        let preset = (!self.use_ci && !self.custom_runs).then(|| presets.iter().position(|&n| n == self.runs)).flatten();
+        let mut items: Vec<(String, bool)> = presets.iter().enumerate().map(|(i, &n)| (library::short_count(n), preset == Some(i))).collect();
         if preset.is_none() {
             items.push((self.runs_text(), true));
         }
@@ -1943,34 +1957,34 @@ impl App {
         let size = egui::vec2(theme::segmented_width(ui, &items), 30.0);
         let r = ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| theme::segmented(ui, &items, 30.0));
         r.response.on_hover_text("Battles per run (the gear has the rest)");
-        if let Some(i) = r.inner.filter(|&i| i < RUN_PRESETS.len()) {
+        if let Some(i) = r.inner.filter(|&i| i < presets.len()) {
             self.custom_runs = false;
             self.use_ci = false;
-            self.runs = RUN_PRESETS[i];
+            self.runs = presets[i];
         }
     }
 
     /// Battles, RNG, seed, threads and turbo: in the top bar's menu, on 4 Test and in Settings.
     fn run_settings_ui(&mut self, ui: &mut egui::Ui) {
-        const PRESETS: [u64; 4] = RUN_PRESETS;
+        let presets = run_presets(self.mode);
         let mut accurate_changed = false;
         egui::Grid::new(ui.id().with("run-settings")).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(if self.use_ci { "Battles (at most)" } else { "Battles" });
             ui.horizontal(|ui| {
                 let until = self.use_ci && self.ci == 1.0 && !self.custom_runs;
-                let preset = (!self.use_ci && !self.custom_runs).then(|| PRESETS.iter().position(|&n| n == self.runs)).flatten();
+                let preset = (!self.use_ci && !self.custom_runs).then(|| presets.iter().position(|&n| n == self.runs)).flatten();
                 let typed = !until && preset.is_none();
-                let mut items: Vec<(String, bool)> = PRESETS.iter().enumerate().map(|(i, &n)| (library::group(n), preset == Some(i))).collect();
+                let mut items: Vec<(String, bool)> = presets.iter().enumerate().map(|(i, &n)| (library::short_count(n), preset == Some(i))).collect();
                 items.push(("until ±1 pt".into(), until));
                 items.push(("N".into(), typed));
                 let field_id = ui.id().with("runs-n");
                 match theme::segmented(ui, &items, 28.0) {
-                    Some(i) if i < PRESETS.len() => {
+                    Some(i) if i < presets.len() => {
                         self.custom_runs = false;
                         self.use_ci = false;
-                        self.runs = PRESETS[i];
+                        self.runs = presets[i];
                     }
-                    Some(4) => {
+                    Some(i) if i == presets.len() => {
                         self.custom_runs = false;
                         self.use_ci = true;
                         self.ci = 1.0;
@@ -2120,6 +2134,9 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    // The version, out of the way under everything else (issue #56).
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 16.0), egui::Sense::hover());
+                    ui.painter().text(egui::pos2(rect.left() + 16.0, rect.center().y), egui::Align2::LEFT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")), egui::FontId::proportional(12.0), theme::FAINT);
                     if item(ui, false, "Report", None, "Report an issue: capture the window, mark the problem, describe it (F12)") {
                         report = true;
                     }
@@ -2145,6 +2162,10 @@ impl App {
         let win = self.results.as_ref().map(|r| format!("{:.1}%", r.summary.win_rate * 100.0));
         let loading = self.loading.is_some();
         let running = self.job.is_some();
+        // Test is finished once it has run (or is running); Save while the test still matches
+        // the one last saved.
+        let tested = running || self.results.is_some();
+        let saved = self.saved_spec.as_ref().is_some_and(|s| serde_json::to_string(&self.current_spec()).ok().as_ref() == Some(s));
         egui::TopBottomPanel::top("steps")
             .exact_height(62.0)
             .show_separator_line(false)
@@ -2154,9 +2175,9 @@ impl App {
                     (Screen::Load, "Load", if loading { "loading…".into() } else if self.prepared.is_some() { "loaded".into() } else { "a save state or replay".into() }, self.prepared.is_some(), "A save state, a replay, a strategy or a bundle (Ctrl+1)"),
                     (Screen::Configure, "Configure", battle.clone().unwrap_or_else(|| "the battle".into()), battle.is_some(), "The battle (a replay's battles to pick from) and your Pokémon, every value one click to change (Ctrl+2)"),
                     (Screen::Strategy, "Strategy", if strategy_ok { "valid".into() } else { "needs work".into() }, strategy_ok, "What to do against each enemy Pokémon (Ctrl+3)"),
-                    (Screen::Test, "Test", if running { "running…".into() } else { self.runs_text() }, false, "How many battles, the RNG and the rest, then Run (Ctrl+4)"),
+                    (Screen::Test, "Test", if running { "running…".into() } else { self.runs_text() }, tested, "How many battles, the RNG and the rest, then Run (Ctrl+4)"),
                     (Screen::Results, "Results", win.clone().unwrap_or_else(|| "not run yet".into()), win.is_some(), "The last run: win rate, losses, and every battle to watch (Ctrl+5)"),
-                    (Screen::Save, "Save", "replays, bundle".to_string(), false, "Save the strategy, the test, replays of runs, the results, or all of it as one bundle (Ctrl+6)"),
+                    (Screen::Save, "Save", if saved { "saved".into() } else { "replays, bundle".into() }, saved, "Save the strategy, the test, replays of runs, the results, or all of it as one bundle (Ctrl+6)"),
                 ];
                 let n = tabs.len() as f32;
                 // The chevrons overlap by their notch, so the row reads as one bar.
@@ -2517,13 +2538,21 @@ impl App {
             ui.columns(2, |cols| {
                 // ------------------------------------------------------------------ The battle
                 let ui = &mut cols[0];
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("The battle").bold().size(16.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.graphic_button(ui, graphics_ui::Graphic::Stats, "Stat sheet…");
-                        self.graphic_button(ui, graphics_ui::Graphic::Setup, "Setup graphic…");
-                    });
-                });
+                // As tall as its buttons; the other column's heading takes the same height so the
+                // two cards start on one line (issue #59).
+                let head_h = ui
+                    .horizontal(|ui| {
+                        ui.label(egui::RichText::new("The battle").bold().size(16.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.graphic_button(ui, graphics_ui::Graphic::Stats, "Stat sheet…");
+                            self.graphic_button(ui, graphics_ui::Graphic::Setup, "Setup graphic…");
+                        });
+                    })
+                    .response
+                    .rect
+                    .height();
+                #[cfg(test)]
+                ui.data_mut(|d| d.insert_temp(egui::Id::new("configure-left-top"), ui.cursor().top()));
                 if let Some(e) = &self.setup_error {
                     ui.colored_label(theme::BAD, e);
                 }
@@ -2631,7 +2660,12 @@ impl App {
                     self.route_card(ui);
                     ui.add_space(4.0);
                 }
-                ui.label(egui::RichText::new("Your Pokémon").bold().size(16.0));
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), head_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_height(head_h);
+                    ui.label(egui::RichText::new("Your Pokémon").bold().size(16.0));
+                });
+                #[cfg(test)]
+                ui.data_mut(|d| d.insert_temp(egui::Id::new("configure-right-top"), ui.cursor().top()));
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -2693,6 +2727,8 @@ impl App {
         }
         if close_replay {
             self.replay = None;
+            self.prefs.replay = Some(String::new());
+            self.save_prefs();
         }
         if load_replay {
             self.open_replay_dialog();
@@ -2937,7 +2973,10 @@ impl App {
             summary,
         };
         match bundle::write(&path, &contents) {
-            Ok(()) => self.say(format!("Saved {}", path.display())),
+            Ok(()) => {
+                self.saved_spec = serde_json::to_string(&spec).ok();
+                self.say(format!("Saved {}", path.display()));
+            }
             Err(e) => self.say(format!("Could not save the bundle: {e:#}")),
         }
     }
@@ -3268,7 +3307,7 @@ impl App {
                 targets.push(CardTarget { target: Target::Default, title: "default".into(), species: None, info: "any enemy without its own section".into(), losses: None });
                 // Moves a level-up can teach, and which slot each goes in.
                 if !ctx.learnable.is_empty() || !parsed.learn.is_empty() {
-                    theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    theme::card().top_line().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Level-up moves").bold().size(15.0));
@@ -3279,7 +3318,7 @@ impl App {
                     ui.add_space(2.0);
                 }
                 // Rules for the whole battle, first.
-                let every_card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                let every_card = theme::card().top_line().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Every enemy").bold().size(15.0));
@@ -3352,7 +3391,7 @@ impl App {
                             let mut remove = false;
                             let mut add: Option<String> = None;
                             let mut preset: Option<presets::Act> = None;
-                            let card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            let card = theme::card().top_line().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 // The whole header row opens and closes the card. Registered
                                 // before the row's own widgets so Clear and the arrow keep theirs.
@@ -5151,7 +5190,7 @@ mod tests {
     use super::*;
 
     /// Draw `screen` for one frame without a window.
-    fn draw(app: &mut App, screen: Screen) {
+    fn draw(app: &mut App, screen: Screen) -> egui::Context {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
@@ -5167,9 +5206,32 @@ mod tests {
                 _ => {}
             });
         });
+        ctx
     }
 
     const STEPS: [Screen; 6] = [Screen::Load, Screen::Configure, Screen::Strategy, Screen::Test, Screen::Results, Screen::Save];
+
+    /// On launch the replay listed last time is listed again, unless it was closed; prefs from
+    /// before it was kept get the replay the save state is a battle of.
+    #[test]
+    fn the_replay_comes_back_on_launch() {
+        let dir = prefs::use_temp_dir().join("launch").join("replays").join("run-00000000");
+        std::fs::create_dir_all(&dir).unwrap();
+        let replay = dir.join("run.replay");
+        std::fs::write(&replay, b"x").unwrap();
+        std::fs::write(dir.join("index.json"), serde_json::json!({ "replay": replay, "size": 1, "modified": 0, "game": "Pokémon Red", "battles": [] }).to_string()).unwrap();
+        let state = dir.join("001 Rival (1-1).save_state");
+        let mut app = App::new(PathOverrides::default());
+        app.prefs.replay = None;
+        assert_eq!(app.replay_from_last_time(Some(&state)), Some(replay.clone()));
+        assert_eq!(app.replay_from_last_time(Some(&dir.join("../../elsewhere.save_state"))), None);
+        assert_eq!(app.replay_from_last_time(None), None);
+        app.prefs.replay = Some(String::new());
+        assert_eq!(app.replay_from_last_time(Some(&state)), None, "closed last time");
+        app.open_replay(replay.clone());
+        assert!(app.replay.is_some() && app.screen == Screen::Configure);
+        assert_eq!(app.replay_from_last_time(None), Some(replay));
+    }
 
     /// Settings (the ROM folders and the list of ROMs) and the hack wizard draw, the wizard with
     /// a ROM picked.
@@ -5218,6 +5280,13 @@ mod tests {
         for s in STEPS {
             draw(&mut app, s);
         }
+        // Issue 59: the two columns of 2 Configure start their cards on one line.
+        let ctx = draw(&mut app, Screen::Configure);
+        let top = |name: &str| ctx.data(|d| d.get_temp::<f32>(egui::Id::new(name))).unwrap();
+        assert_eq!(top("configure-left-top"), top("configure-right-top"));
+        // Issue 58: the battle counts one click away follow the engine.
+        assert_eq!(run_presets(RngMode::Authentic).map(library::short_count), ["50", "100", "250", "500", "1k"]);
+        assert_eq!(run_presets(RngMode::Parity).map(library::short_count), ["1k", "5k", "10k", "100k", "1m"]);
     }
 
     /// Issue 43: loading the same trainer with another Pokémon of yours that lacks the

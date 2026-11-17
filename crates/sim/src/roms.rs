@@ -87,8 +87,22 @@ pub struct RomFile {
     pub ident: Ident,
 }
 
+/// Which game the ROM file at `path` is, from its cartridge header alone (the first 0x200 bytes
+/// hold everything [`GameKind::of_rom`] looks at).
+fn game_of_file(path: &Path) -> Result<Option<GameKind>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(0x200);
+    std::fs::File::open(path).and_then(|f| f.take(0x200).read_to_end(&mut head)).with_context(|| format!("reading {}", path.display()))?;
+    Ok(GameKind::of_rom(&head))
+}
+
 impl RomFile {
     fn read(path: &Path, size: u64, modified: u64) -> Result<Option<RomFile>> {
+        // A ROM of another game (hundreds of megabytes each on the Nintendo DS) is not read
+        // past its header.
+        if game_of_file(path)?.is_none() {
+            return Ok(None);
+        }
         let rom = emu::read_file(path).with_context(|| format!("reading {}", path.display()))?;
         let Some(game) = GameKind::of_rom(&rom) else { return Ok(None) };
         Ok(Some(RomFile {
@@ -251,51 +265,93 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every ROM file in `folders` (subfolders included) and `extra`, each once: a folder listed
+/// along with one it is inside is walked twice.
+fn rom_files(folders: &[PathBuf], extra: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for f in folders {
+        walk(f, 4, &mut files);
+    }
+    files.extend(extra);
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|p| seen.insert(p.clone()));
+    files
+}
+
+/// A file with a ROM's extension that is not a ROM of a game the simulator plays.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct OtherFile {
+    path: PathBuf,
+    size: u64,
+    modified: u64,
+}
+
+/// What a scan read (`rom-index.json`), each file by its path, size and time, so the next scan
+/// reads only the files new or changed since. The other games' files are kept too: unremembered,
+/// every one of them was read again by every scan.
+#[derive(Default, Serialize, Deserialize)]
+struct Index {
+    roms: Vec<RomFile>,
+    #[serde(default)]
+    others: Vec<OtherFile>,
+}
+
+impl Index {
+    fn load() -> Index {
+        index_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Index::parse(&t)).unwrap_or_default()
+    }
+
+    fn parse(text: &str) -> Index {
+        // Before the other games' files were kept, the file was the list of ROMs alone.
+        serde_json::from_str(text).ok().or_else(|| Some(Index { roms: serde_json::from_str(text).ok()?, others: Vec::new() })).unwrap_or_default()
+    }
+
+    fn save(&self) {
+        if let Some(p) = index_path() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            let _ = std::fs::write(p, serde_json::to_string(self).unwrap_or_default());
+        }
+    }
+
+    /// The index of `files` as they are now, reading only those `self` does not have as they
+    /// are (`progress` is told each one read); and the files that could not be read, with why.
+    fn refresh(&self, files: &[PathBuf], progress: impl Fn(usize, usize, &Path)) -> (Index, Vec<String>) {
+        let roms: HashMap<&Path, &RomFile> = self.roms.iter().map(|r| (r.path.as_path(), r)).collect();
+        let others: HashMap<&Path, &OtherFile> = self.others.iter().map(|o| (o.path.as_path(), o)).collect();
+        let (mut now, mut errors) = (Index::default(), Vec::new());
+        for (i, path) in files.iter().enumerate() {
+            let Ok(meta) = std::fs::metadata(path) else { continue };
+            let (size, modified) = (meta.len(), modified_secs(&meta));
+            if let Some(r) = roms.get(path.as_path()).filter(|r| r.size == size && r.modified == modified) {
+                now.roms.push((*r).clone());
+            } else if let Some(o) = others.get(path.as_path()).filter(|o| o.size == size && o.modified == modified) {
+                now.others.push((*o).clone());
+            } else {
+                progress(i, files.len(), path);
+                match RomFile::read(path, size, modified) {
+                    Ok(Some(r)) => now.roms.push(r),
+                    Ok(None) => now.others.push(OtherFile { path: path.clone(), size, modified }),
+                    Err(e) => errors.push(format!("{e:#}")),
+                }
+            }
+        }
+        (now, errors)
+    }
+}
+
 impl Library {
     /// Look through `folders` (subfolders included) and the added hacks. A file read before and
     /// unchanged since is not read again. `progress` is told each file as it is read.
     pub fn scan(folders: &[PathBuf], progress: impl Fn(usize, usize, &Path)) -> Library {
-        let mut files = Vec::new();
-        for f in folders {
-            walk(f, 4, &mut files);
-        }
         let hacks = hacks();
-        for h in &hacks {
-            if !files.contains(&h.rom) && h.rom.is_file() {
-                files.push(h.rom.clone());
-            }
-        }
-        let cached: HashMap<PathBuf, RomFile> = index_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str::<Vec<RomFile>>(&t).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| (r.path.clone(), r))
-            .collect();
-        let mut lib = Library { folders: folders.to_vec(), ..Default::default() };
-        let mut found = Vec::new();
-        for (i, path) in files.iter().enumerate() {
-            let Ok(meta) = std::fs::metadata(path) else { continue };
-            let (size, modified) = (meta.len(), modified_secs(&meta));
-            if let Some(r) = cached.get(path).filter(|r| r.size == size && r.modified == modified) {
-                found.push(r.clone());
-                continue;
-            }
-            progress(i, files.len(), path);
-            match RomFile::read(path, size, modified) {
-                Ok(Some(r)) => found.push(r),
-                Ok(None) => lib.other_games += 1,
-                Err(e) => lib.errors.push(format!("{e:#}")),
-            }
-        }
-        if let Some(p) = index_path() {
-            let _ = std::fs::create_dir_all(p.parent().unwrap());
-            let _ = std::fs::write(p, serde_json::to_string(&found).unwrap_or_default());
-        }
+        let files = rom_files(folders, hacks.iter().map(|h| h.rom.clone()).filter(|r| r.is_file()));
+        let (index, errors) = Index::load().refresh(&files, progress);
+        index.save();
         let mut cache = BorrowCache::load(&hacks);
-        lib.entries = found.into_iter().map(|file| Entry { symbols: symbols_for(&file, &hacks, None, Some(&mut cache)), file }).collect();
+        let other_games = index.others.len();
+        let entries = index.roms.into_iter().map(|file| Entry { symbols: symbols_for(&file, &hacks, None, Some(&mut cache)), file }).collect();
         cache.save();
-        lib
+        Library { folders: folders.to_vec(), entries, errors, other_games }
     }
 
     /// The ROMs a save state could have been made on, best first ([`preference`]).
@@ -787,6 +843,51 @@ mod tests {
         rom[main_loop + 1] ^= 0xFF;
         assert_ne!(fingerprint(GameKind::Red, &rom, &path).unwrap(), got);
         assert!(borrow(GameKind::Red, &rom, &[]).is_none());
+    }
+
+    /// A scan reads a file once: the next one reads nothing, a ROM of another game included
+    /// (those were read whole by every scan), and a folder listed inside another gives each
+    /// file once.
+    #[test]
+    fn a_scan_reads_each_file_once() {
+        let dir = std::env::temp_dir().join(format!("battlesim-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("backups")).unwrap();
+        let mut red = vec![0u8; 0x8000];
+        red[0x134..0x134 + 11].copy_from_slice(b"POKEMON RED");
+        // Pokémon Black: a Nintendo DS header (the logo's CRC16) with a game code that is no
+        // game of the simulator's.
+        let mut black = vec![0u8; 0x4000];
+        black[0x0C..0x10].copy_from_slice(b"IRBO");
+        black[0x15C..0x15E].copy_from_slice(&[0x56, 0xCF]);
+        std::fs::write(dir.join("red.gb"), &red).unwrap();
+        std::fs::write(dir.join("backups/black.nds"), &black).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+
+        // The inner folder again, spelled with the other separator as the app's folder list had it.
+        let folders = [dir.clone(), PathBuf::from(format!("{}/backups", dir.display()))];
+        let files = rom_files(&folders, [dir.join("red.gb")]);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(game_of_file(&dir.join("backups/black.nds")).unwrap(), None);
+
+        let read = std::cell::Cell::new(0);
+        let count = |_: usize, _: usize, _: &Path| read.set(read.get() + 1);
+        let (index, errors) = Index::default().refresh(&files, count);
+        assert_eq!((index.roms.len(), index.others.len(), errors.len(), read.get()), (1, 1, 0, 2));
+        assert_eq!(index.roms[0].game, GameKind::Red);
+        // As the file holds it: written and read back.
+        let index = Index::parse(&serde_json::to_string(&index).unwrap());
+        let (again, _) = index.refresh(&files, count);
+        assert_eq!((again.roms.len(), again.others.len(), read.get()), (1, 1, 2), "nothing read again");
+        // A file changed since is read again.
+        black.push(0);
+        std::fs::write(dir.join("backups/black.nds"), &black).unwrap();
+        let (changed, _) = again.refresh(&files, count);
+        assert_eq!((changed.others.len(), read.get()), (1, 3));
+        // The index as it was before the other games' files were kept: the ROMs still count.
+        let old = Index::parse(&serde_json::to_string(&changed.roms).unwrap());
+        assert_eq!((old.roms.len(), old.others.len()), (1, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -285,13 +285,7 @@ pub fn update(state: &str, change: impl FnOnce(&mut VariantSet)) {
 
 /// Where a save state comes from, for lists: a replay's battles say which replay.
 fn source_of(state: &str) -> String {
-    let p = Path::new(state);
-    let index = p.parent().map(|d| d.join("index.json"));
-    let replay = index
-        .filter(|i| p.parent().and_then(|d| d.parent()).and_then(|d| d.file_name()).is_some_and(|n| n == "replays") && i.exists())
-        .and_then(|i| std::fs::read(i).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("replay").and_then(|r| r.as_str()).map(prefs::file_name));
+    let replay = crate::replays::replay_of_state(Path::new(state)).map(|r| prefs::file_name(&r.display().to_string()));
     replay.unwrap_or_else(|| prefs::file_name(state))
 }
 

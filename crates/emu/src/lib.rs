@@ -129,6 +129,13 @@ pub trait Machine: Send {
     fn frame_dimensions(&self) -> (u16, u16);
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// Where the host random stream this machine feeds the game stands (parity and ideal modes),
+    /// for machines that keep one outside the save state: a restored state needs it put back
+    /// with [`Machine::set_host_rng`], or the game draws different numbers from there.
+    fn host_rng(&self) -> Option<u64> {
+        None
+    }
+    fn set_host_rng(&mut self, _state: u64) {}
 }
 
 /// Read a file with a helpful error.

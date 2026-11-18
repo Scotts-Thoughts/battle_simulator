@@ -99,11 +99,6 @@ fn texture(ctx: &egui::Context, dex: u16) -> Option<egui::TextureHandle> {
         .clone()
 }
 
-/// The species' picture as a texture, to paint by hand (the faded art behind a headline).
-pub fn texture_id(ctx: &egui::Context, species: &str) -> Option<egui::TextureId> {
-    dex_number(species).and_then(|d| texture(ctx, d)).map(|t| t.id())
-}
-
 /// The species' picture trimmed to its visible pixels, as STP's tables and headlines show it:
 /// the texture, the part of it to draw (in UV), and that part's width over its height.
 pub fn trimmed(ctx: &egui::Context, species: &str) -> Option<(egui::TextureId, egui::Rect, f32)> {

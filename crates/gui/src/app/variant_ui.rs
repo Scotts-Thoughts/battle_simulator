@@ -421,9 +421,17 @@ impl App {
 
     /// The levels to test, lowest first: as chosen, else five either side of your Pokémon's.
     fn levels_range(&self) -> (u8, u8) {
+        let (a, b) = self.levels_entered();
+        (a.min(b), a.max(b))
+    }
+
+    /// The "from" and "to" levels as the boxes show them: as chosen, else five either side of
+    /// your Pokémon's. They can be the wrong way round while one is being typed in (see
+    /// `levels_card`); [`Self::levels_range`] puts them in order.
+    fn levels_entered(&self) -> (u8, u8) {
         let own = self.levels_base().map(|c| c.level).unwrap_or(50);
         let (a, b) = if self.levels == (0, 0) { (own.saturating_sub(5), own.saturating_add(5)) } else { self.levels };
-        (a.min(b).clamp(1, 100), a.max(b).clamp(1, 100))
+        (a.clamp(1, 100), b.clamp(1, 100))
     }
 
     /// The variant being edited, by name (or the test's title when the editor holds none).
@@ -626,7 +634,7 @@ impl App {
             theme::caption(ui, "Variants");
             if let Some((id, name)) = renaming.as_mut() {
                 let id = *id;
-                let r = ui.add(egui::TextEdit::singleline(name).desired_width(220.0));
+                let r = ui.add(theme::text_field(name).desired_width(220.0));
                 if !r.has_focus() && !r.lost_focus() {
                     r.request_focus();
                 }
@@ -644,31 +652,29 @@ impl App {
             if ui.add(theme::dashed("+ New")).on_hover_text("A fresh strategy for this battle as another variant, your Pokémon as the save state has it").clicked() {
                 acts.push(Act::New);
             }
-            if active.is_some() && ui.add(theme::ghost("Duplicate")).on_hover_text("A copy of this variant to change").clicked() {
+            // One Duplicate button; several copies at once are in the "…" menu beside it (two
+            // Duplicate buttons side by side read as the same thing twice).
+            if active.is_some() && ui.add(theme::ghost("Duplicate")).on_hover_text("A copy of this variant to change (several at once: the … menu)").clicked() {
                 acts.push(Act::Duplicate);
             }
-            if active.is_some() {
+            if let Some(id) = active {
                 // How many copies, remembered while the app is open.
                 let count_id = egui::Id::new("duplicate-n-count");
                 let mut count: u32 = ui.data(|d| d.get_temp(count_id)).unwrap_or(2);
-                ui.menu_button(egui::RichText::new("Duplicate ×…"), |ui| {
+                theme::menu_button(ui, theme::ghost("…").small(), |ui| {
+                    ui.label(egui::RichText::new("Several copies of this variant (you stay on this one)").size(12.0).color(theme::MUTED));
                     ui.horizontal(|ui| {
-                        ui.label("Copies");
-                        let r = ui.add(egui::DragValue::new(&mut count).range(1..=50).speed(0.2));
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let mut n = count as i64;
+                        if theme::stepper(ui, &mut n, 1..=50, "", "") {
+                            count = n as u32;
+                        }
                         let label = format!("Make {count} cop{}", if count == 1 { "y" } else { "ies" });
-                        if ui.add(theme::ghost(&label)).clicked() || enter {
+                        if ui.add(theme::ghost(&label)).clicked() {
                             acts.push(Act::DuplicateN(count));
                             ui.close();
                         }
                     });
-                })
-                .response
-                .on_hover_text("Several copies of this variant at once (you stay on this one)");
-                ui.data_mut(|d| d.insert_temp(count_id, count));
-            }
-            if let Some(id) = active {
-                ui.menu_button(egui::RichText::new("…").size(14.0), |ui| {
+                    ui.separator();
                     if ui.button("Rename").clicked() {
                         acts.push(Act::StartRename(id));
                         ui.close();
@@ -689,8 +695,8 @@ impl App {
                         }
                     }
                 })
-                .response
-                .on_hover_text("Rename, delete, copy from another playthrough");
+                .on_hover_text("Several copies, rename, delete, copy from another playthrough");
+                ui.data_mut(|d| d.insert_temp(count_id, count));
             }
             ui.add_space(8.0);
             // Always there (issue #53): 4 Test also tests one strategy across levels, which needs
@@ -777,7 +783,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 theme::caption(ui, "Run");
                 let items = [("Until a clear winner".to_string(), until_clear), ("A set number".to_string(), !until_clear)];
-                if let Some(i) = theme::segmented(ui, &items, 28.0) {
+                if let Some(i) = theme::segmented(ui, &items) {
                     until_clear = i == 0;
                 }
                 if until_clear {
@@ -790,12 +796,12 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
-                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(2)).on_hover_text("Esc · the battles so far are kept and compared").clicked() {
+                        if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc · the battles so far are kept and compared").clicked() {
                             acts.push(Act::StopCompare);
                         }
                     } else {
                         let n = set.to_compare().len();
-                        let b = ui.add_enabled(why.is_none(), theme::primary(&format!("▶  Compare {n} variants")));
+                        let b = ui.add_enabled(why.is_none(), theme::run(&format!("▶  Compare {n} variants")));
                         let b = match why {
                             Some(w) => b.on_disabled_hover_text(w),
                             None => b.on_hover_text(format!("{}; the RNG, seed, threads and turbo from the run settings above", until.text())),
@@ -918,9 +924,7 @@ impl App {
         for r in live.rows.iter().filter(|r| r.error.is_none() && !levels) {
             ui.label(egui::RichText::new(format!("{} {:.1}%", r.name, r.wins as f64 * 100.0 / r.decided.max(1) as f64)).size(13.0));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new("Esc stops · battles so far are kept").size(12.0).color(theme::FAINT));
-        });
+        theme::end_hint(ui, "Esc stops · battles so far are kept");
         ui.ctx().request_repaint_after(Duration::from_millis(250));
         true
     }
@@ -932,7 +936,7 @@ impl App {
         let why = self.levels_not_ready();
         let base = self.levels_base();
         let lead = self.prepared.as_ref().and_then(|p| p.lead.clone());
-        let (mut lo, mut hi) = self.levels_range();
+        let (mut lo, mut hi) = self.levels_entered();
         let (lo_was, hi_was) = (lo, hi);
         let mut runs = self.prefs.levels_runs;
         let who = self.levels_who();
@@ -952,16 +956,32 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 theme::caption(ui, "Levels");
+                // Levels step one at a time, as on 2 Configure: steppers.
+                let level = |ui: &mut egui::Ui, v: &mut u8| {
+                    let mut n = *v as i64;
+                    let stepped = ui.add_enabled_ui(live.is_none(), |ui| theme::stepper_state(ui, &mut n, 1..=100, "", "")).inner;
+                    *v = n as u8;
+                    stepped
+                };
                 ui.label("from");
-                let a = ui.add_enabled(live.is_none(), egui::DragValue::new(&mut lo).range(1..=100).speed(0.2));
+                let a = level(ui, &mut lo);
                 ui.label("to");
-                let b = ui.add_enabled(live.is_none(), egui::DragValue::new(&mut hi).range(1..=100).speed(0.2));
-                // Keep the lowest at or below the highest, moving the other one along.
-                if a.changed() && lo > hi {
-                    hi = lo;
+                let b = level(ui, &mut hi);
+                // Keep the lowest at or below the highest: the box changed last keeps its number
+                // and the other moves to it. Never while either box is being typed in, so the
+                // box you are typing in, and the one you just left, keep what you typed (typing
+                // 80 in "to" used to go through 8 and pull "from" down with it).
+                let last_id = egui::Id::new("levels-to-changed-last");
+                if a.changed || b.changed {
+                    ui.data_mut(|d| d.insert_temp(last_id, b.changed));
                 }
-                if b.changed() && hi < lo {
-                    lo = hi;
+                if lo > hi && !a.typing && !b.typing {
+                    if ui.data(|d| d.get_temp::<bool>(last_id)).unwrap_or(false) {
+                        lo = hi;
+                    } else {
+                        hi = lo;
+                    }
+                    ui.ctx().request_repaint();
                 }
                 ui.label(egui::RichText::new(format!("(yours is level {})", base.level)).size(12.0).color(theme::FAINT));
                 ui.add_space(12.0);
@@ -970,12 +990,13 @@ impl App {
                 ui.label("at each level");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
-                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(2)).on_hover_text("Esc · the battles so far are kept").clicked() {
+                        if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc · the battles so far are kept").clicked() {
                             acts.push(Act::StopCompare);
                         }
                     } else {
-                        let n = hi - lo + 1;
-                        let b = ui.add_enabled(why.is_none(), theme::primary(&format!("▶  Test {n} level{}", if n == 1 { "" } else { "s" })));
+                        // In order: the two can be the wrong way round while one is typed in.
+                        let n = lo.max(hi) - lo.min(hi) + 1;
+                        let b = ui.add_enabled(why.is_none(), theme::run(&format!("▶  Test {n} level{}", if n == 1 { "" } else { "s" })));
                         let b = match why {
                             Some(w) => b.on_disabled_hover_text(w),
                             None => b.on_hover_text(format!("{} battles in all; the RNG, seed, threads and turbo from the run settings above", library::group(n as u64 * runs.max(1)))),
@@ -1148,7 +1169,7 @@ fn variant_dropdown(ui: &mut egui::Ui, set: &variants::VariantSet, active: Optio
             });
         }
         let old = filter.clone();
-        let fr = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("search").desired_width(WIDTH));
+        let fr = ui.add(theme::text_field(&mut filter).hint_text("search").desired_width(WIDTH));
         if !fr.has_focus() && filter.is_empty() {
             fr.request_focus();
         }
@@ -1511,6 +1532,76 @@ mod tests {
         assert!(c.rows[3].result.as_ref().unwrap().mon.is_none());
         assert!(c.verdict.contains("level 97") && c.verdict.contains("level 100"), "{}", c.verdict);
         draw(&mut app, Screen::Test);
+    }
+
+    /// Typing in "from", then in "to": a box being typed in changes nothing until the typing
+    /// ends, and the box left keeps what was typed in it (typing 80 in "to" used to go through 8
+    /// and pull "from" down to 8; 100 went through 1). The other box moves only to keep the
+    /// lowest at or below the highest, once neither is being typed in.
+    #[test]
+    fn typing_one_level_box_leaves_the_other_alone() {
+        let Some((game, state)) = test_state("levels-typing") else { return };
+        let mut app = App::new(PathOverrides::default());
+        app.state = state.clone();
+        app.enter_variants();
+        load(&mut app, &game);
+        assert_eq!(app.levels_entered(), (95, 100));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.levels_card(ui));
+            });
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        // The text in the field being typed in, if one is.
+        let typing = || ctx.memory(|m| m.focused()).and_then(|id| ctx.data_mut(|d| d.get_temp::<String>(id)));
+        // Tab along to the number field showing `shown`, as a keyboard user would.
+        let tab_to = |app: &mut App, shown: &str| {
+            for _ in 0..30 {
+                frame(app, vec![key(egui::Key::Tab)]);
+                frame(app, vec![]);
+                if typing().as_deref() == Some(shown) {
+                    return;
+                }
+            }
+            panic!("no field showing {shown}");
+        };
+        let type_in = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                frame(app, vec![egui::Event::Text(c.to_string())]);
+            }
+        };
+        frame(&mut app, vec![]);
+
+        tab_to(&mut app, "95");
+        type_in(&mut app, "60");
+        assert_eq!(app.levels_entered(), (95, 100), "nothing changes while typing");
+        tab_to(&mut app, "100");
+        assert_eq!(app.levels_entered(), (60, 100), "\"from\" took effect on leaving it");
+        type_in(&mut app, "8");
+        assert_eq!(app.levels_entered(), (60, 100), "a half-typed 80 moves nothing");
+        type_in(&mut app, "0");
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.levels_entered(), (60, 80), "\"from\" kept its 60");
+        assert_eq!(app.levels_range(), (60, 80));
+
+        // "to" typed below "from": "from" moves down to it once the typing ends.
+        tab_to(&mut app, "80");
+        type_in(&mut app, "20");
+        assert_eq!(app.levels_entered(), (60, 80));
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.levels_entered(), (20, 20));
+
+        // "from" typed above "to": "to" moves up to it.
+        tab_to(&mut app, "20");
+        type_in(&mut app, "90");
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.levels_entered(), (90, 90));
     }
 }
 

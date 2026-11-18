@@ -48,7 +48,7 @@ pub struct VariantResult {
     pub top_foe: String,
     /// "Espeon's Psychic (62% of losses)"
     pub top_cause: String,
-    /// "1 000 battles · authentic · seed 1"
+    /// "1,000 battles · authentic · seed 1"
     pub settings: String,
     /// The result's folder (History).
     pub dir: PathBuf,
@@ -89,7 +89,7 @@ impl VariantResult {
 #[serde(default)]
 pub struct Comparison {
     pub finished: String,
-    /// "until a clear winner, at most 5 000 each · authentic · seed 1"
+    /// "until a clear winner, at most 5,000 each · authentic · seed 1"
     pub settings: String,
     pub rows: Vec<CompareRow>,
     /// The best variant, when it is better than every other beyond chance.

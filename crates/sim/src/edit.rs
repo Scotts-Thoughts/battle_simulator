@@ -110,8 +110,11 @@ impl MonConfig {
         if !rules.split_special {
             self.stats[5] = self.stats[4];
         }
+        // HP now stays as set, even over a max HP that is lower for the moment (a lower level or
+        // HP stat on the way to another): clamping it here kept the lower number after the max
+        // went back up. It is clamped to the max HP where it is written ([`hp_to_write`]).
         if let Some(h) = self.hp.as_mut() {
-            *h = (*h).clamp(1, self.stats[0].max(1));
+            *h = (*h).max(1);
         }
         for (k, p) in self.pp.iter_mut().enumerate() {
             *p = if self.moves[k] == 0 { 0 } else { (*p).min(63) };
@@ -470,6 +473,18 @@ mod tests {
         assert_eq!(hp_to_write(&c, 100, 100), 1, "never fainted");
         c.normalize(&EditRules::for_generation(3));
         assert_eq!(c.hp, Some(1));
+        // A max HP lower for the moment (the level lowered, then raised again) leaves HP now as
+        // it was: full stays full, a hurt or hand-set one keeps its number.
+        for (hp, want) in [(100, 120), (60, 60)] {
+            let mut c = cfg();
+            c.hp = Some(hp);
+            c.stats[0] = 30;
+            c.normalize(&EditRules::for_generation(3));
+            assert_eq!(hp_to_write(&c, hp, 100), 30);
+            c.stats[0] = 120;
+            c.normalize(&EditRules::for_generation(3));
+            assert_eq!(hp_to_write(&c, hp, 100), want);
+        }
 
         // A battle built before the change: its HP follows.
         let original = cfg();

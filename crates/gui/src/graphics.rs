@@ -192,7 +192,7 @@ pub struct Plan {
 pub struct Results {
     pub species: String,
     pub battle: String,
-    /// "1 000 battles · native · seed 1"
+    /// "1,000 battles · native · seed 1"
     pub settings: String,
     pub win_rate: f64,
     pub ci_low: f64,
@@ -1704,7 +1704,7 @@ mod tests {
                 error: None,
             })
             .collect();
-        Comparison { battle: "Nidoking L65 vs Champion Blue".into(), species: Some("Nidoking".into()), settings: "1 000 battles each · native · seed 1".into(), verdict: "Earthquake first is better than every other beyond chance.".into(), rows, winner: Some(0) }
+        Comparison { battle: "Nidoking L65 vs Champion Blue".into(), species: Some("Nidoking".into()), settings: "1,000 battles each · native · seed 1".into(), verdict: "Earthquake first is better than every other beyond chance.".into(), rows, winner: Some(0) }
     }
 
     /// Every graphic, drawn from sample data, as PNGs in `SNAPSHOT_DIR`: run with
@@ -1746,7 +1746,7 @@ mod tests {
         let r = Results {
             species: "Nidoking".into(),
             battle: s.battle(),
-            settings: "1 000 battles · native · seed 1".into(),
+            settings: "1,000 battles · native · seed 1".into(),
             win_rate: 0.873,
             ci_low: 0.852,
             ci_high: 0.892,

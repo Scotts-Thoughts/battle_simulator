@@ -88,7 +88,7 @@ fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16
             });
         }
         let old = filter.clone();
-        let r = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("search").desired_width(width.max(140.0)));
+        let r = ui.add(theme::text_field(&mut filter).hint_text("search").desired_width(width.max(140.0)));
         if !r.has_focus() && filter.is_empty() {
             r.request_focus();
         }
@@ -130,15 +130,17 @@ fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16
     }
 }
 
-/// A number that is one click (or a drag) to edit, in the accent colour when changed.
+/// A number that is one click (or a drag) to edit, in the accent colour when changed. A typed
+/// number takes effect when the typing ends (Enter, Tab or a click elsewhere): what is half typed
+/// ("2" on the way to "200" HP) would otherwise work out the rest from it, and HP now with it.
 fn number<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>, original: T, width: f32) -> bool {
     let changed = *value != original;
-    let w = egui::DragValue::new(value).range(range).speed(0.25);
+    let w = egui::DragValue::new(value).range(range).speed(0.25).update_while_editing(false);
     let r = ui.scope(|ui| {
         if changed {
             ui.visuals_mut().override_text_color = Some(theme::accent());
         }
-        ui.add_sized([width, 22.0], w)
+        ui.add_sized([width, theme::CONTROL_H], w)
     });
     r.inner.on_hover_text("Click to type a value, or drag").changed()
 }
@@ -158,7 +160,7 @@ fn exp_editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
         if changed {
             ui.visuals_mut().override_text_color = Some(theme::accent());
         }
-        ui.add_sized([72.0, 22.0], egui::DragValue::new(&mut exp).range(lo..=hi).speed(1.0))
+        ui.add_sized([72.0, theme::CONTROL_H], egui::DragValue::new(&mut exp).range(lo..=hi).speed(1.0).update_while_editing(false))
     });
     let level_note = if cfg.level >= 100 {
         "the most there is".to_string()
@@ -194,7 +196,7 @@ fn hp_now_editor(ui: &mut egui::Ui, rules: &EditRules, original: &MonConfig, cfg
             if shown != sim::edit::hp_to_write(original, was, original.stats[0]) || cfg.hp != original.hp {
                 ui.visuals_mut().override_text_color = Some(theme::accent());
             }
-            ui.add_sized([56.0, 22.0], egui::DragValue::new(&mut hp).range(1..=max).speed(0.5))
+            ui.add_sized([56.0, theme::CONTROL_H], egui::DragValue::new(&mut hp).range(1..=max).speed(0.5).update_while_editing(false))
         });
         if r.inner.on_hover_text("The HP your Pokémon starts the battle with. Click to type a value, or drag").changed() {
             set = Some(hp);
@@ -260,8 +262,9 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             r.response.on_hover_text(format!("The stats are worked out again from the {} at the new level", if dvs { "DVs and stat exp" } else { "IVs, EVs and nature" }));
             if r.inner && level as u8 != cfg.level {
                 cfg.level = level as u8;
-                // A new level starts at the least experience it takes.
-                cfg.exp = game.backend.exp_range(cfg.species, cfg.form, cfg.level).map(|(lo, _)| lo);
+                // A new level starts at the least experience it takes; back at the save state's
+                // level, at the save state's own experience again.
+                cfg.exp = if cfg.level == original.level { original.exp } else { game.backend.exp_range(cfg.species, cfg.form, cfg.level).map(|(lo, _)| lo) };
                 recompute = true;
             }
             out.changed |= exp_editor(ui, game, original, cfg);

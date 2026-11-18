@@ -1,0 +1,106 @@
+# Builds and publishes a release when a push to main has a version in its last commit's summary
+# line, such as "v0.3.0" or "v0.3.0 faster native runs". No version, or a version already
+# released: nothing happens. docs/updates.md explains the release's files and how the app's
+# updater uses them; tools/release/ci-build.ps1 is the build.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - id: find
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          summary="$(printf '%s\n' "$MESSAGE" | head -n 1)"
+          version="$(printf '%s\n' "$summary" | grep -oE '(^|[^A-Za-z0-9.])v[0-9]+\.[0-9]+\.[0-9]+([^A-Za-z0-9.]|$)' | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+          if [ -z "$version" ]; then
+            echo "No vX.Y.Z in \"$summary\"; nothing to release."
+            exit 0
+          fi
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::warning::v$version is already released; nothing to do."
+            exit 0
+          fi
+          echo "Releasing v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: windows-2025
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # Super Shuckie's melonDS patches are LF and applied with git apply.
+      - run: git config --global core.autocrlf false
+
+      # In a folder of its own: the build puts deps\ (Super Shuckie, the XP router) and target\
+      # beside it, outside the Cargo workspace.
+      - uses: actions/checkout@v4
+        with:
+          path: battle_simulator
+          fetch-depth: 1
+
+      # Everything builds with MSYS2's UCRT64 tools, as on the PC (C:\msys64\ucrt64\bin first on
+      # PATH): its Rust (x86_64-pc-windows-gnu, linked by its gcc), and gcc for SameBoy's C core,
+      # the mGBA shim and the two cores. ci-build.ps1 puts them first on PATH.
+      - id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-rust
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ hashFiles('battle_simulator/Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $msys = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64"
+          ./battle_simulator/tools/release/ci-build.ps1 -Version $env:VERSION -Msys $msys
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish
+        shell: bash
+        working-directory: battle_simulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        # Uploaded as a draft and published once every file is up: the app never sees a release
+        # whose manifest names a zip that is not there yet. The commit message is the notes.
+        run: |
+          printf '%s\n' "$MESSAGE" | sed '/^[Cc]o-[Aa]uthored-[Bb]y:/d' > release-notes.txt
+          gh release create "v$VERSION" dist-release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --notes-file release-notes.txt \
+            --draft
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest

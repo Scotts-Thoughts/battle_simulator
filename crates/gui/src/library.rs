@@ -71,7 +71,7 @@ impl TestSpec {
         }
     }
 
-    /// "5 000 battles · authentic · seed 1"
+    /// "5,000 battles · authentic · seed 1"
     pub fn settings_text(&self) -> String {
         let n = if self.use_ci { format!("until ±{} pt (at most {})", self.ci, group(self.runs)) } else { format!("{} battles", group(self.runs)) };
         let extra = if self.accurate_time {
@@ -94,26 +94,45 @@ pub fn mode_name(mode: RngMode) -> &'static str {
     }
 }
 
-/// 20000 -> "20 000"
+/// A count with its thousands apart: 20000 -> "20,000". Every count the app shows is written
+/// so, except in the strips of choices ([`short_count`]).
 pub fn group(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(' ');
+            out.push(',');
         }
         out.push(c);
     }
     out
 }
 
-/// A round number of battles, short: 500 -> "500", 5000 -> "5k", 1000000 -> "1m"; any other
-/// number as [`group`] writes it.
+/// [`group`] for a number with `decimals` places: 38321.64 at 1 -> "38,321.6".
+pub fn group_decimal(x: f64, decimals: usize) -> String {
+    let s = format!("{x:.decimals$}");
+    let (sign, s) = s.strip_prefix('-').map_or(("", s.as_str()), |rest| ("-", rest));
+    let (int, frac) = s.split_once('.').map_or((s, None), |(i, f)| (i, Some(f)));
+    let int = int.parse().map_or_else(|_| int.to_string(), group);
+    match frac {
+        Some(f) => format!("{sign}{int}.{f}"),
+        None => format!("{sign}{int}"),
+    }
+}
+
+/// A count short, for the strips of choices (segmented toggles), where room is tight:
+/// 500 -> "500", 5000 -> "5k", 3305 -> "3.3k", 12345 -> "12k", 1000000 -> "1m". Under ten
+/// thousand (or ten million) one decimal is kept, unless it is 0.
 pub fn short_count(n: u64) -> String {
+    fn short(v: f64, unit: &str) -> String {
+        let s = if v < 9.95 { format!("{v:.1}") } else { format!("{v:.0}") };
+        format!("{}{unit}", s.strip_suffix(".0").unwrap_or(&s))
+    }
     match n {
-        n if n >= 1_000_000 && n.is_multiple_of(1_000_000) => format!("{}m", n / 1_000_000),
-        n if n >= 1000 && n.is_multiple_of(1000) => format!("{}k", n / 1000),
-        n => group(n),
+        n if n < 1000 => n.to_string(),
+        // 999,500 and up would round to "1000k".
+        n if n < 999_500 => short(n as f64 / 1e3, "k"),
+        n => short(n as f64 / 1e6, "m"),
     }
 }
 
@@ -314,13 +333,23 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(group(20000), "20 000");
+        assert_eq!(group(20000), "20,000");
         assert_eq!(group(50), "50");
-        assert_eq!(group(1000000), "1 000 000");
+        assert_eq!(group(999), "999");
+        assert_eq!(group(1000), "1,000");
+        assert_eq!(group(177_172), "177,172");
+        assert_eq!(group(1000000), "1,000,000");
+        assert_eq!(group_decimal(38321.64, 1), "38,321.6");
+        assert_eq!(group_decimal(999.96, 1), "1,000.0");
+        assert_eq!(group_decimal(0.3, 1), "0.3");
+        assert_eq!(group_decimal(-1234.5, 1), "-1,234.5");
+        assert_eq!(group_decimal(1234.4, 0), "1,234");
         assert_eq!(stamp("2026-10-03T14:05:09Z"), "20261003-140509");
-        assert_eq!([50, 500, 1000, 5000, 100_000, 1_000_000, 1500].map(short_count), ["50", "500", "1k", "5k", "100k", "1m", "1 500"]);
+        assert_eq!([50, 500, 1000, 5000, 100_000, 1_000_000, 1500].map(short_count), ["50", "500", "1k", "5k", "100k", "1m", "1.5k"]);
+        // Counts in a strip of choices: one decimal under ten of the unit, none above.
+        assert_eq!([0, 999, 3305, 6695, 9949, 9950, 12_345, 177_172, 999_499, 999_500, 1_234_567, 12_345_678].map(short_count), ["0", "999", "3.3k", "6.7k", "9.9k", "10k", "12k", "177k", "999k", "1m", "1.2m", "12m"]);
         let spec = TestSpec { runs: 5000, seed: 3, ..Default::default() };
-        assert_eq!(spec.settings_text(), "5 000 battles · authentic · seed 3");
+        assert_eq!(spec.settings_text(), "5,000 battles · authentic · seed 3");
         // An old queue file without the newer fields still loads.
         let item: QueueItem = serde_json::from_str(r#"{"id":1,"added":"x","spec":{"name":"a"},"status":"waiting"}"#).unwrap();
         assert_eq!(item.status, QueueStatus::Waiting);

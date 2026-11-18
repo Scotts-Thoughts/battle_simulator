@@ -377,7 +377,7 @@ impl App {
                 };
                 egui::Grid::new("hack-files").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label(egui::RichText::new("ROM").color(theme::MUTED));
-                    ui.add_enabled(!busy, egui::TextEdit::singleline(&mut w.rom).font(egui::TextStyle::Monospace).desired_width(470.0));
+                    ui.add_enabled(!busy, theme::text_field(&mut w.rom).font(egui::TextStyle::Monospace).desired_width(470.0));
                     if ui.add_enabled(!busy, theme::ghost("…").small()).clicked()
                         && let Some(p) = rfd::FileDialog::new().add_filter("ROM", &roms::ROM_EXTENSIONS).pick_file()
                     {
@@ -388,7 +388,7 @@ impl App {
                     }
                     ui.end_row();
                     ui.label(egui::RichText::new(sym_label).color(theme::MUTED));
-                    ui.add_enabled(!busy, egui::TextEdit::singleline(&mut w.build).font(egui::TextStyle::Monospace).desired_width(470.0));
+                    ui.add_enabled(!busy, theme::text_field(&mut w.build).font(egui::TextStyle::Monospace).desired_width(470.0));
                     if ui.add_enabled(!busy, theme::ghost("…").small()).clicked()
                         && let Some(p) = rfd::FileDialog::new().add_filter(sym_label, sym_ext).pick_file()
                     {
@@ -400,7 +400,7 @@ impl App {
             });
 
             step(ui, "3", "Name it", |ui| {
-                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut w.name).hint_text("e.g. Red v2.1 test (default: the ROM's file name)").desired_width(470.0));
+                ui.add_enabled(!busy, theme::text_field(&mut w.name).hint_text("e.g. Red v2.1 test (default: the ROM's file name)").desired_width(470.0));
             });
 
             ui.add_space(8.0);
@@ -415,7 +415,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let ready = !w.rom.trim().is_empty() && !w.build.trim().is_empty() && !busy;
-                if ui.add_enabled(ready, theme::primary("Add hack")).clicked() {
+                if ui.add_enabled(ready, theme::action("Add hack")).clicked() {
                     let (rom, build, name) = (PathBuf::from(w.rom.trim()), PathBuf::from(w.build.trim()), w.name.clone());
                     w.result = None;
                     w.adding = Some(std::thread::spawn(move || {
@@ -437,6 +437,7 @@ impl App {
                 }
             });
         });
+        theme::dialog_top_line(ctx, modal.response.layer_id, modal.response.rect);
         if (modal.should_close() && !busy) || close {
             self.roms.wizard = None;
         }

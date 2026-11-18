@@ -187,7 +187,7 @@ impl Reporter {
                         }
                     }
                     ui.add_space(4.0);
-                    if let Some(i) = theme::segmented(ui, &[("thin".into(), !self.thick), ("thick".into(), self.thick)], 28.0) {
+                    if let Some(i) = theme::segmented(ui, &[("thin".into(), !self.thick), ("thick".into(), self.thick)]) {
                         self.thick = i == 1;
                     }
                     if ui.add_enabled(!self.marks.is_empty(), theme::ghost("Undo")).on_hover_text("Ctrl+Z").clicked() {
@@ -197,7 +197,7 @@ impl Reporter {
                         self.marks.clear();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(theme::primary("Continue")).on_hover_text("Enter").clicked() {
+                        if ui.add(theme::action("Continue")).on_hover_text("Enter").clicked() {
                             next = true;
                         }
                         if ui.add(theme::ghost("Cancel")).on_hover_text("Esc").clicked() {
@@ -357,7 +357,7 @@ impl Reporter {
                                 ui.add_space(12.0);
                                 ui.horizontal(|ui| {
                                     let ok = !self.title.trim().is_empty() && !busy;
-                                    let b = ui.add_enabled(ok, theme::primary("Submit issue"));
+                                    let b = ui.add_enabled(ok, theme::action("Submit issue"));
                                     let b = if self.title.trim().is_empty() { b.on_disabled_hover_text("Give it a title first") } else { b.on_hover_text("Ctrl+Enter") };
                                     if b.clicked() {
                                         submit = true;
@@ -401,7 +401,7 @@ impl Reporter {
 
     fn form(&mut self, ui: &mut egui::Ui, browse: &mut bool, remove: &mut Option<usize>) {
         theme::caption(ui, "Title");
-        let title = ui.add(egui::TextEdit::singleline(&mut self.title).hint_text("What went wrong, in a few words").desired_width(f32::INFINITY));
+        let title = ui.add(theme::text_field(&mut self.title).hint_text("What went wrong, in a few words").desired_width(f32::INFINITY));
         if self.focus_title {
             title.request_focus();
             self.focus_title = false;
@@ -426,7 +426,7 @@ impl Reporter {
             });
             for (i, p) in self.attachments.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("×").on_hover_text("Remove").clicked() {
+                    if ui.add(theme::ghost("×").small()).on_hover_text("Remove").clicked() {
                         *remove = Some(i);
                     }
                     ui.label(RichText::new(p.file_name().unwrap_or_default().to_string_lossy()).bold());

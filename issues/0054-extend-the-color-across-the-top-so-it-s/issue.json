@@ -4,7 +4,7 @@
   "description": "",
   "status": "fix-applied",
   "created": "2026-11-17T18:41:26Z",
-  "updated": "2026-11-17T21:20:05Z",
+  "updated": "2026-11-17T23:18:21Z",
   "screenshot": "screenshot.png",
   "attachments": [],
   "context": {
@@ -28,6 +28,12 @@
       "by": "claude",
       "status": "fix-applied",
       "note": "Strategy cards carry the run colour along their whole top edge"
+    },
+    {
+      "at": "2026-11-17T23:18:21Z",
+      "by": "claude",
+      "status": "fix-applied",
+      "note": "The run colour's top line on every card, tile, panel and dialog in the app, not only 3 Strategy"
     }
   ]
 }

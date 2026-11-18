@@ -260,7 +260,7 @@ impl App {
         if let Some(e) = &self.route_error {
             ui.label(egui::RichText::new(e).size(12.0).color(theme::BAD));
         }
-        let b = ui.add(theme::ghost(if self.route.is_some() { "Open another route…" } else { "Open route…" }).min_size(egui::vec2(ui.available_width(), 28.0)));
+        let b = ui.add(theme::ghost(if self.route.is_some() { "Open another route…" } else { "Open route…" }).width(ui.available_width()));
         let b = b.on_hover_text(format!(
             "A route file from the XP router{}",
             route::saved_routes_dir().map(|d| format!(" ({})", d.display())).unwrap_or_default()
@@ -324,7 +324,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let why = (!species_ok).then(|| format!("the route has {} here, this battle's Pokémon is {}", m.species, display_name(&p.info.me.species_name)));
                 let busy = self.loading.is_some() || self.job.is_some();
-                let set = ui.add_enabled(why.is_none() && !busy, theme::primary("Set from route"));
+                let set = ui.add_enabled(why.is_none() && !busy, theme::action("Set from route"));
                 let set = match &why {
                     Some(w) => set.on_disabled_hover_text(w),
                     None => set.on_hover_text(
@@ -411,13 +411,13 @@ impl App {
                 ui.label("for each");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
-                        if ui.add(theme::danger("■  Stop").min_size(egui::vec2(0.0, 36.0)).corner_radius(2)).on_hover_text("Esc · the battles so far are kept").clicked() {
+                        if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc · the battles so far are kept").clicked() {
                             acts.push(Act::Stop);
                         }
                         return;
                     }
                     for (major_only, n, label) in [(true, major, "Test major battles"), (false, all, "Test all battles")] {
-                        let b = ui.add_enabled(why.is_none() && n > 0, if major_only { theme::ghost(&format!("{label} ({n})")) } else { theme::primary(&format!("▶  {label} ({n})")) });
+                        let b = ui.add_enabled(why.is_none() && n > 0, if major_only { theme::ghost(&format!("{label} ({n})")).big() } else { theme::run(&format!("▶  {label} ({n})")) });
                         let b = match why {
                             Some(w) => b.on_disabled_hover_text(w),
                             None if n == 0 => b.on_disabled_hover_text("none of the replay's battles are in the route"),

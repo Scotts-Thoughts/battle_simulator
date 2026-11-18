@@ -17,7 +17,7 @@ use sim::driver::{Driver, Outcome, RunRecord};
 use sim::game::Game;
 use sim::runner::{Progress, Runner, StopRule};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -39,7 +39,7 @@ impl Until {
         }
     }
 
-    /// "1 000 battles each", "until a clear winner, at most 5 000 each"
+    /// "1,000 battles each", "until a clear winner, at most 5,000 each"
     pub fn text(self) -> String {
         match self {
             Until::Fixed(n) => format!("{} battles each", library::group(n)),
@@ -65,6 +65,11 @@ pub enum Kind {
 pub fn round_size(threads: usize) -> u64 {
     (threads as u64 * 25).clamp(100, 500)
 }
+
+/// Results saved at once, at most. Saving a level of 10,000 battles is 51 MB of JSON (60 ms to
+/// write out, 25 ms to disk); 8 levels took 0.68 s one after another, 0.30 s on 4 threads and
+/// 0.22 s on 8 (each thread holds one result's JSON while it writes).
+const SAVE_THREADS: usize = 8;
 
 /// A variant to run: its id, name and test (strategy, Pokémon, save state, run settings).
 pub struct Entry {
@@ -185,26 +190,88 @@ fn finish(spec: TestSpec, game: Option<Arc<Game>>) -> Result<Ready> {
     Ok(Ready { game, prepared, strategy, spec })
 }
 
-fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game>>, live: &Mutex<Live>, cancel: &AtomicBool) -> Result<Finished> {
-    let started = Instant::now();
-    // Each variant has its own Pokémon, so its own prepared battle.
-    let mut ready: Vec<Option<Ready>> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
+/// Prepare every entry (each has its own Pokémon, so its own prepared battle), several at once on
+/// the test's threads: each plays its battle's opening on a machine of its own. One after another,
+/// a Crystal test across 21 levels spent 6 s here (0.3 s a level); on 8 threads, under 1 s.
+/// An entry that cannot be prepared keeps its error on its row.
+fn prepare_all(entries: &[Entry], mut game: Option<Arc<Game>>, live: &Mutex<Live>, cancel: &AtomicBool) -> Result<Vec<Option<Ready>>> {
+    let n = entries.len();
+    let mut ready: Vec<Option<Ready>> = (0..n).map(|_| None).collect();
+    let keep = |i: usize, got: Result<Ready>, ready: &mut Vec<Option<Ready>>| match got {
+        Ok(r) => ready[i] = Some(r),
+        Err(err) => live.lock().unwrap().rows[i].error = Some(format!("{err:#}")),
+    };
+    let say = |l: &mut Live, done: usize| l.phase = if n == 1 { format!("Preparing {}", entries[0].name) } else { format!("Preparing: {done} of {n} ready") };
+    let phase = |done: usize| say(&mut live.lock().unwrap(), done);
+    let mut first = 0;
+    // The game not loaded yet: the first entry loads it, and the rest share it.
+    while game.is_none() && first < n {
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("stopped");
         }
-        live.lock().unwrap().phase = format!("Preparing {}", e.name);
-        match prepare(e, game.clone()) {
-            Ok(r) => {
-                game = Some(r.game.clone());
-                ready.push(Some(r));
-            }
-            Err(err) => {
-                live.lock().unwrap().rows[i].error = Some(format!("{err:#}"));
-                ready.push(None);
-            }
+        phase(first);
+        let got = prepare(&entries[first], None);
+        if let Ok(r) = &got {
+            game = Some(r.game.clone());
+        }
+        keep(first, got, &mut ready);
+        first += 1;
+    }
+    let threads = entries.first().map(|e| e.spec.threads).unwrap_or(1);
+    let done = AtomicUsize::new(first);
+    phase(first);
+    let got = at_once(first..n, threads, cancel, |i| {
+        let r = prepare(&entries[i], game.clone());
+        // Counted under the lock, so the count shown never goes back.
+        let mut l = live.lock().unwrap();
+        say(&mut l, done.fetch_add(1, Ordering::Relaxed) + 1);
+        r
+    });
+    if cancel.load(Ordering::Relaxed) {
+        anyhow::bail!("stopped");
+    }
+    for (i, r) in got.into_iter().enumerate().skip(first) {
+        match r {
+            Some(r) => keep(i, r, &mut ready),
+            None => live.lock().unwrap().rows[i].error = Some("preparing it crashed".into()),
         }
     }
+    Ok(ready)
+}
+
+/// `f(i)` for each `i` of `range`, on up to `threads` threads at once (each takes the next one
+/// left), by index: `None` where it did not run (outside the range, stopped, or its thread crashed).
+fn at_once<T: Send>(range: std::ops::Range<usize>, threads: usize, cancel: &AtomicBool, f: impl Fn(usize) -> T + Sync) -> Vec<Option<T>> {
+    let mut out: Vec<Option<T>> = (0..range.end).map(|_| None).collect();
+    let next = AtomicUsize::new(range.start);
+    let threads = threads.clamp(1, range.len().max(1));
+    let got: Vec<(usize, T)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut got = Vec::new();
+                    while !cancel.load(Ordering::Relaxed) {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= range.end {
+                            break;
+                        }
+                        got.push((i, f(i)));
+                    }
+                    got
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    for (i, x) in got {
+        out[i] = Some(x);
+    }
+    out
+}
+
+fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, live: &Mutex<Live>, cancel: &AtomicBool) -> Result<Finished> {
+    let started = Instant::now();
+    let ready = prepare_all(&entries, game, live, cancel)?;
     let runnable = ready.iter().filter(|r| r.is_some()).count();
     match kind {
         Kind::Variants if runnable < 2 => anyhow::bail!("{} of the variants can run; a comparison needs two", if runnable == 0 { "none" } else { "only one" }),
@@ -262,37 +329,49 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, mut game: Option<Arc<Game
     let stopped = cancel.load(Ordering::Relaxed);
     live.lock().unwrap().phase = "Saving the results".into();
 
-    // Each variant's battles as a result, like a run.
+    // Each variant's battles as a result, like a run, several saved at once: a test across levels
+    // writes ~50 MB of battles a level, and 21 levels one after another took 2 s.
+    let source = match kind {
+        Kind::Levels => "levels",
+        Kind::Route => "route",
+        Kind::Variants => "compare",
+    };
+    // Folders are made one at a time: two results of the same name and second would pick the same.
+    let one_folder = Mutex::new(());
+    let saved = at_once(0..entries.len(), spec0.threads.min(SAVE_THREADS), &AtomicBool::new(false), |i| {
+        let (Some(r), false) = (&ready[i], records[i].is_empty()) else { return None };
+        let mut spec = r.spec.clone();
+        if kind == Kind::Levels {
+            // "Variant 1 · Level 45" under History.
+            spec.name = format!("{} · {}", spec.name, entries[i].name);
+        }
+        spec.runs = records[i].len() as u64;
+        spec.use_ci = false;
+        let summary = sim::stats::summarize(&r.game, &r.strategy, &records[i]);
+        let mut meta = result_meta(&spec, source, &summary, records[i].len() as u64, started.elapsed().as_secs_f64());
+        meta.opening_frames = r.prepared.opening_frames;
+        let dir = {
+            let _one = one_folder.lock().unwrap();
+            library::new_result_dir(&meta)
+        };
+        let dir = dir.and_then(|d| library::write_result(&d, &meta, &records[i]).map(|_| d)).unwrap_or_default();
+        Some(VariantResult::from_summary(&summary, &records[i], spec.settings_text(), dir, &r.spec.strategy, r.spec.mon.as_ref()))
+    });
     let mut results = Vec::new();
     let mut rows = Vec::new();
     let z = if matches!(until, Until::Clear { .. }) { variants::Z_ROUNDS } else { variants::Z_ONCE };
     let table = table(&entries, &records);
     let (winner, lines, best) = variants::standings(&table, z);
-    for (i, e) in entries.iter().enumerate() {
-        let error = live.lock().unwrap().rows[i].error.clone();
-        let mut row = CompareRow { id: e.id, name: e.name.clone(), vs_best: lines[i].clone(), error, result: None };
-        if let (Some(r), false) = (&ready[i], records[i].is_empty()) {
-            let mut spec = r.spec.clone();
-            if kind == Kind::Levels {
-                // "Variant 1 · Level 45" under History.
-                spec.name = format!("{} · {}", spec.name, e.name);
-            }
-            spec.runs = records[i].len() as u64;
-            spec.use_ci = false;
-            let summary = sim::stats::summarize(&r.game, &r.strategy, &records[i]);
-            let source = match kind {
-                Kind::Levels => "levels",
-                Kind::Route => "route",
-                Kind::Variants => "compare",
-            };
-            let mut meta = result_meta(&spec, source, &summary, records[i].len() as u64, started.elapsed().as_secs_f64());
-            meta.opening_frames = r.prepared.opening_frames;
-            let dir = library::save_result(&meta, &records[i]).unwrap_or_default();
-            let res = VariantResult::from_summary(&summary, &records[i], spec.settings_text(), dir, &r.spec.strategy, r.spec.mon.as_ref());
+    for ((i, e), saved) in entries.iter().enumerate().zip(saved) {
+        let mut error = live.lock().unwrap().rows[i].error.clone();
+        let result = saved.unwrap_or_else(|| {
+            error.get_or_insert_with(|| "saving it crashed".into());
+            None
+        });
+        if let Some(res) = &result {
             results.push((e.id, res.clone()));
-            row.result = Some(res);
         }
-        rows.push(row);
+        rows.push(CompareRow { id: e.id, name: e.name.clone(), vs_best: lines[i].clone(), error, result });
     }
     if rows.iter().all(|r| r.result.is_none()) {
         anyhow::bail!("stopped before any battle finished");

@@ -192,7 +192,7 @@ impl ReplayView {
                 return;
             }
             ui.horizontal(|ui| {
-                if let Some(i) = theme::segmented(ui, &[("All".into(), !self.major_only), (format!("Major ({majors})"), self.major_only)], 26.0) {
+                if let Some(i) = theme::segmented(ui, &[("All".into(), !self.major_only), (format!("Major ({majors})"), self.major_only)]) {
                     self.major_only = i == 1;
                 }
                 // The categories in this replay, as a legend.
@@ -206,17 +206,11 @@ impl ReplayView {
                 // to last, else after the battle loaded now, round to the first again.
                 let loaded = battles.iter().position(|b| dir.as_ref().zip(b.file.as_ref()).is_some_and(|(d, f)| Path::new(current) == d.join(f)));
                 for m in seen {
-                    let chip = egui::Frame::new().fill(theme::major_fill(m)).stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
-                        ui.label(egui::RichText::new(m.label()).size(11.0).color(egui::Color32::WHITE));
-                    });
+                    // A button in the category's colour (the rows below have it too).
                     let n = battles.iter().filter(|b| b.major == Some(m)).count();
                     let r = ui
-                        .interact(chip.response.rect, ui.id().with(("major-chip", m.label())), egui::Sense::click())
-                        .on_hover_text(format!("{n} {} battle{}: click to go to the next one in the list", m.label(), if n == 1 { "" } else { "s" }))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.hovered() {
-                        ui.painter().rect_stroke(chip.response.rect, 4.0, egui::Stroke::new(1.0, egui::Color32::WHITE), egui::StrokeKind::Inside);
-                    }
+                        .add(theme::tinted(m.label(), egui::Color32::WHITE, theme::major_fill(m), theme::BORDER2).small())
+                        .on_hover_text(format!("{n} {} battle{}: click to go to the next one in the list", m.label(), if n == 1 { "" } else { "s" }));
                     if r.clicked() {
                         let majors: Vec<_> = battles.iter().map(|b| b.major).collect();
                         if let Some(i) = next_of(&majors, m, self.jumped.map(|(i, _)| i).or(loaded)) {

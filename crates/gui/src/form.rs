@@ -175,7 +175,7 @@ pub fn add_step(section: &mut Section, ctx: &FormCtx, mv: &str) {
 /// A one-click toggle over the stats.
 fn stat_toggle(ui: &mut egui::Ui, stat: &mut Stat) -> bool {
     let items: Vec<(String, bool)> = Stat::ALL.iter().map(|&s| (s.name().to_string(), s == *stat)).collect();
-    match theme::segmented(ui, &items, 22.0) {
+    match theme::segmented(ui, &items) {
         Some(i) if Stat::ALL[i] != *stat => {
             *stat = Stat::ALL[i];
             true
@@ -245,12 +245,12 @@ pub enum Icon {
     Duplicate,
 }
 
-/// A small painted icon button (the default fonts lack arrow glyphs).
+/// A small painted icon button (the default fonts lack arrow glyphs): a square button, cut as
+/// every button is, as tall as the other controls.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
-    let b = egui::Button::new("").fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).min_size(egui::vec2(24.0, 24.0));
-    let resp = ui.add(b).on_hover_text(tip);
+    let resp = ui.add(theme::ghost("").width(theme::CONTROL_H)).on_hover_text(tip);
     let c = resp.rect.center();
-    let color = if ui.is_enabled() { theme::MUTED } else { theme::BORDER2 };
+    let color = if !ui.is_enabled() { theme::BORDER2 } else if resp.hovered() { theme::TEXT } else { theme::MUTED };
     let p = ui.painter();
     match icon {
         Icon::Up => {
@@ -264,12 +264,15 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
             p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], egui::Stroke::new(1.5, color));
         }
         Icon::Duplicate => {
+            // The front square whole, and of the one behind only what shows round it (the
+            // button's fill is see-through, so the front can't hide it by painting over it).
             let stroke = egui::Stroke::new(1.3, color);
-            let back = egui::Rect::from_min_size(c + egui::vec2(-5.0, -5.0), egui::vec2(7.0, 7.0));
-            let front = back.translate(egui::vec2(3.0, 3.0));
-            p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Middle);
-            p.rect_filled(front, 1.0, theme::PANEL2);
-            p.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Middle);
+            let at = |x: f32, y: f32| c + egui::vec2(x, y);
+            p.rect_stroke(egui::Rect::from_min_max(at(-2.0, -2.0), at(5.0, 5.0)), 1.0, stroke, egui::StrokeKind::Middle);
+            p.line_segment([at(-5.0, -5.0), at(2.0, -5.0)], stroke);
+            p.line_segment([at(2.0, -5.0), at(2.0, -2.0)], stroke);
+            p.line_segment([at(-5.0, -5.0), at(-5.0, 2.0)], stroke);
+            p.line_segment([at(-5.0, 2.0), at(-2.0, 2.0)], stroke);
         }
     }
     resp.clicked()
@@ -277,7 +280,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
 
 /// A grip of dots to drag a row by, with the id `id`. Returns its response (for the drag).
 fn drag_handle(ui: &mut egui::Ui, id: egui::Id, tip: &str) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, theme::CONTROL_H), egui::Sense::hover());
     let resp = ui.interact(rect, id, egui::Sense::drag()).on_hover_text(tip);
     let color = if resp.hovered() || resp.dragged() { theme::TEXT } else { theme::FAINT };
     for dx in [-2.5, 2.5] {
@@ -565,18 +568,40 @@ fn condition_ui(
     tail: &mut dyn FnMut(&mut egui::Ui, usize) -> bool,
 ) -> bool {
     let Some((mut conn, mut leaves)) = flatten(cond) else {
-        let mut text = cond.to_string();
+        // The text is kept as typed, not made again from the condition each frame (that threw
+        // away whatever did not parse yet, a half-typed word or a space, and reformatted the
+        // rest under the cursor). It takes effect when the typing ends: Enter, Tab or a click
+        // elsewhere. Text that does not parse stays as typed, with the reason, until it does or
+        // the condition is changed some other way.
+        let now = cond.to_string();
+        let key = id.with("condition-text");
+        let mut text = ui.data(|d| d.get_temp::<(String, String)>(key)).filter(|(over, _)| *over == now).map(|(_, t)| t).unwrap_or_else(|| now.clone());
         let mut changed = false;
+        let mut applied = false;
         ui.horizontal_wrapped(|ui| {
             ui.add_space(14.0);
             ui.label(egui::RichText::new(lead).color(theme::MUTED));
-            if ui.add(egui::TextEdit::singleline(&mut text).desired_width(360.0)).changed()
-                && let Ok(e) = strategy::parse::parse_expr(&text, 0)
-            {
-                *cond = e;
-                changed = true;
+            let r = ui.add(theme::text_field(&mut text).desired_width(360.0));
+            if !r.has_focus() && text != now {
+                match strategy::parse::parse_expr(&text, 0) {
+                    Ok(e) => {
+                        *cond = e;
+                        changed = true;
+                        applied = true;
+                    }
+                    Err(e) => {
+                        ui.label(egui::RichText::new(format!("not used yet: {}", e.message)).size(12.0).color(theme::BAD));
+                    }
+                }
             }
             changed |= tail(ui, 0);
+        });
+        ui.data_mut(|d| {
+            if applied || text == now {
+                d.remove::<(String, String)>(key);
+            } else {
+                d.insert_temp(key, (now, text));
+            }
         });
         return changed;
     };
@@ -595,7 +620,7 @@ fn condition_ui(
                 [(Conn::And, false, "and"), (Conn::And, true, "and not"), (Conn::Or, false, "or"), (Conn::Or, true, "or not")].map(|(c, n, w)| (c, n, w.to_string())).to_vec()
             };
             let items: Vec<(String, bool)> = words.iter().map(|(c, n, w)| (w.clone(), *neg == *n && (i == 0 || conn == *c))).collect();
-            if let Some(k) = theme::segmented(ui, &items, 26.0) {
+            if let Some(k) = theme::segmented(ui, &items) {
                 let (c, n) = (words[k].0, words[k].1);
                 if *neg != n || (i > 0 && conn != c) {
                     *neg = n;

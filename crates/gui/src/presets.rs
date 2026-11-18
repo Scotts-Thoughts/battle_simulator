@@ -98,14 +98,14 @@ pub enum Act {
 /// one on it. `species` is the card's enemy ("" for the default card).
 pub fn menu(ui: &mut egui::Ui, id: egui::Id, presets: &[Preset], has_plan: bool, species: &str, ctx: &FormCtx) -> Option<Act> {
     let mut act = None;
-    let r = ui.menu_button(egui::RichText::new("Presets").size(12.5), |ui| {
+    let r = theme::menu_button(ui, theme::ghost("Presets").small(), |ui| {
         ui.set_min_width(260.0);
         if has_plan {
             ui.label(egui::RichText::new("Save this card's plan as a preset").size(12.0).color(theme::MUTED));
             let name_id = id.with("preset-name");
             let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_else(|| if species.is_empty() { "default".into() } else { species.to_string() });
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("name").desired_width(170.0));
+                let r = ui.add(theme::text_field(&mut name).hint_text("name").desired_width(170.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let exists = presets.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim()));
                 let label = if exists { "Replace" } else { "Save" };
@@ -163,7 +163,7 @@ pub fn menu(ui: &mut egui::Ui, id: egui::Id, presets: &[Preset], has_plan: bool,
         }
         ui.data_mut(|d| d.insert_temp(confirm_id, confirm));
     });
-    r.response.on_hover_text("Save this card's plan to reuse, or put a saved one on it");
+    r.on_hover_text("Save this card's plan to reuse, or put a saved one on it");
     act
 }
 

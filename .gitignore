@@ -1,5 +1,7 @@
 # Build output
 target/
+# Release files (tools/release/ci-build.ps1)
+dist-release/
 
 # ROMs, saves and states are never committed
 *.gb

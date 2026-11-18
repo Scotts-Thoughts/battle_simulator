@@ -136,7 +136,10 @@ turbo (Game Boy games) and custom counts, and **Run** (it turns into **Stop** wh
 going, and a strip along the bottom shows the progress, live win rate, interval and speed). Run
 saves the strategy first when it has a file, so the file on disk is always the one the results
 belong to. The last state and strategy reopen on launch, with the replay whose battles were
-listed, and run settings are remembered (`%APPDATA%\battlesim\gui.prefs`). Edits made to the strategy file in another editor are picked
+listed, and run settings are remembered (`%APPDATA%\battlesim\gui.prefs`). The window opens where
+it was last closed, at the same size (or maximized), kept on a monitor that's still connected
+(`%APPDATA%\battlesim\window.ron`; a watch window keeps its own in `watch-window.ron`; delete the
+file to get the default size back). Edits made to the strategy file in another editor are picked
 up within a second; if there are unsaved edits in the app too, it asks which to keep. Any game's
 state can be opened; the game is recognized from it.
 
@@ -184,6 +187,11 @@ state can be opened; the game is recognized from it.
    the top holds the rules for the whole battle. A "status is" condition starts from the move it
    uses: the enemy having no status for a move that gives one, any status of yours
    (`my.status == any`) for one that heals.
+   A new strategy (**New from this battle**, **+ New**, **Reset to defaults**) is only
+   `default: best`: every enemy gets the best attack, and each enemy's own card starts empty, so
+   the first move clicked on one starts its section with that move. **Clear** empties the strategy
+   instead, putting nothing in (not even the default). Both put the old one aside, with **Bring it
+   back** above the strategy.
    **Presets** on each card saves that card's plan (steps, *When … use*, fallback, *Count as
    lost when …*) under a name, and puts a saved one on any card later, in this battle or another
    (replacing that card's plan). Those saved from the same species are listed first; one that
@@ -964,6 +972,16 @@ there falls back to the built-in copy. Add the folder with your ROMs in Settings
 `--roms`); saves and replays find their own ROM in it.
 `battlesim view` starts `battlesim-gui.exe` from the same folder, so keep the two together to
 use it.
+
+### Releases and updates
+
+Push a commit to `main` whose summary line has `vX.Y.Z` in it (`v0.3.0 faster native runs`):
+`.github/workflows/release.yml` builds `battlesim-gui.exe` on GitHub against the Super Shuckie and
+XP router commits in `tools/release/deps.txt` (run `tools\release\pin-deps.ps1` first when either
+has moved) and publishes the release `vX.Y.Z`. A copy from a release checks for newer ones when
+it starts and, if you say so, downloads one, checks it and restarts into it; **Updates** on the
+rail lists every version to install, newer or older, and rolls back. A build made here with cargo
+never updates itself. [docs/updates.md](docs/updates.md) has the details.
 
 ## Layout
 

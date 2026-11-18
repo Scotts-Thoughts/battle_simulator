@@ -126,12 +126,12 @@ impl IssuesScreen {
                 open_path(&self.root);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(theme::primary("Report issue")).on_hover_text("F12, from anywhere in the app").clicked() {
+                if ui.add(theme::action("Report issue")).on_hover_text("F12, from anywhere in the app").clicked() {
                     action = Action::Report;
                 }
                 let filters = [(Filter::All, "All"), (Filter::Resolved, "Resolved"), (Filter::Open, "Open"), (Filter::ToCheck, "To check"), (Filter::Active, "Active")];
                 let items: Vec<(String, bool)> = filters.iter().map(|(f, name)| (format!("{name} {}", counts[*f as usize]), self.filter == *f)).collect();
-                if let Some(i) = theme::segmented(ui, &items, 30.0) {
+                if let Some(i) = theme::segmented(ui, &items) {
                     self.filter = filters[i].0;
                 }
             });
@@ -210,19 +210,19 @@ impl IssuesScreen {
                     });
                 }
                 Status::FixApplied => {
-                    if ui.add(theme::primary("✔  Resolved")).on_hover_text("You checked it and it works now: close the issue").clicked() {
+                    if ui.add(theme::action("✔  Resolved")).on_hover_text("You checked it and it works now: close the issue").clicked() {
                         change = Some((Status::Resolved, String::new(), "resolved"));
                     }
-                    if ui.add(theme::ghost("Still broken").min_size(vec2(0.0, 36.0))).on_hover_text("Send it back as Open, with the note").clicked() {
+                    if ui.add(theme::ghost("Still broken")).on_hover_text("Send it back as Open, with the note").clicked() {
                         change = Some((Status::Open, note_or(&self.note, "Still broken after the fix"), "reopened"));
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.note).hint_text("What's still wrong? (optional)").desired_width(f32::INFINITY));
+                    ui.add(theme::text_field(&mut self.note).hint_text("What's still wrong? (optional)").desired_width(f32::INFINITY));
                 }
                 Status::Resolved => {
                     if ui.add(theme::ghost("Reopen")).on_hover_text("It's back, or wasn't really fixed: make it Open again").clicked() {
                         change = Some((Status::Open, note_or(&self.note, "Reopened"), "reopened"));
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.note).hint_text("Why? (optional)").desired_width(f32::INFINITY));
+                    ui.add(theme::text_field(&mut self.note).hint_text("Why? (optional)").desired_width(f32::INFINITY));
                 }
             });
             if let Some(e) = &self.error {
@@ -392,6 +392,7 @@ fn row(ui: &mut egui::Ui, issue: &Issue, selected: bool) -> bool {
         });
         ui.add(egui::Label::new(RichText::new(&f.title).bold()).wrap().selectable(false));
     });
+    theme::frame_top_line(ui.painter(), r.response.rect);
     let r = ui.interact(r.response.rect, egui::Id::new(("issue-row", issue.key())), egui::Sense::click());
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

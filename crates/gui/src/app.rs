@@ -30,6 +30,8 @@ use crate::form::{
 };
 use crate::issues_screen::{self, IssuesScreen};
 use crate::library::{self, QueueItem, QueueStatus, ResultMeta, SavedTest, TestSpec};
+use crate::updater::Updater;
+use crate::updates_screen;
 use crate::mon_edit;
 use crate::prefs::{self, Prefs};
 use crate::presets::{self, Preset};
@@ -82,6 +84,7 @@ enum Screen {
     History,
     Queue,
     Issues,
+    Updates,
     Settings,
 }
 
@@ -102,6 +105,7 @@ impl Screen {
             Screen::History => "History",
             Screen::Queue => "Queue",
             Screen::Issues => "Issues",
+            Screen::Updates => "Updates",
             Screen::Settings => "Settings",
         }
     }
@@ -375,6 +379,8 @@ pub struct App {
     /// An issue being reported; it takes over the window once the capture arrives.
     reporter: Option<Reporter>,
     issues: IssuesScreen,
+    /// New versions from GitHub (updater.rs); on only in a copy from a release.
+    updater: Updater,
 
     /// The text editor beside the cards (hidden unless asked for).
     show_text: bool,
@@ -507,6 +513,7 @@ impl App {
             export: None,
             reporter: None,
             issues: IssuesScreen::new(),
+            updater: Updater::new(),
             show_text: prefs.show_text,
             custom_runs,
             last_step: Screen::Load,
@@ -595,6 +602,8 @@ impl App {
         ctx: &egui::Context,
     ) -> anyhow::Result<App> {
         let mut app = App::new(paths);
+        // The main window updates; a window watching one run never does.
+        app.updater = Updater::off("This window only watches a run; the main window checks for updates.");
         app.state = state.display().to_string();
         let opener = app.parse_opener()?;
         app.mon = mon_edit::saved_for(&app.state);
@@ -767,19 +776,14 @@ impl App {
         self.say(format!("Showing \"{}\" from {}", meta.spec.name, crate::issues::pretty_time(&meta.finished)));
     }
 
-    /// One section per enemy mon, each using the best attack each turn (`best`).
+    /// Only a default section using the best attack each turn (`default: best`): every enemy gets
+    /// it, and each enemy's own card starts empty, so the first move clicked on one starts its
+    /// section with that move.
     fn starter_strategy(&self) -> String {
-        let (Some(game), Some(p)) = (&self.game, &self.prepared) else { return String::new() };
-        let name = "best";
-        let mut seen = std::collections::HashSet::new();
-        let mut s = format!("{}\n", self.header_line().unwrap_or_default());
-        for m in foe_order(&p.info).into_iter().map(|i| &p.info.foe_party[i]) {
-            if seen.insert(m.species) {
-                s += &format!("{}: {}\n", display_name(&m.species_name), name);
-            }
+        if self.game.is_none() || self.prepared.is_none() {
+            return String::new();
         }
-        let _ = game;
-        s
+        format!("{}\ndefault: best\n", self.header_line().unwrap_or_default())
     }
 
     /// Whether the strategy is for this trainer: it has no species sections, or one of them names a
@@ -801,6 +805,20 @@ impl App {
     /// Put the strategy aside (to bring back) and start a fresh one for the loaded battle; `why`
     /// is said above the fresh one.
     fn start_fresh(&mut self, why: &str) {
+        let fresh = self.starter_strategy();
+        self.replace_strategy(why, fresh);
+    }
+
+    /// Put the strategy aside (to bring back) and leave nothing in its place: no sections, not
+    /// even the default. Only the line naming the battle is kept, so loading a battle later
+    /// doesn't fill the empty strategy back in with the starter one.
+    fn clear_strategy(&mut self) {
+        let empty = self.header_line().map(|h| format!("{h}\n")).unwrap_or_default();
+        self.replace_strategy("Cleared", empty);
+    }
+
+    /// Put the strategy aside (to bring back), with `why` said above `text`, which replaces it.
+    fn replace_strategy(&mut self, why: &str, text: String) {
         self.put_aside = Some(PutAside {
             text: std::mem::take(&mut self.text),
             path: self.strategy_path.take(),
@@ -808,7 +826,7 @@ impl App {
             mtime: self.strategy_mtime.take(),
             why: why.to_string(),
         });
-        self.text = self.starter_strategy();
+        self.text = text;
         self.dirty = true;
         self.disk_conflict = false;
     }
@@ -1824,11 +1842,11 @@ impl App {
                         |ui| {
                             // One button in one place: Run, or Stop while running.
                             if running {
-                                if ui.add(theme::danger("■  Stop").min_size(egui::vec2(110.0, 40.0))).on_hover_text("Esc").clicked() {
+                                if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc").clicked() {
                                     self.stop_job();
                                 }
                             } else {
-                                let b = ui.add_enabled(reason.is_none(), theme::primary("▶  Run"));
+                                let b = ui.add_enabled(reason.is_none(), theme::run("▶  Run"));
                                 let b = match reason {
                                     Some(why) => b.on_disabled_hover_text(why),
                                     None => b.on_hover_text(if self.dirty && self.strategy_path.is_some() {
@@ -1841,7 +1859,9 @@ impl App {
                                     run = true;
                                 }
                             }
-                            let b = ui.add_enabled(queue_reason.is_none(), theme::ghost("+ Queue"));
+                            // As big as Run beside it, in grey: Run is the main thing, queueing the
+                            // other way to run.
+                            let b = ui.add_enabled(queue_reason.is_none(), theme::ghost("+ Queue").big());
                             let b = match queue_reason {
                                 Some(why) => b.on_disabled_hover_text(why),
                                 None => b.on_hover_text("Put a copy of this test (battle, strategy, settings) in the queue, to run later with others"),
@@ -1852,7 +1872,7 @@ impl App {
                             // The gear opens every run setting; the number of battles is one click
                             // beside it (issue #52).
                             let gear = format!("⚙  {}", crate::library::mode_name(self.mode));
-                            ui.menu_button(egui::RichText::new(gear).size(13.0), |ui| {
+                            theme::menu_button(ui, theme::ghost(&gear).small(), |ui| {
                                 // A menu's own style takes the padding and frames off the widgets,
                                 // which left the values cramped and unclear (issue #48).
                                 ui.set_style(ui.ctx().style());
@@ -1861,7 +1881,6 @@ impl App {
                                 ui.add_space(4.0);
                                 self.run_settings_ui(ui);
                             })
-                            .response
                             .on_hover_text("Run settings: battles, RNG, seed, threads (also on 4 Test and in Settings)");
                             self.quick_runs(ui);
                             if let Some(w) = win {
@@ -1879,38 +1898,71 @@ impl App {
                         // Your Pokémon against the trainer, as a scoreboard.
                         match (&prepared, loading) {
                             (Some(p), _) => {
+                                // Short of room, the moves under your Pokémon's name give way
+                                // first, then the trainer's party, the trainer's name, and last
+                                // the whole trainer side; what still doesn't fit is cut off at
+                                // the run controls, never drawn over them.
+                                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                                 let me = &p.info.me;
+                                let name = egui::RichText::new(display_name(&me.species_name)).font(theme::bold(24.0)).color(theme::accent());
+                                let name_w = ui.fonts_mut(|f| f.layout_no_wrap(display_name(&me.species_name), theme::bold(24.0), theme::TEXT)).size().x;
+                                let trainer = format!("{} {}", display_name(&p.info.class_name), display_name(&p.info.trainer_name));
+                                let foes = foe_order(&p.info);
+                                const ICON: f32 = 24.0;
+                                // Narrower than this, the trainer's name is left out rather than
+                                // cut to a letter or two (it's on the face's hover).
+                                const NAME_MIN: f32 = 48.0;
+                                let party_w = foes.len() as f32 * (ICON + 1.0) - 1.0;
+                                let face = game_kind.is_some_and(|k| trainer_art::face_of(k, p.info.trainer_class, &p.info.class_name, &p.info.trainer_name).is_some());
+                                let sp = ui.spacing().item_spacing.x;
+                                let vs = ui.fonts_mut(|f| f.layout_no_wrap("VS".into(), theme::bold(14.0), theme::TEXT)).size();
+                                let vs_w = vs.x + (vs.y + 8.0) * 0.6 + 14.0;
+                                // VS and the face, as laid out below; the trainer's side is
+                                // shown when there's room for them (or VS and a few letters of
+                                // the name, without a face) beside your Pokémon's picture and name.
+                                let versus = 4.0 + vs_w + sp + 4.0 + if face { 46.0 + sp + 2.0 } else { 0.0 };
+                                let room = ui.available_width();
+                                let trainer_side = room >= 60.0 + 2.0 * sp + name_w + versus + if face { 0.0 } else { NAME_MIN };
+                                let me_w = if trainer_side { (room - 60.0 - 2.0 * sp - versus - party_w).max(name_w) } else { room - 60.0 - sp };
                                 let r = sprites::show(ui, &me.species_name, 60.0);
                                 // A glow of the run colour behind the picture.
                                 ui.painter().circle_filled(r.rect.center(), 26.0, theme::alpha(theme::accent(), 0.12));
                                 ui.vertical(|ui| {
+                                    ui.set_max_width(me_w);
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     ui.add_space(12.0);
-                                    ui.label(egui::RichText::new(display_name(&me.species_name)).font(theme::bold(24.0)).color(theme::accent()));
+                                    ui.add(egui::Label::new(name).extend());
                                     let line = if moves.is_empty() { format!("L{}", me.level) } else { format!("L{} · {}", me.level, moves.join(", ")) };
                                     ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(theme::MUTED)).truncate());
                                 });
-                                ui.add_space(4.0);
-                                theme::plate(ui, "VS", 14.0, theme::TEXT, theme::RAISED);
-                                ui.add_space(4.0);
-                                // The trainer's face, for the major trainers that have one (issue #51).
-                                if let Some(kind) = game_kind
-                                    && trainer_art::bubble(ui, kind, p.info.trainer_class, &p.info.class_name, &p.info.trainer_name, 46.0).is_some()
-                                {
-                                    ui.add_space(2.0);
-                                }
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.add_space(10.0);
-                                    ui.add(egui::Label::new(egui::RichText::new(format!("{} {}", display_name(&p.info.class_name), display_name(&p.info.trainer_name))).font(theme::bold(24.0))).truncate());
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 1.0;
-                                        for i in foe_order(&p.info) {
-                                            let m = &p.info.foe_party[i];
-                                            sprites::show(ui, &m.species_name, 24.0).on_hover_text(format!("#{} {} L{}", i + 1, display_name(&m.species_name), m.level));
+                                if trainer_side {
+                                    ui.add_space(4.0);
+                                    theme::plate(ui, "VS", 14.0, theme::TEXT, theme::RAISED);
+                                    ui.add_space(4.0);
+                                    // The trainer's face, for the major trainers that have one (issue #51).
+                                    if let Some(kind) = game_kind
+                                        && let Some(r) = trainer_art::bubble(ui, kind, p.info.trainer_class, &p.info.class_name, &p.info.trainer_name, 46.0)
+                                    {
+                                        r.on_hover_text(&trainer);
+                                        ui.add_space(2.0);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.add_space(10.0);
+                                        if ui.available_width() >= NAME_MIN {
+                                            ui.add(egui::Label::new(egui::RichText::new(&trainer).font(theme::bold(24.0))).truncate());
+                                        }
+                                        if ui.available_width() >= party_w {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 1.0;
+                                                for i in foes {
+                                                    let m = &p.info.foe_party[i];
+                                                    sprites::show(ui, &m.species_name, ICON).on_hover_text(format!("#{} {} L{}", i + 1, display_name(&m.species_name), m.level));
+                                                }
+                                            });
                                         }
                                     });
-                                });
+                                }
                             }
                             (None, true) => {
                                 ui.spinner();
@@ -1939,7 +1991,7 @@ impl App {
         }
     }
 
-    /// "5 000 battles", "until ±1 pt"
+    /// "5,000 battles", "until ±1 pt"
     fn runs_text(&self) -> String {
         if self.use_ci { format!("until ±{} pt", self.ci) } else { format!("{} battles", library::group(self.runs)) }
     }
@@ -1951,11 +2003,13 @@ impl App {
         let preset = (!self.use_ci && !self.custom_runs).then(|| presets.iter().position(|&n| n == self.runs)).flatten();
         let mut items: Vec<(String, bool)> = presets.iter().enumerate().map(|(i, &n)| (library::short_count(n), preset == Some(i))).collect();
         if preset.is_none() {
-            items.push((self.runs_text(), true));
+            // Short in the strip, as the presets are: "12k battles".
+            let text = if self.use_ci { self.runs_text() } else { format!("{} battles", library::short_count(self.runs)) };
+            items.push((text, true));
         }
         // The top bar's row runs right to left; the strip itself reads left to right.
-        let size = egui::vec2(theme::segmented_width(ui, &items), 30.0);
-        let r = ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| theme::segmented(ui, &items, 30.0));
+        let size = egui::vec2(theme::segmented_width(ui, &items), theme::CONTROL_H);
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| theme::segmented(ui, &items));
         r.response.on_hover_text("Battles per run (the gear has the rest)");
         if let Some(i) = r.inner.filter(|&i| i < presets.len()) {
             self.custom_runs = false;
@@ -1978,7 +2032,7 @@ impl App {
                 items.push(("until ±1 pt".into(), until));
                 items.push(("N".into(), typed));
                 let field_id = ui.id().with("runs-n");
-                match theme::segmented(ui, &items, 28.0) {
+                match theme::segmented(ui, &items) {
                     Some(i) if i < presets.len() => {
                         self.custom_runs = false;
                         self.use_ci = false;
@@ -2000,7 +2054,7 @@ impl App {
                 }
                 if typed || self.custom_runs {
                     let field = egui::DragValue::new(&mut self.runs).range(1..=10_000_000).speed(10);
-                    if ui.add_sized([80.0, 28.0], field).on_hover_text("type the number of battles").changed() {
+                    if ui.add_sized([80.0, theme::CONTROL_H], field).on_hover_text("type the number of battles").changed() {
                         self.custom_runs = true;
                     }
                 }
@@ -2024,7 +2078,7 @@ impl App {
                 if native {
                     items.push(("native".to_string(), self.mode == RngMode::Parity));
                 }
-                if let Some(i) = theme::segmented(ui, &items, 28.0) {
+                if let Some(i) = theme::segmented(ui, &items) {
                     self.mode = [RngMode::Authentic, RngMode::Ideal, RngMode::Parity][i];
                 }
                 if self.mode == RngMode::Parity {
@@ -2037,7 +2091,7 @@ impl App {
             ui.label("Seed");
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.seed));
-                if ui.small_button("new").on_hover_text("pick a fresh seed").clicked() {
+                if ui.add(theme::ghost("New").small()).on_hover_text("pick a fresh seed").clicked() {
                     self.seed = fresh_seed();
                 }
             });
@@ -2137,6 +2191,17 @@ impl App {
                     // The version, out of the way under everything else (issue #56).
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 16.0), egui::Sense::hover());
                     ui.painter().text(egui::pos2(rect.left() + 16.0, rect.center().y), egui::Align2::LEFT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")), egui::FontId::proportional(12.0), theme::FAINT);
+                    // Next to Report, as in the unified frontend; marked while a new version
+                    // waits (one the user hasn't put off) or downloads.
+                    let badge = self.updater.badge();
+                    let updates_tip = match badge {
+                        Some("▶") => "New versions: downloading one now",
+                        Some(_) => "New versions: one is ready for you",
+                        None => "New versions: check, install any version, roll back",
+                    };
+                    if item(ui, self.screen == Screen::Updates, "Updates", badge.map(str::to_owned), updates_tip) {
+                        go = Some(Screen::Updates);
+                    }
                     if item(ui, false, "Report", None, "Report an issue: capture the window, mark the problem, describe it (F12)") {
                         report = true;
                     }
@@ -2241,9 +2306,7 @@ impl App {
                         if p.stalled > 0 {
                             ui.label(egui::RichText::new(format!("{} stalled", p.stalled)).color(theme::WARN).size(13.0));
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new("Esc stops · results so far are kept").size(12.0).color(theme::FAINT));
-                        });
+                        theme::end_hint(ui, "Esc stops · results so far are kept");
                         ui.ctx().request_repaint_after(Duration::from_millis(200));
                     } else if self.compare_status(ui) {
                         // Drawn by `compare_status`.
@@ -2291,7 +2354,7 @@ impl App {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(4.0);
-            egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::same(20)).show(ui, |ui| {
+            let drop_zone = egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     ui.label(egui::RichText::new("Drop a save state, a replay, a route, a strategy or a bundle anywhere in the window").bold());
@@ -2306,28 +2369,28 @@ impl App {
                     ui.horizontal(|ui| {
                         let w = ui.available_width().max(60.0);
                         ui.add_space((w - 690.0).max(0.0) / 2.0);
-                        if ui.add(egui::Button::new(egui::RichText::new("Browse for save state…").bold()).fill(theme::PANEL2).corner_radius(2).min_size(egui::vec2(0.0, 34.0))).on_hover_text("Ctrl+Shift+O").clicked() {
+                        if ui.add(theme::action("Browse for save state…")).on_hover_text("Ctrl+Shift+O").clicked() {
                             browse_state = true;
                         }
                         if ui
-                            .add(theme::ghost("Load replay…").min_size(egui::vec2(0.0, 34.0)))
+                            .add(theme::ghost("Load replay…"))
                             .on_hover_text("A Super Shuckie .replay: every trainer battle in it gets a save state from its start, as you played up to it")
                             .clicked()
                         {
                             browse_replay = true;
                         }
                         if ui
-                            .add(theme::ghost("Open route…").min_size(egui::vec2(0.0, 34.0)))
+                            .add(theme::ghost("Open route…"))
                             .on_hover_text("An XP router route (after the replay of the run): your Pokémon and a plan for each battle as the route has them, and Test route on 4 Test")
                             .clicked()
                         {
                             browse_route = true;
                         }
-                        if ui.add(theme::ghost("Open strategy…").min_size(egui::vec2(0.0, 34.0))).on_hover_text("Ctrl+O").clicked() {
+                        if ui.add(theme::ghost("Open strategy…")).on_hover_text("Ctrl+O").clicked() {
                             browse_strategy = true;
                         }
                         if ui
-                            .add(theme::ghost("Open bundle…").min_size(egui::vec2(0.0, 34.0)))
+                            .add(theme::ghost("Open bundle…"))
                             .on_hover_text("A .battlesim bundle (6 Save): its save state, Pokémon changes, strategy, test settings and results")
                             .clicked()
                         {
@@ -2336,6 +2399,7 @@ impl App {
                     });
                 });
             });
+            theme::frame_top_line(ui.painter(), drop_zone.response.rect);
             if let Some(e) = self.setup_error.clone() {
                 ui.colored_label(theme::BAD, &e);
                 self.rom_problem_actions(ui, &e);
@@ -2372,7 +2436,7 @@ impl App {
                         ui.add_space(6.0);
                         theme::caption(ui, "Recent");
                         for p in recent {
-                            let b = theme::ghost(&prefs::file_name(&p)).min_size(egui::vec2(ui.available_width(), 28.0));
+                            let b = theme::ghost(&prefs::file_name(&p)).width(ui.available_width());
                             if ui.add(b).on_hover_text(&p).clicked() {
                                 pick_state = Some(PathBuf::from(p));
                             }
@@ -2394,7 +2458,7 @@ impl App {
                             ui.add(egui::Label::new(egui::RichText::new(prefs::file_name(&s)).monospace().size(12.5).color(theme::TEXT2)).truncate()).on_hover_text(&s);
                             ui.add(egui::Label::new(egui::RichText::new(prefs::short_dir(&s)).size(12.0).color(theme::FAINT)).truncate());
                             ui.add_space(6.0);
-                            if ui.add(theme::ghost("Choose a battle (2 Configure)").min_size(egui::vec2(ui.available_width(), 28.0))).clicked() {
+                            if ui.add(theme::ghost("Choose a battle (2 Configure)").width(ui.available_width())).clicked() {
                                 go_configure = true;
                             }
                         }
@@ -2451,14 +2515,14 @@ impl App {
                         theme::caption(ui, "Recent");
                     }
                     for p in recent {
-                        let b = theme::ghost(&prefs::file_name(&p)).min_size(egui::vec2(ui.available_width(), 28.0));
+                        let b = theme::ghost(&prefs::file_name(&p)).width(ui.available_width());
                         if ui.add(b).on_hover_text(&p).clicked() {
                             pick_strategy = Some(PathBuf::from(p));
                         }
                     }
                     ui.add_enabled_ui(prepared.is_some(), |ui| {
-                        let b = theme::dashed("New from this battle").min_size(egui::vec2(ui.available_width(), 28.0));
-                        if ui.add(b).on_hover_text("One section per enemy Pokémon, each using the best attack each turn (`best`)").clicked() {
+                        let b = theme::dashed("New from this battle").width(ui.available_width());
+                        if ui.add(b).on_hover_text("A default section using the best attack each turn against every enemy (`default: best`); each enemy's own card starts empty").clicked() {
                             new_strategy = true;
                         }
                     });
@@ -2802,7 +2866,7 @@ impl App {
                     section(ui, "Test", "The save state, your Pokémon's changes, the strategy and the run settings, kept under Tests to open or queue again.");
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Name").size(12.5).color(theme::MUTED));
-                        ui.add(egui::TextEdit::singleline(&mut self.test_name).hint_text(hint.as_str()).desired_width(220.0));
+                        ui.add(theme::text_field(&mut self.test_name).hint_text(hint.as_str()).desired_width(220.0));
                     });
                     ui.label(egui::RichText::new(spec_now.settings_text()).size(12.5).color(theme::TEXT2));
                     ui.horizontal(|ui| {
@@ -2859,7 +2923,7 @@ impl App {
                         None => tick(ui, false, "Results (none yet)"),
                     }
                     ui.add_space(4.0);
-                    if ui.add_enabled(has_state, theme::primary("Save bundle…")).on_disabled_hover_text("Load a save state first").clicked() {
+                    if ui.add_enabled(has_state, theme::action("Save bundle…")).on_disabled_hover_text("Load a save state first").clicked() {
                         save_bundle = true;
                     }
                 });
@@ -3023,6 +3087,7 @@ impl App {
         let mut bring_back = false;
         let mut dismiss = false;
         let mut clear = false;
+        let mut reset = false;
         let ctx = self.form_ctx();
         // Losses per enemy party slot in the last run, shown on each card.
         let losses_by_slot: Vec<u64> = match (&self.results, &self.prepared) {
@@ -3047,61 +3112,105 @@ impl App {
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 8)))
             .show_inside(ui, |ui| {
                 self.variant_bar(ui);
-                ui.horizontal(|ui| {
-                    let name = self.strategy_path.as_ref().map(|p| prefs::file_name(&p.display().to_string())).unwrap_or_else(|| "untitled.strat".into());
-                    let label = ui.add(egui::Label::new(egui::RichText::new(name).monospace().size(13.0)).truncate());
-                    if let Some(p) = &self.strategy_path {
-                        label.on_hover_text(p.display().to_string());
+                let name = self.strategy_path.as_ref().map(|p| prefs::file_name(&p.display().to_string())).unwrap_or_else(|| "untitled.strat".into());
+                let path = self.strategy_path.as_ref().map(|p| p.display().to_string());
+                let status = egui::RichText::new(if self.dirty { "unsaved changes" } else { "saved" }).size(12.0).color(theme::MUTED);
+                let (pill, pill_fg, pill_bg) = if self.validated.is_some() && self.problems.is_empty() {
+                    ("✔ valid for this battle", theme::GOOD, theme::GOOD_BG)
+                } else if self.validated.is_some() {
+                    ("valid, with warnings", theme::WARN, theme::WARN_BG)
+                } else if self.prepared.is_none() {
+                    ("no battle loaded", theme::MUTED, theme::PANEL2)
+                } else {
+                    ("problems", theme::BAD, theme::BAD_BG)
+                };
+                let missing = self.graphic_missing(graphics_ui::Graphic::Plan);
+                let text_label = if self.show_text { "Hide text" } else { "Show text" };
+                let mut force_open = None;
+                // After the file name: the status and the pill.
+                let sp = ui.spacing().item_spacing.x;
+                let status_w = egui::WidgetText::from(status.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+                let pill_w = ui.fonts_mut(|f| f.layout_no_wrap(pill.to_uppercase(), theme::bold(11.0), pill_fg)).size().x + 14.0;
+                let tail = status_w + pill_w + 2.0 * sp;
+                // The buttons' width as it was last frame (a frame where it changed is laid out
+                // again).
+                let buttons_id = ui.id().with("strategy-buttons");
+                let buttons_w: f32 = ui.data(|d| d.get_temp(buttons_id)).unwrap_or(0.0);
+                // Right to left; gives the width they took.
+                let buttons = |ui: &mut egui::Ui| {
+                    if ui.add(theme::ghost("Save as…")).clicked() {
+                        save_as = true;
                     }
-                    ui.label(egui::RichText::new(if self.dirty { "unsaved changes" } else { "saved" }).size(12.0).color(theme::MUTED));
-                    if self.validated.is_some() && self.problems.is_empty() {
-                        theme::pill(ui, "✔ valid for this battle", theme::GOOD, theme::GOOD_BG);
-                    } else if self.validated.is_some() {
-                        theme::pill(ui, "valid, with warnings", theme::WARN, theme::WARN_BG);
-                    } else if self.prepared.is_none() {
-                        theme::pill(ui, "no battle loaded", theme::MUTED, theme::PANEL2);
-                    } else {
-                        theme::pill(ui, "problems", theme::BAD, theme::BAD_BG);
+                    if ui.add(theme::ghost("Save")).on_hover_text("Ctrl+S").clicked() {
+                        save = true;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(theme::ghost("Save as…")).clicked() {
-                            save_as = true;
-                        }
-                        if ui.add(theme::ghost("Save")).on_hover_text("Ctrl+S").clicked() {
-                            save = true;
-                        }
-                        if ui.add(theme::ghost("Open")).on_hover_text("Ctrl+O").clicked() {
-                            open = true;
-                        }
-                        let missing = self.graphic_missing(graphics_ui::Graphic::Plan);
-                        let b = ui.add_enabled(missing.is_none(), theme::ghost("Plan graphic…"));
-                        let b = match missing {
-                            Some(why) => b.on_disabled_hover_text(why),
-                            None => b.on_hover_text("The strategy as what will happen against each enemy, as a Scott's Thoughts graphic (1920 x 1080 png)"),
-                        };
-                        plan_graphic = b.clicked();
-                        ui.add_space(8.0);
-                        if ui
-                            .add(theme::ghost("Clear"))
-                            .on_hover_text("Start this battle's strategy afresh (each enemy: the best attack); the one cleared can be brought back")
-                            .clicked()
-                        {
-                            clear = true;
-                        }
-                        ui.add_space(8.0);
-                        if ui.add(theme::ghost("Collapse all")).clicked() {
-                            self.force_open = Some(false);
-                        }
-                        if ui.add(theme::ghost("Expand all")).clicked() {
-                            self.force_open = Some(true);
-                        }
-                        ui.add_space(8.0);
-                        let label = if self.show_text { "Hide text" } else { "Show text" };
-                        if ui.add(theme::ghost(label)).on_hover_text("The strategy as text, beside the cards; both edit the same strategy").clicked() {
-                            toggle_text = true;
+                    if ui.add(theme::ghost("Open")).on_hover_text("Ctrl+O").clicked() {
+                        open = true;
+                    }
+                    let b = ui.add_enabled(missing.is_none(), theme::ghost("Plan graphic…"));
+                    let b = match missing {
+                        Some(why) => b.on_disabled_hover_text(why),
+                        None => b.on_hover_text("The strategy as what will happen against each enemy, as a Scott's Thoughts graphic (1920 x 1080 png)"),
+                    };
+                    plan_graphic = b.clicked();
+                    ui.add_space(8.0);
+                    if ui
+                        .add(theme::ghost("Reset to defaults"))
+                        .on_hover_text("Start this battle's strategy afresh: the default section uses the best attack, each enemy's own card is empty; the one replaced can be brought back")
+                        .clicked()
+                    {
+                        reset = true;
+                    }
+                    if ui
+                        .add(theme::ghost("Clear"))
+                        .on_hover_text("Empty the strategy: no sections, not even the default; the one cleared can be brought back")
+                        .clicked()
+                    {
+                        clear = true;
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(theme::ghost("Collapse all")).clicked() {
+                        force_open = Some(false);
+                    }
+                    if ui.add(theme::ghost("Expand all")).clicked() {
+                        force_open = Some(true);
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(theme::ghost(text_label)).on_hover_text("The strategy as text, beside the cards; both edit the same strategy").clicked() {
+                        toggle_text = true;
+                    }
+                    ui.min_rect().width()
+                };
+                let title = |ui: &mut egui::Ui| {
+                    // The name gets what the status and the pill after it leave.
+                    let room = (ui.available_width() - tail).max(0.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        let label = ui.add(egui::Label::new(egui::RichText::new(&name).monospace().size(13.0)).truncate());
+                        if let Some(p) = &path {
+                            label.on_hover_text(p);
                         }
                     });
-                });
+                    ui.label(status);
+                    theme::pill(ui, pill, pill_fg, pill_bg);
+                };
+                // One row while the buttons fit beside the status and some of the name (the
+                // name cut short to make room); narrower, the name and status above and the
+                // buttons under them.
+                const NAME_MIN: f32 = 80.0;
+                let measured = if ui.available_width() >= buttons_w + sp + NAME_MIN + tail {
+                    ui.horizontal(|ui| theme::split_row(ui, buttons, title)).inner
+                } else {
+                    ui.horizontal(title);
+                    ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), buttons).inner).inner
+                };
+                if (measured - buttons_w).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(buttons_id, measured));
+                    ui.ctx().request_discard("strategy buttons measured");
+                }
+                if force_open.is_some() {
+                    self.force_open = force_open;
+                }
                 if let Some(old) = &self.put_aside {
                     egui::Frame::new().fill(theme::WARN_BG).corner_radius(2).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -3307,7 +3416,7 @@ impl App {
                 targets.push(CardTarget { target: Target::Default, title: "default".into(), species: None, info: "any enemy without its own section".into(), losses: None });
                 // Moves a level-up can teach, and which slot each goes in.
                 if !ctx.learnable.is_empty() || !parsed.learn.is_empty() {
-                    theme::card().top_line().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Level-up moves").bold().size(15.0));
@@ -3318,7 +3427,7 @@ impl App {
                     ui.add_space(2.0);
                 }
                 // Rules for the whole battle, first.
-                let every_card = theme::card().top_line().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                let every_card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Every enemy").bold().size(15.0));
@@ -3391,7 +3500,7 @@ impl App {
                             let mut remove = false;
                             let mut add: Option<String> = None;
                             let mut preset: Option<presets::Act> = None;
-                            let card = theme::card().top_line().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            let card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 // The whole header row opens and closes the card. Registered
                                 // before the row's own widgets so Clear and the arrow keep theirs.
@@ -3584,9 +3693,14 @@ impl App {
             self.put_aside = None;
         }
         if clear {
-            self.start_fresh("Cleared");
+            self.clear_strategy();
             self.revalidate();
             self.say("Cleared the strategy (3 Strategy can bring the old one back)");
+        }
+        if reset {
+            self.start_fresh("Reset to defaults");
+            self.revalidate();
+            self.say("Reset the strategy to the defaults (3 Strategy can bring the old one back)");
         }
         if open {
             self.open_strategy_dialog();
@@ -3619,7 +3733,7 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     let reason = self.not_ready_reason();
                     if self.job.is_none() {
-                        let b = ui.add_enabled(reason.is_none(), theme::primary("▶  Run"));
+                        let b = ui.add_enabled(reason.is_none(), theme::run("▶  Run"));
                         let b = match reason {
                             Some(why) => b.on_disabled_hover_text(why),
                             None => b.on_hover_text("Ctrl+Enter or F5"),
@@ -3627,7 +3741,7 @@ impl App {
                         run = b.clicked();
                     }
                     let why = self.not_queueable_reason();
-                    let b = ui.add_enabled(why.is_none(), theme::ghost("+ Queue").min_size(egui::vec2(0.0, 36.0)).corner_radius(2));
+                    let b = ui.add_enabled(why.is_none(), theme::ghost("+ Queue").big());
                     let b = match why {
                         Some(w) => b.on_disabled_hover_text(w),
                         None => b.on_hover_text("Run it later with other tests (Queue)"),
@@ -3714,8 +3828,8 @@ impl App {
             let export_problem = sim::replay::export_problem(r.mode, r.turbo);
 
             // ------------------------------------------------------------------ Hero
-            // The win rate as an STP headline, your Pokémon's art faded behind it; the tiles
-            // beside it as tall as it (or it as tall as them).
+            // The win rate as an STP headline, your Pokémon's art in the card's top-right
+            // corner; the tiles beside it as tall as it (or it as tall as them).
             let me = self.prepared.as_ref().map(|p| p.info.me.species_name.clone());
             let mut same = theme::SameHeight::new(ui, "hero");
             ui.horizontal_top(|ui| {
@@ -3724,13 +3838,13 @@ impl App {
                 same.card(ui, theme::card().inner_margin(egui::Margin::symmetric(22, 18)), |ui| {
                     ui.set_width(hero_w - 44.0);
                     let art = ui.painter().add(egui::Shape::Noop);
-                    ui.vertical(|ui| {
-                    theme::caption(ui, &format!("Win rate · {} decided battles", s.wins + s.losses + s.draws));
+                    let headline = ui.vertical(|ui| {
+                    let caption = theme::caption(ui, &format!("Win rate · {} decided battles", library::group(s.wins + s.losses + s.draws))).rect;
                     let mut job = egui::text::LayoutJob::default();
                     let big = |size: f32| egui::TextFormat { font_id: theme::bold(size), color: theme::accent(), valign: egui::Align::BOTTOM, ..Default::default() };
                     job.append(&format!("{:.1}", s.win_rate * 100.0), 0.0, big(92.0));
                     job.append("%", 2.0, big(46.0));
-                    ui.label(job);
+                    let headline = caption.union(ui.label(job).rect);
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         theme::plate(ui, &format!("95% CI  {:.1} – {:.1}", s.ci_low * 100.0, s.ci_high * 100.0), 14.0, theme::TEXT, egui::Color32::from_white_alpha(20));
@@ -3773,7 +3887,7 @@ impl App {
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        let again = if edited { theme::primary("Run again") } else { theme::ghost("Run again") };
+                        let again = if edited { theme::action("Run again") } else { theme::ghost("Run again") };
                         if ui.add_enabled(self.job.is_none(), again).on_hover_text("Same seed and settings, with the strategy as it is now").clicked() {
                             run_again = true;
                         }
@@ -3790,14 +3904,15 @@ impl App {
                             results_graphic = true;
                         }
                     });
-                    });
-                    // The art: big, faded, in the card's bottom-right corner, behind the numbers.
-                    if let Some(tex) = me.as_deref().and_then(|m| sprites::texture_id(ui.ctx(), m)) {
-                        let card = ui.min_rect().expand2(egui::vec2(22.0, 18.0));
-                        let side = (card.height() * 1.05).clamp(160.0, 300.0);
-                        let at = egui::Rect::from_min_size(card.right_bottom() - egui::vec2(side * 0.85, side * 0.82), egui::vec2(side, side));
-                        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                        ui.painter().with_clip_rect(card.intersect(ui.clip_rect())).set(art, egui::Shape::image(tex, at, uv, egui::Color32::from_white_alpha(52)));
+                    headline
+                    })
+                    .inner;
+                    // The art in the card's top-right corner, level with the caption and the
+                    // headline (above the interval's track): no bigger than the picture's own
+                    // pixels, which blur when stretched, and smaller when the headline leaves
+                    // less room beside it.
+                    if let Some(at) = me.as_deref().and_then(|m| hero_art(ui, m, ui.min_rect(), headline)) {
+                        ui.painter().set(art, at);
                     }
                 });
                 // Stat tiles: three rows.
@@ -3823,11 +3938,11 @@ impl App {
                             })
                             .response
                     };
-                    tile(ui, "Wins", s.wins.to_string(), theme::GOOD, 28.0);
-                    tile(ui, "Losses", s.losses.to_string(), theme::BAD, 28.0);
-                    tile(ui, "Stalled", s.stalled.to_string(), if s.stalled > 0 { theme::WARN } else { theme::TEXT }, 28.0);
+                    tile(ui, "Wins", library::group(s.wins), theme::GOOD, 28.0);
+                    tile(ui, "Losses", library::group(s.losses), theme::BAD, 28.0);
+                    tile(ui, "Stalled", library::group(s.stalled), if s.stalled > 0 { theme::WARN } else { theme::TEXT }, 28.0);
                     ui.end_row();
-                    tile(ui, "Speed", format!("{:.1} /s", r.records.len() as f64 / r.elapsed.max(1e-9)), theme::TEXT, 18.0).on_hover_text("Battles a second");
+                    tile(ui, "Speed", format!("{} /s", library::group_decimal(r.records.len() as f64 / r.elapsed.max(1e-9), 1)), theme::TEXT, 18.0).on_hover_text("Battles a second");
                     tile(ui, "RNG · seed", format!("{} · {}", crate::library::mode_name(r.mode), r.seed), theme::TEXT, 18.0);
                     let secs = r.elapsed as u64;
                     tile(ui, "Elapsed", if secs >= 60 { format!("{}m {:02}s", secs / 60, secs % 60) } else { format!("{:.1}s", r.elapsed) }, theme::TEXT, 18.0);
@@ -3884,7 +3999,7 @@ impl App {
                             ExampleKind::StruggleWin => "Win using Struggle".to_string(),
                             ExampleKind::LevelUp { level } => format!("Level-up to {level}"),
                         };
-                        let b = ui.add(theme::chip(&format!("▶ {short} · run {}", e.run), fg, bg, border));
+                        let b = ui.add(theme::tinted(&format!("▶ {short} · run {}", library::group(e.run)), fg, bg, border));
                         let b = b.on_hover_text(format!("{}\nOpens the viewer at turn {}. Right-click for the turn log.", e.label, e.key_turn));
                         if b.clicked() {
                             watch = Some((e.run, Some(e.key_turn)));
@@ -3913,11 +4028,12 @@ impl App {
                         ui.end_row();
                         for c in &s.level_ups {
                             ui.label(egui::RichText::new(display_name(&c.label)).color(theme::accent()));
-                            ui.label(format!("{} of {} ({:.0}%)", c.count, s.runs, c.count as f64 * 100.0 / s.runs.max(1) as f64));
+                            ui.label(format!("{} of {} ({:.0}%)", library::group(c.count), library::group(s.runs), c.count as f64 * 100.0 / s.runs.max(1) as f64));
                             ui.label(if c.turns.0 == c.turns.1 { format!("{}", c.turns.0) } else { format!("{} – {}", c.turns.0, c.turns.1) });
-                            ui.label(format!("{} / {}", c.wins, c.losses));
+                            ui.label(format!("{} / {}", library::group(c.wins), library::group(c.losses)));
                             let key = r.records.iter().find(|x| x.run == c.run).and_then(|x| x.level_ups.iter().find(|l| l.level == c.level)).map_or(c.turns.0, |l| l.turn);
-                            if ui.add(theme::ghost(&format!("▶ run {}", c.run)).small()).on_hover_text(format!("Watch run {} from turn {key}, the knockout that levels it up", c.run)).clicked() {
+                            let run = library::group(c.run);
+                            if ui.add(theme::ghost(&format!("▶ run {run}")).small()).on_hover_text(format!("Watch run {run} from turn {key}, the knockout that levels it up")).clicked() {
                                 watch = Some((c.run, Some(key)));
                             }
                             ui.end_row();
@@ -3932,7 +4048,7 @@ impl App {
             ui.columns(3, |cols| {
                 same.card(&mut cols[0], theme::card(), |ui| {
                     ui.set_width(ui.available_width());
-                    crate::charts::ranking(ui, "Who beats you", &format!("{} losses", s.losses), &s.losses_by_foe.iter().map(|c| (display_name(&c.label), c.count)).collect::<Vec<_>>(), theme::BAD);
+                    crate::charts::ranking(ui, "Who beats you", &format!("{} losses", library::group(s.losses)), &s.losses_by_foe.iter().map(|c| (display_name(&c.label), c.count)).collect::<Vec<_>>(), theme::BAD);
                 });
                 same.card(&mut cols[1], theme::card(), |ui| {
                     ui.set_width(ui.available_width());
@@ -3957,14 +4073,14 @@ impl App {
                         crate::charts::bars(ui, "Interrupts fired", &s.interrupts.iter().map(|c| (c.label.clone(), c.count)).collect::<Vec<_>>(), theme::WARN);
                     }
                     if s.runs_with_fallbacks > 0 {
-                        ui.label(egui::RichText::new(format!("{} run{} used a fallback move (no PP or disabled)", s.runs_with_fallbacks, if s.runs_with_fallbacks == 1 { "" } else { "s" })).size(12.0).color(theme::WARN));
+                        ui.label(egui::RichText::new(format!("{} run{} used a fallback move (no PP or disabled)", library::group(s.runs_with_fallbacks), if s.runs_with_fallbacks == 1 { "" } else { "s" })).size(12.0).color(theme::WARN));
                     }
                     if s.out_of_attacks_losses > 0 {
                         let n = s.out_of_attacks_losses;
-                        ui.label(egui::RichText::new(format!("{n} loss{} out of attacks, before using Struggle", if n == 1 { "" } else { "es" })).size(12.0).color(theme::BAD));
+                        ui.label(egui::RichText::new(format!("{} loss{} out of attacks, before using Struggle", library::group(n), if n == 1 { "" } else { "es" })).size(12.0).color(theme::BAD));
                     }
                     if s.struggle_wins + s.struggle_losses > 0 {
-                        ui.label(egui::RichText::new(format!("Came to Struggle: {} won, {} lost", s.struggle_wins, s.struggle_losses)).size(12.0).color(theme::WARN));
+                        ui.label(egui::RichText::new(format!("Came to Struggle: {} won, {} lost", library::group(s.struggle_wins), library::group(s.struggle_losses))).size(12.0).color(theme::WARN));
                     }
                 });
             });
@@ -3977,13 +4093,14 @@ impl App {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("Runs").bold().size(13.0));
+                        // A strip of choices: its counts short (3.3k); the tiles above have them in full.
                         let items = [
-                            (format!("losses {}", s.losses), self.filter == Filter::Losses),
-                            (format!("wins {}", s.wins), self.filter == Filter::Wins),
-                            (format!("stalled {}", s.stalled), self.filter == Filter::Stalled),
+                            (format!("losses {}", library::short_count(s.losses)), self.filter == Filter::Losses),
+                            (format!("wins {}", library::short_count(s.wins)), self.filter == Filter::Wins),
+                            (format!("stalled {}", library::short_count(s.stalled)), self.filter == Filter::Stalled),
                             ("all".to_string(), self.filter == Filter::All),
                         ];
-                        if let Some(i) = theme::segmented(ui, &items, 24.0) {
+                        if let Some(i) = theme::segmented(ui, &items) {
                             self.filter = [Filter::Losses, Filter::Wins, Filter::Stalled, Filter::All][i];
                         }
                         ui.label(egui::RichText::new("enemy").size(12.0).color(theme::MUTED));
@@ -4039,7 +4156,7 @@ impl App {
                             ui.push_id(x.run, |ui| {
                                 tallest = tallest.max(table_row(ui, &mut widths, GAP, row_h, n % 2 == 1, |i, ui| match i {
                                     0 => {
-                                        let resp = ui.selectable_label(self.selected == Some(x.run), egui::RichText::new(x.run.to_string()).monospace());
+                                        let resp = ui.selectable_label(self.selected == Some(x.run), egui::RichText::new(library::group(x.run)).monospace());
                                         if resp.clicked() {
                                             self.selected = Some(x.run);
                                         }
@@ -4112,7 +4229,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.separator();
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("Run {sel} · turn log")).bold().size(13.0));
+                            ui.label(egui::RichText::new(format!("Run {} · turn log", library::group(sel))).bold().size(13.0));
                             let how = match (&rec.outcome, &rec.ko) {
                                 (Outcome::Loss, None) if rec.gave_up.is_some() => format!("Counted as lost on turn {}: {}", rec.turns, rec.gave_up.as_deref().unwrap_or_default()),
                                 (Outcome::Loss, Some(k)) if k.move_id != 0 => format!(
@@ -4216,7 +4333,8 @@ impl App {
                     }
                     let c = self.run_colour();
                     let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 18.0), egui::Sense::hover());
-                    ui.painter().add(egui::Shape::convex_polygon(theme::slanted(r, 6.0), c, egui::Stroke::NONE));
+                    // A flat swatch: the slant is kept for toggles.
+                    ui.painter().rect_filled(r, 2.0, c);
                 });
             });
             ui.add_space(4.0);
@@ -4230,7 +4348,7 @@ impl App {
                 ui.label(egui::RichText::new("Starting the battle").bold().size(14.0));
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Opener").color(theme::MUTED));
-                    ui.add(egui::TextEdit::singleline(&mut self.opener).font(egui::TextStyle::Monospace).desired_width(80.0)).on_hover_text("Buttons pressed until the battle starts, e.g. a,a,b");
+                    ui.add(theme::text_field(&mut self.opener).font(egui::TextStyle::Monospace).desired_width(80.0)).on_hover_text("Buttons pressed until the battle starts, e.g. a,a,b");
                 });
                 ui.add_enabled(!self.accurate_time, egui::Checkbox::new(&mut self.fast, "Instant text, no animations (same outcomes, much faster)"))
                     .on_disabled_hover_text("off with accurate time accounting (run settings), which plays the game's own text speed and animations");
@@ -4250,8 +4368,8 @@ impl App {
                         egui::Grid::new("paths").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
                             let pick = |ui: &mut egui::Ui, label: &str, value: &mut String, ext: &[&str]| {
                                 ui.label(egui::RichText::new(label).color(theme::MUTED));
-                                ui.add(egui::TextEdit::singleline(value).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                                if ui.small_button("…").clicked()
+                                ui.add(theme::text_field(value).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                                if ui.add(theme::ghost("…").small()).clicked()
                                     && let Some(p) = rfd::FileDialog::new().add_filter(label, ext).pick_file()
                                 {
                                     *value = p.display().to_string();
@@ -4297,20 +4415,22 @@ impl App {
     }
 
     /// One saved, queued or past test: name, battle, settings, and the strategy on hover.
+    /// A test's name, battle, settings and files, on two lines; short of room the battle and the
+    /// file names are cut short (the whole of each on hover).
     fn spec_lines(ui: &mut egui::Ui, spec: &TestSpec) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&spec.name).bold().size(14.0));
-            ui.label(egui::RichText::new(&spec.battle).color(theme::MUTED).size(12.5));
+            ui.add(egui::Label::new(egui::RichText::new(&spec.battle).color(theme::MUTED).size(12.5)).truncate());
         });
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(spec.settings_text()).size(12.5).color(theme::TEXT2));
             ui.label(egui::RichText::new("·").color(theme::FAINT));
             let file = spec.strategy_path.as_deref().map(prefs::file_name).unwrap_or_else(|| "unsaved strategy".into());
-            ui.label(egui::RichText::new(file).monospace().size(12.0).color(theme::MUTED)).on_hover_ui(|ui| {
+            ui.add(egui::Label::new(egui::RichText::new(file).monospace().size(12.0).color(theme::MUTED)).truncate()).on_hover_ui(|ui| {
                 ui.label(egui::RichText::new(&spec.strategy).monospace().size(12.0));
             });
             ui.label(egui::RichText::new("·").color(theme::FAINT));
-            ui.label(egui::RichText::new(prefs::file_name(&spec.state)).monospace().size(12.0).color(theme::MUTED)).on_hover_text(&spec.state);
+            ui.add(egui::Label::new(egui::RichText::new(prefs::file_name(&spec.state)).monospace().size(12.0).color(theme::MUTED)).truncate()).on_hover_text(&spec.state);
         });
     }
 
@@ -4336,9 +4456,11 @@ impl App {
             for t in &self.tests {
                 theme::card().inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| Self::spec_lines(ui, &t.spec));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::card_row(
+                        ui,
+                        &t.path,
+                        |ui| Self::spec_lines(ui, &t.spec),
+                        |ui| {
                             if ui.add(theme::ghost("Delete").small()).clicked() {
                                 delete = Some(t.path.clone());
                             }
@@ -4349,8 +4471,8 @@ impl App {
                                 open = Some(t.spec.clone());
                             }
                             ui.label(egui::RichText::new(format!("saved {}", crate::issues::ago(&t.saved))).size(12.0).color(theme::FAINT));
-                        });
-                    });
+                        },
+                    );
                 });
                 ui.add_space(2.0);
             }
@@ -4450,21 +4572,27 @@ impl App {
                 }
                 ui.push_id(&m.dir, |ui| theme::card().inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(110.0);
-                            ui.label(egui::RichText::new(format!("{:.1}%", m.win_rate * 100.0)).bold().size(22.0));
-                            ui.label(egui::RichText::new(format!("{:.1} – {:.1}", m.ci_low * 100.0, m.ci_high * 100.0)).size(12.0).color(theme::MUTED)).on_hover_text("95% interval");
-                        });
-                        ui.vertical(|ui| {
-                            Self::spec_lines(ui, &m.spec);
-                            let mut parts = vec![format!("{} battles", library::group(m.battles)), format!("{} wins", m.wins), format!("{} losses", m.losses)];
-                            if m.stalled > 0 {
-                                parts.push(format!("{} stalled", m.stalled));
-                            }
-                            ui.label(egui::RichText::new(parts.join(" · ")).size(12.5).color(theme::MUTED));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::card_row(
+                        ui,
+                        &m.dir,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(110.0);
+                                    ui.label(egui::RichText::new(format!("{:.1}%", m.win_rate * 100.0)).bold().size(22.0));
+                                    ui.label(egui::RichText::new(format!("{:.1} – {:.1}", m.ci_low * 100.0, m.ci_high * 100.0)).size(12.0).color(theme::MUTED)).on_hover_text("95% interval");
+                                });
+                                ui.vertical(|ui| {
+                                    Self::spec_lines(ui, &m.spec);
+                                    let mut parts = vec![format!("{} battles", library::group(m.battles)), format!("{} wins", library::group(m.wins)), format!("{} losses", library::group(m.losses))];
+                                    if m.stalled > 0 {
+                                        parts.push(format!("{} stalled", library::group(m.stalled)));
+                                    }
+                                    ui.label(egui::RichText::new(parts.join(" · ")).size(12.5).color(theme::MUTED));
+                                });
+                            });
+                        },
+                        |ui| {
                             if ui.add(theme::ghost("Delete").small()).clicked() {
                                 delete = Some(m.dir.clone());
                             }
@@ -4481,8 +4609,8 @@ impl App {
                                 _ => "run",
                             };
                             ui.label(egui::RichText::new(format!("{} · {from}", crate::issues::ago(&m.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&m.finished));
-                        });
-                    });
+                        },
+                    );
                 }));
                 ui.add_space(2.0);
                 heights.insert(m.dir.clone(), ui.cursor().min.y - top);
@@ -4520,11 +4648,11 @@ impl App {
             });
             ui.horizontal(|ui| {
                 if busy {
-                    if ui.add(theme::danger("■  Stop the queue").min_size(egui::vec2(0.0, 34.0))).on_hover_text("Stops the test running now (its battles so far are kept) and doesn't start the next").clicked() {
+                    if ui.add(theme::danger("■  Stop the queue").big()).on_hover_text("Stops the test running now (its battles so far are kept) and doesn't start the next").clicked() {
                         stop = true;
                     }
                 } else {
-                    let b = ui.add_enabled(waiting > 0 && self.job.is_none(), theme::primary(&format!("▶  Run the queue ({waiting})")));
+                    let b = ui.add_enabled(waiting > 0 && self.job.is_none(), theme::run(&format!("▶  Run the queue ({waiting})")));
                     let b = if self.job.is_some() { b.on_disabled_hover_text("a run is in progress") } else { b.on_disabled_hover_text("nothing waiting") };
                     if b.clicked() {
                         start = true;
@@ -4552,28 +4680,34 @@ impl App {
                 let running = self.queue_job.as_ref().is_some_and(|j| j.id == item.id);
                 theme::card().inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{}", i + 1)).monospace().size(13.0).color(theme::FAINT));
-                        ui.vertical(|ui| {
-                            Self::spec_lines(ui, &item.spec);
-                            if running {
-                                let p = self.queue_job.as_ref().unwrap().progress.lock().unwrap().clone();
-                                ui.horizontal(|ui| {
-                                    if p.done == 0 {
-                                        ui.spinner();
-                                        ui.label(egui::RichText::new("loading the battle…").size(12.5).color(theme::MUTED));
-                                    } else {
-                                        let max = item.spec.runs.max(1);
-                                        ui.add_sized([220.0, 8.0], egui::ProgressBar::new(p.done as f32 / max as f32).desired_height(8.0).fill(theme::accent()).corner_radius(2));
-                                        ui.label(egui::RichText::new(format!("{} / {}  ·  win rate {:.1}%", p.done, max, p.wins as f64 * 100.0 / p.decided.max(1) as f64)).size(12.5));
+                    theme::card_row(
+                        ui,
+                        item.id,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{}", i + 1)).monospace().size(13.0).color(theme::FAINT));
+                                ui.vertical(|ui| {
+                                    Self::spec_lines(ui, &item.spec);
+                                    if running {
+                                        let p = self.queue_job.as_ref().unwrap().progress.lock().unwrap().clone();
+                                        ui.horizontal(|ui| {
+                                            if p.done == 0 {
+                                                ui.spinner();
+                                                ui.label(egui::RichText::new("loading the battle…").size(12.5).color(theme::MUTED));
+                                            } else {
+                                                let max = item.spec.runs.max(1);
+                                                ui.add_sized([220.0, 8.0], egui::ProgressBar::new(p.done as f32 / max as f32).desired_height(8.0).fill(theme::accent()).corner_radius(2));
+                                                ui.label(egui::RichText::new(format!("{} / {}  ·  win rate {:.1}%", p.done, max, p.wins as f64 * 100.0 / p.decided.max(1) as f64)).size(12.5));
+                                            }
+                                        });
+                                    } else if !item.note.is_empty() {
+                                        let color = if item.status == QueueStatus::Failed { theme::BAD } else { theme::TEXT2 };
+                                        ui.label(egui::RichText::new(&item.note).size(12.5).color(color));
                                     }
                                 });
-                            } else if !item.note.is_empty() {
-                                let color = if item.status == QueueStatus::Failed { theme::BAD } else { theme::TEXT2 };
-                                ui.label(egui::RichText::new(&item.note).size(12.5).color(color));
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            });
+                        },
+                        |ui| {
                             ui.add_enabled_ui(!running, |ui| {
                                 if icon_button(ui, Icon::Cross, "remove from the queue") {
                                     action = Some((item.id, "remove"));
@@ -4606,8 +4740,8 @@ impl App {
                                 QueueStatus::Stopped => ("stopped", theme::WARN, theme::WARN_BG),
                             };
                             theme::pill(ui, label, fg, bg);
-                        });
-                    });
+                        },
+                    );
                 });
                 ui.add_space(2.0);
             }
@@ -4850,6 +4984,31 @@ pub(crate) fn at_4x(frames: f64) -> String {
     if secs < 60.0 { format!("{secs:.1} s") } else { format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60) }
 }
 
+/// How strongly the Results card shows your Pokémon's picture (of 255): faded, as a backdrop
+/// to the win rate rather than a second headline.
+const HERO_ART_ALPHA: u8 = 52;
+
+/// Where the Results card's picture of your Pokémon goes: the top-right corner of `content`,
+/// beside `text` (the caption and the headline) and no lower than it, so the interval's track
+/// below never crosses it. At most `native` (the picture's own pixels, in points: stretched,
+/// they blur), kept to its shape; `None` when the room left would make it too small to make out.
+fn hero_art_rect(content: egui::Rect, text: egui::Rect, native: egui::Vec2) -> Option<egui::Rect> {
+    const GAP: f32 = 16.0;
+    const SMALLEST: f32 = 40.0;
+    let room = egui::vec2(content.right() - text.right() - GAP, text.bottom() - content.top());
+    let size = native * (room.x / native.x).min(room.y / native.y).min(1.0);
+    (size.min_elem() >= SMALLEST).then(|| egui::Rect::from_min_size(egui::pos2(content.right() - size.x, content.top()), size))
+}
+
+/// Your Pokémon's picture on the Results card, trimmed to its visible pixels and placed by
+/// [`hero_art_rect`].
+fn hero_art(ui: &egui::Ui, species: &str, content: egui::Rect, text: egui::Rect) -> Option<egui::Shape> {
+    let (tex, uv, _) = sprites::trimmed(ui.ctx(), species)?;
+    let px = ui.ctx().tex_manager().read().meta(tex).map(|m| egui::vec2(m.size[0] as f32, m.size[1] as f32))?;
+    let at = hero_art_rect(content, text, px * uv.size() / ui.ctx().pixels_per_point())?;
+    Some(egui::Shape::image(tex, at, uv, egui::Color32::from_white_alpha(HERO_ART_ALPHA)))
+}
+
 /// Whether a strategy can be for a trainer with this party: it has no species sections (or does
 /// not read), or one of them names a Pokémon in it.
 fn fits_party(text: &str, party: &[String]) -> bool {
@@ -5070,6 +5229,12 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame(ctx);
     }
+
+    /// eframe's storage keeps only the window's place and size (main.rs); the app's own state
+    /// is in prefs, and each launch starts egui fresh (scroll positions, open sections).
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 impl App {
@@ -5113,6 +5278,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.issues.refresh(false);
+        // The first frame starts the start-up check for a new version (after 5 s).
+        self.updater.frame(ctx);
+        if let Some(note) = self.updater.take_installed_note() {
+            self.say(note);
+        }
         // F12 reports an issue from anywhere; it is taken before any widget can see it.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
             self.report(ctx);
@@ -5147,6 +5317,9 @@ impl App {
         }
         // The strategy screen manages its own margins (editor flush left).
         let margin = if self.screen == Screen::Strategy { 0 } else { 16 };
+        // A restart to install an update stops a run or the queue: the questions say so.
+        let busy = self.job.is_some() || self.queue_job.is_some();
+        let mut update_action = updates_screen::Action::None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::GROUND).inner_margin(egui::Margin::same(margin))).show(ctx, |ui| match self.screen {
             Screen::Load => self.load_screen(ui),
             Screen::Configure => self.configure_screen(ui),
@@ -5163,15 +5336,28 @@ impl App {
                 issues_screen::Action::Report => self.report(ctx),
                 issues_screen::Action::Say(m) => self.say(m),
             },
+            Screen::Updates => update_action = updates_screen::screen(ui, &self.updater, busy),
         });
+        if matches!(update_action, updates_screen::Action::None) {
+            update_action = updates_screen::dialogs(ctx, &self.updater, busy);
+        }
+        match update_action {
+            updates_screen::Action::None => {}
+            updates_screen::Action::Show => self.screen = Screen::Updates,
+            // The new version has started: this one closes (the window's place is saved as usual).
+            updates_screen::Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
         let mut close = false;
         if let (Some(v), Some(game)) = (self.viewer.as_mut(), self.game.clone()) {
             let mut open = true;
-            egui::Window::new(v.title.clone())
+            let window = egui::Window::new(v.title.clone())
                 .open(&mut open)
                 .default_size(egui::vec2(560.0, 860.0))
                 .resizable(true)
                 .show(ctx, |ui| egui::ScrollArea::vertical().show(ui, |ui| v.ui(ui, &game)));
+            if let Some(w) = window {
+                theme::dialog_top_line(ctx, w.response.layer_id, w.response.rect);
+            }
             close = !open;
             if v.active() {
                 ctx.request_repaint_after(Duration::from_millis(16));
@@ -5327,11 +5513,27 @@ mod tests {
         app.bring_back();
         assert!(app.text.contains("Earthquake until KO"));
 
-        // Clear, then bring it back.
+        // Reset to defaults: only the default, using the best attack; no enemy has its own
+        // section, so the first move clicked on one starts its section. Then bring it back.
         load(&mut app, "nidoking", "Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam");
-        app.start_fresh("Cleared");
+        app.start_fresh("Reset to defaults");
         assert!(!app.text.contains("Earthquake") && app.dirty);
+        app.revalidate();
+        let targets: Vec<Target> = app.parsed.as_ref().unwrap().sections.iter().map(|s| s.target.clone()).collect();
+        assert_eq!(targets, vec![Target::Default], "{}", app.text);
+        assert!(app.text.contains("default: best") && app.validated.is_some(), "{:?}", app.problems);
         draw(&mut app, Screen::Strategy);
+        app.bring_back();
+        assert!(app.text.contains("Earthquake until KO"));
+
+        // Clear: nothing at all, not even the default; loading the battle again doesn't fill it
+        // back in. Then bring it back.
+        app.clear_strategy();
+        app.revalidate();
+        assert!(app.parsed.as_ref().unwrap().sections.is_empty() && !app.text.contains("best") && app.dirty, "{}", app.text);
+        draw(&mut app, Screen::Strategy);
+        load(&mut app, "nidoking", "Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam");
+        assert!(app.parsed.as_ref().unwrap().sections.is_empty(), "{}", app.text);
         app.bring_back();
         assert!(app.text.contains("Earthquake until KO"));
     }
@@ -5353,7 +5555,7 @@ mod tests {
             let _ = ctx.run(input, |ctx| {
                 app.shortcuts(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(text).id_salt("field"));
+                    let r = ui.add(theme::text_field(text).id_salt("field"));
                     r.request_focus();
                 });
             });
@@ -5386,6 +5588,29 @@ mod tests {
         assert_eq!(mean_median(vec![]), None);
         assert_eq!(at_4x(FRAMES_PER_SECOND * 4.0 * 17.6), "17.6 s");
         assert_eq!(at_4x(FRAMES_PER_SECOND * 4.0 * 65.0), "1:05");
+    }
+
+    /// Issue 60: the Results card's picture sits in the top-right corner, beside and level with
+    /// the headline (so the interval's track never crosses it), never stretched past its pixels.
+    #[test]
+    fn hero_art_in_the_corner() {
+        let content = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(760.0, 260.0));
+        let text = egui::Rect::from_min_size(content.min, egui::vec2(260.0, 125.0));
+        let native = egui::vec2(111.0, 106.0);
+        // Room to spare: its own size, in the corner.
+        let at = hero_art_rect(content, text, native).unwrap();
+        assert_eq!(at.size(), native);
+        assert_eq!((at.right(), at.top()), (content.right(), content.top()));
+        assert!(at.bottom() <= text.bottom());
+        // A shorter headline band: smaller, to its height, the shape kept.
+        let short = egui::Rect::from_min_size(content.min, egui::vec2(260.0, 80.0));
+        let at = hero_art_rect(content, short, native).unwrap();
+        assert!((at.height() - 80.0).abs() < 0.01 && (at.width() / at.height() - native.x / native.y).abs() < 0.01, "{at:?}");
+        // A narrow card: smaller, to the room beside the headline; none when that is too little.
+        let narrow = egui::Rect::from_min_size(content.min, egui::vec2(360.0, 260.0));
+        let at = hero_art_rect(narrow, text, native).unwrap();
+        assert!(at.left() >= text.right() + 16.0 - 0.01, "{at:?}");
+        assert_eq!(hero_art_rect(egui::Rect::from_min_size(content.min, egui::vec2(300.0, 260.0)), text, native), None);
     }
 
     #[test]
@@ -5429,7 +5654,8 @@ Spearow: Vine Whip
 
     /// Pictures of every screen, for checking the look without opening a window: run with
     /// `cargo test --release --workspace --bins snapshots -- --ignored`; the PNGs go in
-    /// `SNAPSHOT_DIR` (else the temp folder's `battlesim-snapshots`).
+    /// `SNAPSHOT_DIR` (else the temp folder's `battlesim-snapshots`). `SNAPSHOT_RUNS` sets the
+    /// battles in the run pictured (400; 10000 shows the counts' thousands).
     #[test]
     #[ignore]
     fn snapshots() {
@@ -5444,29 +5670,46 @@ Spearow: Vine Whip
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut app = App::new(PathOverrides::default());
-        let mut shot = |app: &mut App, name: &str| renderer.render(&ctx, egui::vec2(1400.0, 900.0), 1.0, 3, false, |ctx| app.frame(ctx)).save(out.join(format!("{name}.png"))).unwrap();
+        // `SNAPSHOT_SIZES`: the window widths pictured ("1400" unless set; "1400,1320" pictures
+        // every screen at both, the size in each file name; "1320x600" sets the height too).
+        let sizes: Vec<(String, f32, Option<f32>)> = std::env::var("SNAPSHOT_SIZES")
+            .unwrap_or_else(|_| "1400".into())
+            .split(',')
+            .filter_map(|s| {
+                let s = s.trim();
+                let (w, h) = s.split_once('x').map_or((s, None), |(w, h)| (w, Some(h)));
+                Some((s.to_owned(), w.parse().ok()?, h.and_then(|h| h.parse().ok())))
+            })
+            .collect();
+        let mut shot = |app: &mut App, name: &str, height: f32| {
+            for (label, w, h) in &sizes {
+                let file = if sizes.len() > 1 { format!("{name}-{label}.png") } else { format!("{name}.png") };
+                renderer.render(&ctx, egui::vec2(*w, h.unwrap_or(height)), 1.0, 3, false, |ctx| app.frame(ctx)).save(out.join(file)).unwrap();
+            }
+        };
         app.screen = Screen::Load;
-        shot(&mut app, "00-empty-load");
+        shot(&mut app, "00-empty-load", 900.0);
         let Ok(game) = Game::load(&GamePaths::for_game(sim::game::GameKind::Red)) else { return };
         let base = game.backend.new_game(game.default_machine_kind()).unwrap();
         let spec = sim::backend::FixtureSpec { mons: vec!["Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam".into()], trainer: Some("43:1".into()), badges: true };
-        let state = dir.join("red-champion.save_state");
+        // A long name, as real ones often are, so the pictures show where names get cut short.
+        let state = dir.join("Pokemon Red - Nidoking solo - Champion Blue (after the Elite Four).save_state");
         std::fs::write(&state, game.backend.fixture(&base, &spec).unwrap()).unwrap();
         app.state = state.display().to_string();
         let loaded = load_game_and_state(PathOverrides::default(), Some(Arc::new(game)), app.state.clone(), true, vec![emu::Buttons::A], None);
         app.finish_load(loaded);
         for (i, s) in STEPS.into_iter().enumerate() {
             app.screen = s;
-            shot(&mut app, &format!("{:02}-{}", i + 1, s.name().to_lowercase().replace(' ', "-")));
+            shot(&mut app, &format!("{:02}-{}", i + 1, s.name().to_lowercase().replace(' ', "-")), 900.0);
         }
         // A short run on the native engine, a picture while it runs and of its results.
         app.mode = RngMode::Parity;
-        app.runs = 400;
+        app.runs = std::env::var("SNAPSHOT_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(400);
         app.use_ci = false;
         app.screen = Screen::Test;
         app.start_job();
         if app.job.is_some() {
-            shot(&mut app, "07-running");
+            shot(&mut app, "07-running", 900.0);
             let started = Instant::now();
             while app.job.is_some() && started.elapsed() < Duration::from_secs(120) {
                 app.frame(&ctx);
@@ -5474,7 +5717,9 @@ Spearow: Vine Whip
             }
         }
         app.screen = Screen::Results;
-        shot(&mut app, "08-results");
+        shot(&mut app, "08-results", 900.0);
+        // Tall enough for the battles table and its strip of choices.
+        shot(&mut app, "08-results-tall", 1300.0);
         // The graphics, from the real battle and run.
         for g in graphics_ui::Graphic::ALL {
             if let Some(r) = app.save_graphic_to(g, &out.join(format!("real-{g:?}.png").to_lowercase())) {
@@ -5483,7 +5728,7 @@ Spearow: Vine Whip
         }
         for s in [Screen::Tests, Screen::History, Screen::Queue, Screen::Issues, Screen::Settings] {
             app.screen = s;
-            shot(&mut app, &format!("09-{}", s.name().to_lowercase().replace(' ', "-")));
+            shot(&mut app, &format!("09-{}", s.name().to_lowercase().replace(' ', "-")), 900.0);
         }
         eprintln!("snapshots in {}", out.display());
     }

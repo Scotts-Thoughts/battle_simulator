@@ -368,7 +368,7 @@ impl App {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let any = Graphic::ALL.iter().any(|g| self.graphic_missing(*g).is_none());
-                    if ui.add_enabled(any, theme::primary("Export all…")).on_hover_text("Every graphic there is data for, into one folder").on_disabled_hover_text("load a battle first (1 Load)").clicked() {
+                    if ui.add_enabled(any, theme::action("Export all…")).on_hover_text("Every graphic there is data for, into one folder").on_disabled_hover_text("load a battle first (1 Load)").clicked() {
                         all = true;
                     }
                 });

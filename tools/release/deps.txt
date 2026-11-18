@@ -1,0 +1,8 @@
+# The commits a release builds against. The app uses Super Shuckie's emulator cores and the XP
+# router's engine by path from A: (Cargo.toml, crates/*/Cargo.toml, crates/emu/build.rs), so
+# tools/release/ci-build.ps1 clones these into a folder it makes A: on the build machine.
+# Run tools/release/pin-deps.ps1 before a release whenever either checkout here has moved.
+#
+# repository                             folder on A:              commit
+Scotts-Thoughts/supershuckie             Programs\supershuckie     390b848a4cb869747be2c69b651d25971d6cb2fe
+Scotts-Thoughts/pkmn_yellow_xp_router    pkmn_yellow_xp_router     6ae77bd48d467954c45fad92a22eb28ea14984fa

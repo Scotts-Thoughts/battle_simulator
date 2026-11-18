@@ -452,43 +452,42 @@ impl Viewer {
 
         ui.horizontal(|ui| {
             ui.add_enabled_ui(ready, |ui| {
-                if ui.button("⏮ Start").on_hover_text("Back to the first frame").clicked() {
+                if ui.add(crate::theme::ghost("⏮ Start")).on_hover_text("Back to the first frame").clicked() {
                     self.send(Cmd::Seek(1));
                 }
-                if ui.button("⏪ Turn").on_hover_text("Back one turn").clicked() {
+                if ui.add(crate::theme::ghost("⏪ Turn")).on_hover_text("Back one turn").clicked() {
                     self.send(Cmd::StepTurn(-1));
                 }
-                if ui.button("◀ Frame").on_hover_text("Back one frame").clicked() {
+                if ui.add(crate::theme::ghost("◀ Frame")).on_hover_text("Back one frame").clicked() {
                     self.send(Cmd::Step(-1));
                 }
                 let play = if playing { "⏸ Pause" } else if done && pos >= n { "▶ Replay" } else { "▶ Play" };
-                if ui.button(play).clicked() {
+                if ui.add(crate::theme::ghost(play)).clicked() {
                     self.send(Cmd::Toggle);
                 }
-                if ui.button("Frame ▶").on_hover_text("Forward one frame").clicked() {
+                if ui.add(crate::theme::ghost("Frame ▶")).on_hover_text("Forward one frame").clicked() {
                     self.send(Cmd::Step(1));
                 }
-                if ui.button("Turn ⏩").on_hover_text("Forward one turn").clicked() {
+                if ui.add(crate::theme::ghost("Turn ⏩")).on_hover_text("Forward one turn").clicked() {
                     self.send(Cmd::StepTurn(1));
                 }
-                if ui.button("End ⏭").on_hover_text(if done { "The last frame" } else { "The last frame simulated so far" }).clicked() {
+                if ui.add(crate::theme::ghost("End ⏭")).on_hover_text(if done { "The last frame" } else { "The last frame simulated so far" }).clicked() {
                     self.send(Cmd::Seek(n));
                 }
             });
             ui.separator();
             ui.label("Speed:");
             let cur = self.speed.load(Ordering::Relaxed);
-            for (v, label) in SPEEDS {
-                if ui.selectable_label(cur == v, label).clicked() {
-                    self.speed.store(v, Ordering::Relaxed);
-                }
+            let items: Vec<(String, bool)> = SPEEDS.iter().map(|&(v, label)| (label.to_string(), cur == v)).collect();
+            if let Some(i) = crate::theme::segmented(ui, &items) {
+                self.speed.store(SPEEDS[i].0, Ordering::Relaxed);
             }
         });
         ui.horizontal(|ui| {
             ui.add_enabled_ui(ready, |ui| {
                 ui.label("Turn");
                 ui.add(egui::DragValue::new(&mut self.seek_turn).range(1..=last_turn.max(1)));
-                if ui.button("Go").clicked() {
+                if ui.add(crate::theme::ghost("Go")).clicked() {
                     self.send(Cmd::SeekTurn(self.seek_turn));
                 }
                 ui.separator();
@@ -550,7 +549,7 @@ impl Viewer {
         }
         ui.horizontal(|ui| {
             let can_export = done && self.export_problem.is_none();
-            let button = ui.add_enabled(can_export, egui::Button::new("Export Super Shuckie replay…"));
+            let button = ui.add_enabled(can_export, crate::theme::ghost("Export Super Shuckie replay…"));
             let button = match self.export_problem {
                 Some(why) => button.on_disabled_hover_text(why),
                 None => button.on_hover_text("Write this battle as a .replay file Super Shuckie can play (Replays > Play replay)"),

@@ -22,11 +22,16 @@ mod report;
 mod sprites;
 mod theme;
 mod trainer_art;
+mod updater;
+mod updates_screen;
 mod variants;
 mod viewer;
 
 use sim::driver::RngMode;
 use std::path::PathBuf;
+
+/// The smallest the window can be made, in points.
+const MIN_WINDOW: [f32; 2] = [1100.0, 600.0];
 
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -57,16 +62,28 @@ fn launch(args: &[String], renderer: eframe::Renderer, backends: wgpu::Backends)
         sym: arg(args, "--sym").map(PathBuf::from),
         boot_rom: arg(args, "--boot-rom").map(PathBuf::from),
     };
+    let watch = args.get(1).map(String::as_str) == Some("watch");
+    // Where the window was and how big, when it was last closed: it opens there again (eframe
+    // keeps it on a monitor that's still connected, and remembers maximized). Saved on close and
+    // every 30 s while it moves. A watch window keeps its own, so it doesn't move the main one.
+    let window_file = prefs::dir().map(|d| d.join(if watch { "watch-window.ron" } else { "window.ron" }));
     let options = eframe::NativeOptions {
+        persistence_path: window_file,
+        // The size only before the first launch, or with the window file gone.
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 860.0])
+            .with_inner_size([1400.0, 860.0])
+            // Narrower, rows that can't shrink (your Pokémon's moves on 2 Configure, the level
+            // test on 4 Test) no longer fit; lower, the rail's items overlap. A window remembered
+            // smaller opens at this size. To see every screen at a size: SNAPSHOT_SIZES=1100x600
+            // with the snapshots test (app.rs).
+            .with_min_inner_size(MIN_WINDOW)
             .with_title(concat!("Battle Simulator v", env!("CARGO_PKG_VERSION")))
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/porygon-z.png")).expect("bundled icon is a valid PNG")),
         renderer,
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: wgpu_setup.into(), ..Default::default() },
         ..Default::default()
     };
-    if args.get(1).map(String::as_str) == Some("watch") {
+    if watch {
         let state: PathBuf = arg(args, "--state").unwrap_or_default().into();
         let strategy: PathBuf = arg(args, "--strategy").unwrap_or_default().into();
         let seed = arg(args, "--seed").and_then(|s| s.parse().ok()).unwrap_or(1);

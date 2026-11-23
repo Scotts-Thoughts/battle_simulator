@@ -429,7 +429,13 @@ resumes where it left off.
 | `Mimic(Move)` | Generation 1: Mimic, picking that enemy move in the game's *WHICH TECHNIQUE?* menu (`Mimic(Leer)`, `Mimic(Body Slam)`). Takes the forms above and works in `when` and `fallback:` lines. Only usable while the enemy out knows the move. A plain `Mimic` copies the enemy's first move. In the form: "copying". |
 | `<step> retrap` | For Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb and Magma Storm (`Wrap retrap`, `Fire Spin x2 retrap`): once the step is done, use the move again whenever the enemy mon it held gets free (`not foe.bound`). Like an interrupt, the step list waits. Only after the move was used on that enemy mon, so a new one is not trapped on sight. In the form: "reuse when the trap wears off". |
 
-After the last step is used up, its move keeps being used.
+After the last step is used up, its move keeps being used, with one exception: when an enemy's
+own section ends on a step that finishes (`Withdraw x4`, `Curse until foe.confused`, `Curse to +6`)
+and there is a `default:` section, that enemy goes on to the `default:` section's steps, from the
+first. So `Clefairy: Withdraw x4` with `default: Aurora Beam until KO` is four Withdraws, then
+Aurora Beam. (Only the steps carry over; the `default:` section's interrupts still cover only
+enemies without a section of their own.) A plain last `Move` never finishes, so it is kept until
+the KO.
 
 **Interrupts.** `when <condition>: Move` lines go after the steps (before them works too). Every turn they are checked
 top to bottom; the first true one is used and the step list stays where it was. (In the app:

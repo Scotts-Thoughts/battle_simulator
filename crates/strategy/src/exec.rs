@@ -112,6 +112,8 @@ struct Progress {
 pub struct Executor<'s> {
     strategy: &'s Strategy,
     progress: HashMap<usize, Progress>,
+    /// For a section whose steps are all done: its progress through the `default:` section's.
+    after: HashMap<usize, Progress>,
     /// Moves each enemy slot has used since it last came in.
     foe_used: HashMap<u8, HashSet<u16>>,
     /// Moves I have chosen since the enemy mon on the field came in.
@@ -126,6 +128,7 @@ impl<'s> Executor<'s> {
         Executor {
             strategy,
             progress: HashMap::new(),
+            after: HashMap::new(),
             foe_used: HashMap::new(),
             mine_here: HashSet::new(),
             current_foe: None,
@@ -198,17 +201,8 @@ impl<'s> Executor<'s> {
         let usable = usable_slots(view);
         // `best` is worked out once a turn, and only if something asks for it.
         let best = std::cell::OnceCell::new();
-        let best_now = || *best.get_or_init(|| best_slot(view, &usable));
-        let slot_of = |id: u16| if id == BEST { best_now() } else { view.my_moves().iter().position(|&m| m == id && m != 0) };
-        // `Mimic(Move)` also needs the enemy out to know the move.
-        let can_use = |m: &MoveRef| slot_of(m.id).is_some_and(|s| usable[s]) && m.copy_id().is_none_or(|c| view.foe_moves().contains(&c));
-        let decision = |m: &MoveRef, reason: Reason| Decision {
-            move_id: view.my_moves()[slot_of(m.id).unwrap()],
-            slot: slot_of(m.id).unwrap(),
-            reason,
-            section: section_index,
-            copy: m.copy_id(),
-        };
+        let can_use = |m: &MoveRef| can_use(view, &usable, &best, m);
+        let decision = |m: &MoveRef, reason: Reason| decision(view, &usable, &best, section_index, m, reason);
 
         // Interrupts first, the section's then the whole battle's; they do not move the step list.
         let fired = |ints: &[Interrupt]| ints.iter().position(|int| !int.off && self.eval(&int.cond, view) && can_use(&int.action));
@@ -219,13 +213,39 @@ impl<'s> Executor<'s> {
             return decision(&self.strategy.interrupts[i].action, Reason::GlobalInterrupt(i));
         }
 
-        // Advance past finished steps.
-        let steps = &section.steps;
+        // The section's own steps, then (once they are all done) the `default:` section's.
         let mut p = self.progress.remove(&section_index).unwrap_or_default();
-        loop {
-            if p.step >= steps.len() {
-                break;
-            }
+        self.advance(&mut p, &section.steps, view);
+        // A done `retrap` step whose move held this enemy mon, now free: trap it again.
+        if let Some(d) = self.retrap(view, section_index, &p, &usable, &best) {
+            self.progress.insert(section_index, p);
+            return d;
+        }
+        // A last step with an end (`x4`, `until ...`, `to +2`) is done: the enemy is handed to the
+        // `default:` section's steps, from its first, if there is one. (A plain last `Move` never
+        // ends, so the enemy's own section keeps it until the KO.)
+        let default = self.strategy.sections.iter().position(|s| s.target == Target::Default).filter(|&d| d != section_index);
+        if p.step >= section.steps.len()
+            && let Some(d) = default.filter(|&d| !self.strategy.sections[d].steps.is_empty())
+        {
+            self.progress.insert(section_index, p);
+            let mut q = self.after.remove(&section_index).unwrap_or_default();
+            self.advance(&mut q, &self.strategy.sections[d].steps, view);
+            let chosen = match self.retrap(view, d, &q, &usable, &best) {
+                Some(r) => r,
+                None => self.play(view, d, &mut q, &usable, &best),
+            };
+            self.after.insert(section_index, q);
+            return chosen;
+        }
+        let chosen = self.play(view, section_index, &mut p, &usable, &best);
+        self.progress.insert(section_index, p);
+        chosen
+    }
+
+    /// Move `p` past the steps that are finished.
+    fn advance(&self, p: &mut Progress, steps: &[Step], view: &dyn BattleView) {
+        while p.step < steps.len() {
             let step = &steps[p.step];
             let last = p.step + 1 == steps.len();
             // A step with moves in turn counts rounds: one use of each.
@@ -243,44 +263,66 @@ impl<'s> Executor<'s> {
             p.step += 1;
             p.uses = 0;
         }
-        // A done `retrap` step whose move held this enemy mon, now free: trap it again. Like an
-        // interrupt, this does not move the step list.
-        if !view.flag(Who::Foe, Flag::Bound)
-            && let Some((i, m)) = steps[..p.step.min(steps.len())]
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i, &s.action))
-                .find(|&(i, m)| steps[i].retrap && self.mine_here.contains(&m.id) && can_use(m))
-        {
-            self.progress.insert(section_index, p);
-            return decision(m, Reason::Retrap(i));
+    }
+
+    /// A done `retrap` step in section `index` whose move held this enemy mon, now free: trap it
+    /// again. Like an interrupt, this does not move the step list.
+    fn retrap(
+        &self,
+        view: &dyn BattleView,
+        index: usize,
+        p: &Progress,
+        usable: &[bool; 4],
+        best: &std::cell::OnceCell<Option<usize>>,
+    ) -> Option<Decision> {
+        if view.flag(Who::Foe, Flag::Bound) {
+            return None;
         }
-        // Past the end: keep using the last step's move.
-        let index = p.step.min(steps.len() - 1);
-        let moves: Vec<&MoveRef> = steps[index].moves().collect();
+        let steps = &self.strategy.sections[index].steps;
+        let (i, m) = steps[..p.step.min(steps.len())]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, &s.action))
+            .find(|&(i, m)| steps[i].retrap && self.mine_here.contains(&m.id) && can_use(view, usable, best, m))?;
+        Some(decision(view, usable, best, index, m, Reason::Retrap(i)))
+    }
+
+    /// The move for step `p` of section `index` (past the end: the last step's move again).
+    fn play(
+        &self,
+        view: &dyn BattleView,
+        index: usize,
+        p: &mut Progress,
+        usable: &[bool; 4],
+        best: &std::cell::OnceCell<Option<usize>>,
+    ) -> Decision {
+        let section = &self.strategy.sections[index];
+        let steps = &section.steps;
+        let can_use = |m: &MoveRef| can_use(view, usable, best, m);
+        let decision = |m: &MoveRef, reason: Reason| decision(view, usable, best, index, m, reason);
+        let at_step = p.step.min(steps.len() - 1);
+        let moves: Vec<&MoveRef> = steps[at_step].moves().collect();
         let at = p.uses as usize % moves.len();
         let planned = moves[at];
         let fallback = Reason::Fallback { planned: planned.id };
         // Moves in turn: one that cannot be used is skipped, and the turn goes on from the next.
         let in_turn = (1..moves.len()).map(|k| (k, moves[(at + k) % moves.len()])).find(|&(_, m)| can_use(m));
-        let chosen = if can_use(planned) {
+        if can_use(planned) {
             p.uses += 1;
-            decision(planned, Reason::Step(index))
+            decision(planned, Reason::Step(at_step))
         } else if let Some((k, next)) = in_turn {
             p.uses += k as u32 + 1;
             decision(next, fallback)
-        } else if let Some(next) = steps[index..].iter().flat_map(|s| s.moves()).find(|&m| can_use(m)) {
+        } else if let Some(next) = steps[at_step..].iter().flat_map(|s| s.moves()).find(|&m| can_use(m)) {
             decision(next, fallback)
         } else if let Some(fb) = section.fallback.as_ref().filter(|f| can_use(f)) {
             decision(fb, fallback)
         } else {
             // Nothing planned can be used: the best attack, else any usable move (else the game
             // uses Struggle whatever is picked).
-            let slot = best_now().or_else(|| usable.iter().position(|&u| u)).unwrap_or(0);
-            Decision { move_id: view.my_moves()[slot], slot, reason: Reason::AnyUsable { planned: planned.id }, section: section_index, copy: None }
-        };
-        self.progress.insert(section_index, p);
-        chosen
+            let slot = best_slot_once(view, usable, best).or_else(|| usable.iter().position(|&u| u)).unwrap_or(0);
+            Decision { move_id: view.my_moves()[slot], slot, reason: Reason::AnyUsable { planned: planned.id }, section: index, copy: None }
+        }
     }
 
     fn quantity(&self, q: &Quantity, view: &dyn BattleView) -> i64 {
@@ -342,6 +384,32 @@ impl<'s> Executor<'s> {
 }
 
 /// Which of my slots can be chosen: a move, PP left, not disabled or otherwise locked out.
+/// `best` for this turn, worked out the first time it is asked for.
+fn best_slot_once(view: &dyn BattleView, usable: &[bool; 4], best: &std::cell::OnceCell<Option<usize>>) -> Option<usize> {
+    *best.get_or_init(|| best_slot(view, usable))
+}
+
+fn slot_of(view: &dyn BattleView, usable: &[bool; 4], best: &std::cell::OnceCell<Option<usize>>, id: u16) -> Option<usize> {
+    if id == BEST { best_slot_once(view, usable, best) } else { view.my_moves().iter().position(|&m| m == id && m != 0) }
+}
+
+/// Whether `m` can be picked now. `Mimic(Move)` also needs the enemy out to know the move.
+fn can_use(view: &dyn BattleView, usable: &[bool; 4], best: &std::cell::OnceCell<Option<usize>>, m: &MoveRef) -> bool {
+    slot_of(view, usable, best, m.id).is_some_and(|s| usable[s]) && m.copy_id().is_none_or(|c| view.foe_moves().contains(&c))
+}
+
+fn decision(
+    view: &dyn BattleView,
+    usable: &[bool; 4],
+    best: &std::cell::OnceCell<Option<usize>>,
+    section: usize,
+    m: &MoveRef,
+    reason: Reason,
+) -> Decision {
+    let slot = slot_of(view, usable, best, m.id).unwrap();
+    Decision { move_id: view.my_moves()[slot], slot, reason, section, copy: m.copy_id() }
+}
+
 pub fn usable_slots(view: &dyn BattleView) -> [bool; 4] {
     let moves = view.my_moves();
     let pp = view.my_pp();
@@ -458,6 +526,11 @@ mod tests {
     const CHARM: u16 = 204;
     const SUNNY_DAY: u16 = 241;
     const MIMIC: u16 = 102;
+    const AURORA_BEAM: u16 = 62;
+    const WITHDRAW: u16 = 110;
+    const SUPERSONIC: u16 = 48;
+    const PROTECT: u16 = 182;
+    const ROLLOUT: u16 = 205;
 
     fn resolve(s: &mut Strategy) {
         let ids = |n: &str| match n {
@@ -468,6 +541,11 @@ mod tests {
             "Charm" => CHARM,
             "Sunny Day" => SUNNY_DAY,
             "Mimic" => MIMIC,
+            "Aurora Beam" => AURORA_BEAM,
+            "Withdraw" => WITHDRAW,
+            "Supersonic" => SUPERSONIC,
+            "Protect" => PROTECT,
+            "Rollout" => ROLLOUT,
             _ => 0,
         };
         for sec in &mut s.sections {
@@ -818,6 +896,78 @@ mod tests {
         v.foe_moves = [SUNNY_DAY, 0, 0, 0];
         let d = pick(&mut ex, &v);
         assert_eq!((d.move_id, d.reason), (RETURN, Reason::Fallback { planned: MIMIC }));
+    }
+
+    #[test]
+    fn finished_section_falls_back_to_default() {
+        // Scott's Cloyster vs Whitney: Clefairy gets Withdraw x4, then the `default:` steps.
+        let mut s = parse(
+            "# Cloyster vs Whitney
+default: Aurora Beam until KO
+Clefairy: Withdraw x4
+Miltank:
+  Supersonic until foe.confused
+  Aurora Beam until KO
+  when foe.last_move == Rollout and not my.last_move == Protect: Protect
+  off when not foe.confused: Supersonic
+",
+        )
+        .unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        v.moves = [AURORA_BEAM, WITHDRAW, SUPERSONIC, PROTECT];
+        v.pp = [20, 40, 20, 10];
+        let clefairy = ex.section_for(0, |n| n == "Clefairy").unwrap();
+        let default = ex.section_for(0, |_| false).unwrap();
+        let mut pick = |v: &Mock| {
+            ex.observe(v);
+            ex.decide(v, clefairy)
+        };
+        for _ in 0..4 {
+            let d = pick(&v);
+            assert_eq!((d.move_id, d.reason, d.section), (WITHDRAW, Reason::Step(0), clefairy));
+        }
+        for _ in 0..5 {
+            let d = pick(&v);
+            assert_eq!((d.move_id, d.reason, d.section), (AURORA_BEAM, Reason::Step(0), default));
+        }
+    }
+
+    #[test]
+    fn finished_section_without_default_keeps_its_last_move() {
+        let mut s = parse("Pikachu: Curse x2").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let v = mock();
+        let picks: Vec<u16> = (0..4)
+            .map(|_| {
+                ex.observe(&v);
+                ex.decide(&v, 0).move_id
+            })
+            .collect();
+        assert_eq!(picks, [CURSE; 4]);
+    }
+
+    #[test]
+    fn default_steps_start_fresh_for_a_finished_section() {
+        // The default's own enemies and a finished section each go through the default's steps.
+        let mut s = parse("Pikachu: Attract x1\ndefault: Curse, Return").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        let mut pick = |v: &Mock, sec| {
+            ex.observe(v);
+            ex.decide(v, sec).move_id
+        };
+        v.foe_slot = 1;
+        assert_eq!(pick(&v, 1), CURSE);
+        assert_eq!(pick(&v, 1), RETURN);
+        v.foe_slot = 0;
+        assert_eq!(pick(&v, 0), ATTRACT);
+        assert_eq!(pick(&v, 0), CURSE);
+        assert_eq!(pick(&v, 0), RETURN);
+        assert_eq!(pick(&v, 0), RETURN);
     }
 
     #[test]

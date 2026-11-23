@@ -315,8 +315,8 @@ impl App {
         self.say(format!("Made {n} cop{} of \"{}\" (still editing it)", if n == 1 { "y" } else { "ies" }, v.name));
     }
 
-    /// Variants made from a step's menu (3 Strategy): each strategy as a new variant, named
-    /// "<this one> · Withdraw x3", with this one's Pokémon; the editor stays on this one.
+    /// Variants made from a step's menu (3 Strategy): each strategy as a new variant, named for
+    /// what it changes ("Withdraw x3"), with this one's Pokémon; the editor stays on this one.
     pub(super) fn add_swept_variants(&mut self, made: Vec<(String, String)>) {
         self.flush_variants();
         if made.is_empty() {
@@ -329,7 +329,7 @@ impl App {
         let Some(set) = &mut self.variants else { return };
         let n = made.len();
         for (label, text) in made {
-            set.add(&format!("{} · {label}", v.name), text, None, v.mon.clone());
+            set.add(&label, text, None, v.mon.clone());
         }
         self.save_variants();
         self.say(format!("Made {n} variant{} of \"{}\" (still editing it); compare them on 4 Test", if n == 1 { "" } else { "s" }, v.name));

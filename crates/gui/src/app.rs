@@ -65,6 +65,20 @@ fn run_presets(mode: RngMode) -> [u64; 5] {
     if mode == RngMode::Parity { [1000, 5000, 10_000, 100_000, 1_000_000] } else { [50, 100, 250, 500, 1000] }
 }
 
+/// The number of battles after switching engines: the same place in the new engine's presets as
+/// in the old one's, so a run takes about as long (native 10K is authentic 250, native 100K
+/// authentic 500). A number that is no preset counts as the preset nearest it (by ratio, as the
+/// presets grow by multiples). Where the two engines share presets the number is left alone.
+fn scaled_runs(runs: u64, from: RngMode, to: RngMode) -> u64 {
+    let (old, new) = (run_presets(from), run_presets(to));
+    if old == new {
+        return runs;
+    }
+    let off = |p: u64| ((runs.max(1) as f64).ln() - (p as f64).ln()).abs();
+    let i = (0..old.len()).min_by(|&a, &b| off(old[a]).total_cmp(&off(old[b]))).unwrap_or(0);
+    new[i]
+}
+
 mod graphics_ui;
 mod roms_ui;
 mod route_ui;
@@ -1869,10 +1883,9 @@ impl App {
                             if b.clicked() {
                                 queue = true;
                             }
-                            // The gear opens every run setting; the number of battles is one click
-                            // beside it (issue #52).
-                            let gear = format!("⚙  {}", crate::library::mode_name(self.mode));
-                            theme::menu_button(ui, theme::ghost(&gear).small(), |ui| {
+                            // The gear opens every run setting; the number of battles and the
+                            // engine are one click beside it (issue #52).
+                            theme::menu_button(ui, theme::ghost("⚙").small(), |ui| {
                                 // A menu's own style takes the padding and frames off the widgets,
                                 // which left the values cramped and unclear (issue #48).
                                 ui.set_style(ui.ctx().style());
@@ -1883,6 +1896,7 @@ impl App {
                             })
                             .on_hover_text("Run settings: battles, RNG, seed, threads (also on 4 Test and in Settings)");
                             self.quick_runs(ui);
+                            self.quick_mode(ui);
                             if let Some(w) = win {
                                 // The headline number, as on the top right of an STP graphic.
                                 ui.add_space(12.0);
@@ -1996,6 +2010,45 @@ impl App {
         if self.use_ci { format!("until ±{} pt", self.ci) } else { format!("{} battles", library::group(self.runs)) }
     }
 
+    /// Switch engines, keeping the run about as long: the number of battles moves to the same
+    /// preset in the new engine's list ([`scaled_runs`]). A typed number becomes that preset; a
+    /// run "until ±1 pt" keeps its target and its cap.
+    fn set_mode(&mut self, mode: RngMode) {
+        if mode == self.mode {
+            return;
+        }
+        if !self.use_ci && run_presets(mode) != run_presets(self.mode) {
+            self.runs = scaled_runs(self.runs, self.mode, mode);
+            self.custom_runs = false;
+        }
+        self.mode = mode;
+    }
+
+    /// The engines this battle can use: authentic and ideal always, native for generations 1 to 4.
+    /// A native mode the battle can't use falls back to ideal.
+    fn mode_items(&mut self) -> Vec<(String, bool)> {
+        let native = self.game.as_ref().is_some_and(|g| sim::native::Native::supports(g));
+        if !native && self.mode == RngMode::Parity {
+            self.set_mode(RngMode::Ideal);
+        }
+        let mut items = vec![("authentic".to_string(), self.mode == RngMode::Authentic), ("ideal".to_string(), self.mode == RngMode::Ideal)];
+        if native {
+            items.push(("native".to_string(), self.mode == RngMode::Parity));
+        }
+        items
+    }
+
+    /// Authentic, ideal or native in the top bar, one click to switch; the battles follow.
+    fn quick_mode(&mut self, ui: &mut egui::Ui) {
+        let items = self.mode_items();
+        let size = egui::vec2(theme::segmented_width(ui, &items), theme::CONTROL_H);
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| theme::segmented(ui, &items));
+        r.response.on_hover_text("Engine: authentic (the game's own RNG), ideal (fair dice, on the emulator) or native (fair dice, thousands of times faster). The number of battles moves to match.");
+        if let Some(i) = r.inner {
+            self.set_mode([RngMode::Authentic, RngMode::Ideal, RngMode::Parity][i]);
+        }
+    }
+
     /// The number of battles in the top bar, one click to change: the presets, and the current
     /// number when it is none of them ("until ±1 pt", a typed number; set in the gear's menu).
     fn quick_runs(&mut self, ui: &mut egui::Ui) {
@@ -2070,16 +2123,9 @@ impl App {
             ui.horizontal(|ui| {
                 // Generations 1 to 4 also have the native engine: much faster, with ideal mode's
                 // statistics.
-                let native = self.game.as_ref().is_some_and(|g| sim::native::Native::supports(g));
-                if !native && self.mode == RngMode::Parity {
-                    self.mode = RngMode::Ideal;
-                }
-                let mut items = vec![("authentic".to_string(), self.mode == RngMode::Authentic), ("ideal".to_string(), self.mode == RngMode::Ideal)];
-                if native {
-                    items.push(("native".to_string(), self.mode == RngMode::Parity));
-                }
+                let items = self.mode_items();
                 if let Some(i) = theme::segmented(ui, &items) {
-                    self.mode = [RngMode::Authentic, RngMode::Ideal, RngMode::Parity][i];
+                    self.set_mode([RngMode::Authentic, RngMode::Ideal, RngMode::Parity][i]);
                 }
                 if self.mode == RngMode::Parity {
                     ui.label(egui::RichText::new("native engine, ideal-mode odds").weak()).on_hover_text(
@@ -5394,6 +5440,26 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Switching engines keeps the place in the presets (issue: a native 10K left on authentic).
+    #[test]
+    fn runs_scale_with_the_engine() {
+        use RngMode::*;
+        assert_eq!(scaled_runs(10_000, Parity, Authentic), 250);
+        assert_eq!(scaled_runs(100_000, Parity, Authentic), 500);
+        assert_eq!(scaled_runs(1_000_000, Parity, Ideal), 1000);
+        assert_eq!(scaled_runs(1000, Parity, Ideal), 50);
+        assert_eq!(scaled_runs(50, Authentic, Parity), 1000);
+        assert_eq!(scaled_runs(500, Ideal, Parity), 100_000);
+        // Authentic and ideal share presets: nothing moves, typed numbers included.
+        assert_eq!(scaled_runs(777, Authentic, Ideal), 777);
+        // A typed number snaps to the nearest preset first.
+        assert_eq!(scaled_runs(20_000, Parity, Authentic), 250);
+        assert_eq!(scaled_runs(40_000, Parity, Authentic), 500);
+        assert_eq!(scaled_runs(5_000_000, Parity, Authentic), 1000);
+        assert_eq!(scaled_runs(10, Authentic, Parity), 1000);
+        assert_eq!(scaled_runs(300, Authentic, Parity), 10_000);
+    }
 
     /// Draw `screen` for one frame without a window.
     fn draw(app: &mut App, screen: Screen) -> egui::Context {

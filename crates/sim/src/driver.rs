@@ -564,7 +564,7 @@ impl Driver<'_> {
                             Reason::Fallback { .. } | Reason::AnyUsable { .. } => record.fallbacks += 1,
                             Reason::Step(_) | Reason::Retrap(_) => {}
                         }
-                        let why = reason_text(game, self.strategy, section, &d.reason);
+                        let why = reason_text(game, self.strategy, d.section, &d.reason);
                         let copy = d.copy.map(|c| format!("({})", game.data.move_name(c))).unwrap_or_default();
                         progress.last_decision = Some(format!("{}{copy} ({why})", game.data.move_name(d.move_id)));
                         let decision_turn = match counting {

@@ -371,7 +371,7 @@ impl<B> Recorder<'_, B> {
             Reason::Fallback { .. } | Reason::AnyUsable { .. } => record.fallbacks += 1,
             Reason::Step(_) | Reason::Retrap(_) => {}
         }
-        let why = reason_text(game, self.strategy, section, &d.reason);
+        let why = reason_text(game, self.strategy, d.section, &d.reason);
         let turn = self.host.turns(b);
         if has_attack {
             record.out_of_attacks = None;

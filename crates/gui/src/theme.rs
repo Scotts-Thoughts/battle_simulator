@@ -642,15 +642,22 @@ pub fn tinted(text: &str, fg: Color32, bg: Color32, border: Color32) -> Btn {
 /// drawn as any other [`Btn`], the menu egui's. The menu stays open while its controls are used
 /// (a toggle, a stepper) and closes on a click outside it, Escape, or `ui.close()` from an item.
 pub fn menu_button<R>(ui: &mut egui::Ui, button: Btn, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::Response {
-    use egui::containers::menu::MenuConfig;
     let response = ui.add(button);
+    menu_under(ui, &response, add);
+    response
+}
+
+/// The menu of [`menu_button`] for a button drawn some other way (an icon button): opened and
+/// closed by clicks on `response`.
+pub fn menu_under<R>(ui: &mut egui::Ui, response: &egui::Response, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    use egui::containers::menu::MenuConfig;
     let config = MenuConfig::find(ui).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    egui::Popup::menu(&response)
+    egui::Popup::menu(response)
         .close_behavior(config.close_behavior)
         .style(config.style.clone())
         .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
-        .show(add);
-    response
+        .show(add)
+        .map(|r| r.inner)
 }
 
 /// A one-line text field, as tall as the other controls, its text in the middle.

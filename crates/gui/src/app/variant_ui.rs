@@ -315,6 +315,26 @@ impl App {
         self.say(format!("Made {n} cop{} of \"{}\" (still editing it)", if n == 1 { "y" } else { "ies" }, v.name));
     }
 
+    /// Variants made from a step's menu (3 Strategy): each strategy as a new variant, named
+    /// "<this one> · Withdraw x3", with this one's Pokémon; the editor stays on this one.
+    pub(super) fn add_swept_variants(&mut self, made: Vec<(String, String)>) {
+        self.flush_variants();
+        if made.is_empty() {
+            return;
+        }
+        let Some(v) = self.active_variant().cloned() else {
+            self.say("Load a battle (and pick one of its variants) to make variants of a strategy");
+            return;
+        };
+        let Some(set) = &mut self.variants else { return };
+        let n = made.len();
+        for (label, text) in made {
+            set.add(&format!("{} · {label}", v.name), text, None, v.mon.clone());
+        }
+        self.save_variants();
+        self.say(format!("Made {n} variant{} of \"{}\" (still editing it); compare them on 4 Test", if n == 1 { "" } else { "s" }, v.name));
+    }
+
     fn delete_variant(&mut self, id: u64) {
         self.confirm_delete = None;
         let Some(set) = &mut self.variants else { return };
@@ -645,8 +665,12 @@ impl App {
                 } else if escape || ui.add(theme::ghost("Cancel").small()).clicked() {
                     acts.push(Act::CancelRename);
                 }
-            } else if let Some(id) = variant_dropdown(ui, set, active) {
-                acts.push(Act::Switch(id));
+            } else {
+                match variant_dropdown(ui, set, active) {
+                    Some(Picked::Switch(id)) => acts.push(Act::Switch(id)),
+                    Some(Picked::Rename(id, name)) => acts.push(Act::Rename(id, name)),
+                    None => {}
+                }
             }
             ui.add_space(4.0);
             if ui.add(theme::dashed("+ New")).on_hover_text("A fresh strategy for this battle as another variant, your Pokémon as the save state has it").clicked() {
@@ -1122,13 +1146,23 @@ fn variant_rate(v: &Variant) -> String {
     v.last.as_ref().map(|r| format!("{:.1}%{}", r.win_rate * 100.0, if stale { "*" } else { "" })).unwrap_or_default()
 }
 
+/// What the variants dropdown asks for.
+enum Picked {
+    Switch(u64),
+    Rename(u64, String),
+}
+
 /// The variants as a dropdown (issue #46: a chip each was cluttered): the one being edited and its
 /// win rate on the button; open, a list with each one's name, win rate and battles, a search box
-/// on top (type to filter, arrows, Enter, as the other dropdowns). The variant picked, if it is
-/// not the one being edited.
-fn variant_dropdown(ui: &mut egui::Ui, set: &variants::VariantSet, active: Option<u64>) -> Option<u64> {
+/// on top (type to filter, arrows, Enter, as the other dropdowns). The list reaches down as far as
+/// the window does (egui's combo box kept the size it first opened at, so with few variants then
+/// it later showed one row and a scroll bar). Right-click a row to rename it there (Enter keeps
+/// the name, Escape leaves it), so a run of variants can be renamed one after another.
+fn variant_dropdown(ui: &mut egui::Ui, set: &variants::VariantSet, active: Option<u64>) -> Option<Picked> {
     const WIDTH: f32 = 340.0;
+    const ROW_H: f32 = 26.0;
     let id = ui.id().with("variant-dropdown");
+    let popup_id = id.with("popup");
     let current = active.and_then(|a| set.get(a));
     let text: egui::WidgetText = match current {
         Some(v) => {
@@ -1142,110 +1176,189 @@ fn variant_dropdown(ui: &mut egui::Ui, set: &variants::VariantSet, active: Optio
         }
         None => egui::RichText::new("none (opened from a saved test)").color(theme::MUTED).into(),
     };
-    let mut picked = None;
-    let r = egui::ComboBox::from_id_salt(id).selected_text(text).width(260.0).height(420.0).show_ui(ui, |ui| {
-        ui.set_min_width(WIDTH);
-        let key = id.with("filter");
-        let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
-        let sel_key = id.with("highlight");
-        let shown = |filter: &str| -> Vec<&Variant> {
-            let f = sim::backend::normalize(filter);
-            set.variants.iter().filter(|v| f.is_empty() || sim::backend::normalize(&v.name).contains(&f)).collect()
-        };
-        let start = set.variants.iter().position(|v| Some(v.id) == active).unwrap_or(0);
-        let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(start);
-        let before = shown(&filter).len();
-        let mut moved = false;
-        if before > 0 {
-            ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                    sel = (sel + 1).min(before - 1);
-                    moved = true;
-                }
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                    sel = sel.saturating_sub(1);
-                    moved = true;
-                }
-            });
-        }
-        let old = filter.clone();
-        let fr = ui.add(theme::text_field(&mut filter).hint_text("search").desired_width(WIDTH));
-        if !fr.has_focus() && filter.is_empty() {
-            fr.request_focus();
-        }
-        if filter != old {
-            sel = 0;
-        }
-        let list = shown(&filter);
-        sel = sel.min(list.len().saturating_sub(1));
-        if fr.lost_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && let Some(v) = list.get(sel)
-        {
-            picked = Some(v.id);
-            ui.close();
-        }
-        ui.data_mut(|d| {
-            d.insert_temp(key, filter.clone());
-            d.insert_temp(sel_key, sel);
-        });
-        ui.add_space(2.0);
-        // Column heads over the rows below, at the same x as their values.
-        let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(WIDTH), 16.0), egui::Sense::hover());
-        let caption = |text: &str| theme::caption_text(text, theme::FAINT).text().to_owned();
-        let font = theme::bold(10.5);
+
+    // The button, drawn as egui's combo box draws one: the text, and a triangle on the right.
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (rect, button) = ui.allocate_exact_size(egui::vec2(260.0, theme::CONTROL_H), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = if open { ui.visuals().widgets.open } else { *ui.style().interact(&button) };
         let p = ui.painter();
-        p.text(egui::pos2(head.left() + 10.0, head.center().y), egui::Align2::LEFT_CENTER, caption("Variant"), font.clone(), theme::FAINT);
-        p.text(egui::pos2(head.right() - 86.0, head.center().y), egui::Align2::RIGHT_CENTER, caption("Win rate"), font.clone(), theme::FAINT);
-        p.text(egui::pos2(head.right() - 8.0, head.center().y), egui::Align2::RIGHT_CENTER, caption("Battles"), font, theme::FAINT);
-        for (n, v) in list.iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(WIDTH), 26.0), egui::Sense::click());
-            let on = Some(v.id) == active;
-            let p = ui.painter();
-            if n == sel || resp.hovered() {
-                p.rect_filled(rect, 2.0, theme::RAISED);
+        p.rect(rect, visuals.corner_radius, visuals.weak_bg_fill, visuals.bg_stroke, egui::StrokeKind::Inside);
+        let galley = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.width() - 34.0, egui::TextStyle::Button);
+        let at = egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, visuals.text_color());
+        let c = egui::pos2(rect.right() - 14.0, rect.center().y);
+        let tri = if open { vec![c + egui::vec2(-4.5, 2.5), c + egui::vec2(4.5, 2.5), c + egui::vec2(0.0, -3.0)] } else { vec![c + egui::vec2(-4.5, -2.5), c + egui::vec2(4.5, -2.5), c + egui::vec2(0.0, 3.0)] };
+        ui.painter().add(egui::Shape::convex_polygon(tri, visuals.fg_stroke.color, egui::Stroke::NONE));
+    }
+    if button.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    // As much room under the button as the window has, less a margin; the rows scroll if they
+    // need more.
+    let room = (ui.ctx().content_rect().bottom() - rect.bottom() - 16.0).max(160.0);
+    let rename_key = id.with("rename");
+    let mut picked = None;
+    let r = egui::Popup::menu(&button)
+        .id(popup_id)
+        .width(WIDTH)
+        .align(egui::RectAlign::BOTTOM_START)
+        .align_alternatives(&[])
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(WIDTH);
+            let key = id.with("filter");
+            let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+            let mut renaming: Option<(u64, String)> = ui.data_mut(|d| d.get_temp(rename_key));
+            let sel_key = id.with("highlight");
+            let shown = |filter: &str| -> Vec<&Variant> {
+                let f = sim::backend::normalize(filter);
+                set.variants.iter().filter(|v| f.is_empty() || sim::backend::normalize(&v.name).contains(&f)).collect()
+            };
+            let start = set.variants.iter().position(|v| Some(v.id) == active).unwrap_or(0);
+            let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(start);
+            let before = shown(&filter).len();
+            let mut moved = false;
+            if before > 0 && renaming.is_none() {
+                ui.input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                        sel = (sel + 1).min(before - 1);
+                        moved = true;
+                    }
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                        sel = sel.saturating_sub(1);
+                        moved = true;
+                    }
+                });
             }
-            if on {
-                p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), 0.0, theme::accent());
+            let old = filter.clone();
+            let fr = ui.add(theme::text_field(&mut filter).hint_text("search · right-click a variant to rename it").desired_width(WIDTH));
+            if renaming.is_none() && !fr.has_focus() && filter.is_empty() {
+                fr.request_focus();
             }
-            let y = rect.center().y;
-            let name_clip = p.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 150.0, rect.bottom())));
-            name_clip.text(egui::pos2(rect.left() + 10.0, y), egui::Align2::LEFT_CENTER, &v.name, if on { theme::bold(13.5) } else { egui::FontId::proportional(13.5) }, if on { theme::accent() } else { theme::TEXT });
-            let rate = variant_rate(v);
-            p.text(egui::pos2(rect.right() - 86.0, y), egui::Align2::RIGHT_CENTER, if rate.is_empty() { "–" } else { &rate }, egui::FontId::proportional(13.0), if rate.is_empty() { theme::FAINT } else { theme::TEXT2 });
-            let battles = v.last.as_ref().map(|r| library::group(r.battles)).unwrap_or_else(|| "not run".into());
-            p.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, battles, egui::FontId::proportional(12.0), theme::MUTED);
-            let mut tip = if on { "Being edited".to_string() } else { "Switch to it (the one being edited is kept as it is)".to_string() };
-            if let Some(r) = &v.last {
-                tip += &format!("\n\nLatest: {:.1}% of {} battles (95% CI {:.1} – {:.1}), {}", r.win_rate * 100.0, library::group(r.battles), r.ci_low * 100.0, r.ci_high * 100.0, crate::issues::ago(&r.finished));
-                if rate.ends_with('*') {
-                    tip += "\n* changed since";
-                }
+            if filter != old {
+                sel = 0;
             }
-            if v.mon.is_some() {
-                tip += "\nYour Pokémon is changed in this variant (2 Configure).";
-            }
-            if moved && n == sel {
-                resp.scroll_to_me(None);
-            }
-            if resp.on_hover_text(tip).clicked() {
-                picked = Some(v.id);
+            let list = shown(&filter);
+            sel = sel.min(list.len().saturating_sub(1));
+            if renaming.is_none()
+                && fr.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && let Some(v) = list.get(sel)
+            {
+                picked = Some(Picked::Switch(v.id));
                 ui.close();
             }
-        }
-        if list.is_empty() {
-            ui.label(egui::RichText::new("No variant has that in its name").color(theme::FAINT));
-        }
-    });
-    r.response.on_hover_text("The battle's variants: pick one to switch to it. Rename and delete are under …");
-    // A closed list starts afresh next time it opens.
-    if r.inner.is_none() {
+            ui.add_space(2.0);
+            // Column heads over the rows below, at the same x as their values.
+            let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(WIDTH), 16.0), egui::Sense::hover());
+            let caption = |text: &str| theme::caption_text(text, theme::FAINT).text().to_owned();
+            let font = theme::bold(10.5);
+            let p = ui.painter();
+            p.text(egui::pos2(head.left() + 10.0, head.center().y), egui::Align2::LEFT_CENTER, caption("Variant"), font.clone(), theme::FAINT);
+            p.text(egui::pos2(head.right() - 86.0, head.center().y), egui::Align2::RIGHT_CENTER, caption("Win rate"), font.clone(), theme::FAINT);
+            p.text(egui::pos2(head.right() - 8.0, head.center().y), egui::Align2::RIGHT_CENTER, caption("Battles"), font, theme::FAINT);
+
+            // The rows' height: all of them if they fit under the button, else what does. Set as
+            // the scroll area's least height too, since the popup's own size is last frame's.
+            let used = ui.min_rect().height() + 12.0;
+            let rows_h = list.len().max(1) as f32 * (ROW_H + ui.spacing().item_spacing.y);
+            let h = rows_h.min((room - used).max(ROW_H * 3.0));
+            egui::ScrollArea::vertical().id_salt(id.with("rows")).max_height(h).min_scrolled_height(h).auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_min_width(WIDTH);
+                for (n, v) in list.iter().enumerate() {
+                    // Being renamed: a text field in its place.
+                    if let Some((rid, name)) = renaming.as_mut().filter(|(rid, _)| *rid == v.id) {
+                        let rid = *rid;
+                        let tr = ui.add(theme::text_field(name).desired_width(ui.available_width().max(WIDTH)));
+                        if !tr.has_focus() && !tr.lost_focus() {
+                            tr.request_focus();
+                        }
+                        // Escape leaves the name as it was, not the list (taken before the popup
+                        // sees it).
+                        let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                        if escape {
+                            renaming = None;
+                        } else if tr.lost_focus() {
+                            picked = Some(Picked::Rename(rid, name.clone()));
+                            renaming = None;
+                        }
+                        continue;
+                    }
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(WIDTH), ROW_H), egui::Sense::click());
+                    let on = Some(v.id) == active;
+                    let p = ui.painter();
+                    if n == sel || resp.hovered() {
+                        p.rect_filled(rect, 2.0, theme::RAISED);
+                    }
+                    if on {
+                        p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), 0.0, theme::accent());
+                    }
+                    let y = rect.center().y;
+                    let name_clip = p.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 150.0, rect.bottom())).intersect(p.clip_rect()));
+                    name_clip.text(egui::pos2(rect.left() + 10.0, y), egui::Align2::LEFT_CENTER, &v.name, if on { theme::bold(13.5) } else { egui::FontId::proportional(13.5) }, if on { theme::accent() } else { theme::TEXT });
+                    let rate = variant_rate(v);
+                    p.text(egui::pos2(rect.right() - 86.0, y), egui::Align2::RIGHT_CENTER, if rate.is_empty() { "–" } else { &rate }, egui::FontId::proportional(13.0), if rate.is_empty() { theme::FAINT } else { theme::TEXT2 });
+                    let battles = v.last.as_ref().map(|r| library::group(r.battles)).unwrap_or_else(|| "not run".into());
+                    p.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, battles, egui::FontId::proportional(12.0), theme::MUTED);
+                    let mut tip = if on { "Being edited".to_string() } else { "Switch to it (the one being edited is kept as it is)".to_string() };
+                    tip += "\nRight-click to rename it";
+                    if let Some(r) = &v.last {
+                        tip += &format!("\n\nLatest: {:.1}% of {} battles (95% CI {:.1} – {:.1}), {}", r.win_rate * 100.0, library::group(r.battles), r.ci_low * 100.0, r.ci_high * 100.0, crate::issues::ago(&r.finished));
+                        if rate.ends_with('*') {
+                            tip += "\n* changed since";
+                        }
+                    }
+                    if v.mon.is_some() {
+                        tip += "\nYour Pokémon is changed in this variant (2 Configure).";
+                    }
+                    if moved && n == sel {
+                        resp.scroll_to_me(None);
+                    }
+                    let resp = resp.on_hover_text(tip);
+                    if resp.secondary_clicked() {
+                        // Another rename under way is kept first.
+                        if let Some((rid, name)) = renaming.take() {
+                            picked = Some(Picked::Rename(rid, name));
+                        }
+                        renaming = Some((v.id, v.name.clone()));
+                    } else if resp.clicked() {
+                        if let Some((rid, name)) = renaming.take() {
+                            picked = Some(Picked::Rename(rid, name));
+                        } else {
+                            picked = Some(Picked::Switch(v.id));
+                            ui.close();
+                        }
+                    }
+                }
+                if list.is_empty() {
+                    ui.label(egui::RichText::new("No variant has that in its name").color(theme::FAINT));
+                }
+            });
+            ui.data_mut(|d| {
+                d.insert_temp(key, filter.clone());
+                d.insert_temp(sel_key, sel);
+                match &renaming {
+                    Some(r) => d.insert_temp(rename_key, r.clone()),
+                    None => d.remove::<(u64, String)>(rename_key),
+                }
+            });
+        });
+    button.on_hover_text("The battle's variants: pick one to switch to it, right-click one to rename it. Delete and more are under …");
+    // A closed list starts afresh next time it opens (a rename under way is kept).
+    if r.is_none() {
+        let pending: Option<(u64, String)> = ui.data_mut(|d| d.get_temp(rename_key));
         ui.data_mut(|d| {
             d.remove::<String>(id.with("filter"));
             d.remove::<usize>(id.with("highlight"));
+            d.remove::<(u64, String)>(rename_key);
         });
+        if let Some((rid, name)) = pending {
+            return Some(Picked::Rename(rid, name));
+        }
     }
-    picked.filter(|&p| Some(p) != active)
+    picked.filter(|p| !matches!(p, Picked::Switch(id) if Some(*id) == active))
 }
 
 /// `base` at `level`: the stats worked out again from its IVs, EVs (or DVs and stat exp) and

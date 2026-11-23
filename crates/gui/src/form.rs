@@ -248,6 +248,11 @@ pub enum Icon {
 /// A small painted icon button (the default fonts lack arrow glyphs): a square button, cut as
 /// every button is, as tall as the other controls.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
+    icon_button_response(ui, icon, tip).clicked()
+}
+
+/// [`icon_button`], giving its response (to open a menu under it).
+pub fn icon_button_response(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
     let resp = ui.add(theme::ghost("").width(theme::CONTROL_H)).on_hover_text(tip);
     let c = resp.rect.center();
     let color = if !ui.is_enabled() { theme::BORDER2 } else if resp.hovered() { theme::TEXT } else { theme::MUTED };
@@ -275,7 +280,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> bool {
             p.line_segment([at(-5.0, 2.0), at(-2.0, 2.0)], stroke);
         }
     }
-    resp.clicked()
+    resp
 }
 
 /// A grip of dots to drag a row by, with the id `id`. Returns its response (for the drag).
@@ -900,6 +905,151 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
     changed
 }
 
+// ---------------------------------------------------------------------------------------------
+// Variants from a step
+
+/// Variants asked for from a step's menu: the strategy once per entry, with the section for
+/// `target` replaced by the entry's (named by its label, "Withdraw x3"). Taken by the app with
+/// [`take_sweep`], once the cards are drawn.
+#[derive(Clone)]
+pub struct Sweep {
+    pub target: Target,
+    pub sections: Vec<(String, Section)>,
+}
+
+fn sweep_id() -> egui::Id {
+    egui::Id::new("step-sweep")
+}
+
+/// The variants asked for this frame, if any.
+pub fn take_sweep(ctx: &egui::Context) -> Option<Sweep> {
+    ctx.data_mut(|d| d.remove_temp::<Option<Sweep>>(sweep_id())).flatten()
+}
+
+enum SweepAct {
+    Make(Vec<(String, Section)>),
+    CopyStep,
+}
+
+/// What a step's variants change: how many times it is used, or the stage it raises a stat to.
+#[derive(Clone, Copy, PartialEq)]
+enum SweepBy {
+    Times,
+    Stage,
+}
+
+/// The sections for each value from `lo` to `hi`: step `i` used that many times (`SweepBy::Times`)
+/// or until that stage (`SweepBy::Stage`); 0 leaves the step out. The value the step already has
+/// is left out (that is the variant being edited), and so is 0 when the step is the only one.
+fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) -> Vec<(String, Section)> {
+    let Some(step) = section.steps.get(i) else { return vec![] };
+    let name = display_name(&step.action.name);
+    let name = step.alternate.iter().fold(name, |n, m| format!("{n}/{}", display_name(&m.name)));
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    (lo..=hi)
+        .filter_map(|v| {
+            let mut sec = section.clone();
+            if v == 0 {
+                if sec.steps.len() < 2 {
+                    return None;
+                }
+                sec.steps.remove(i);
+                return Some((format!("no {name}"), sec));
+            }
+            let repeat = match by {
+                SweepBy::Times => Repeat::Times(v as u32),
+                SweepBy::Stage => Repeat::ToStage(match &step.repeat {
+                    Repeat::ToStage(s, _) => *s,
+                    _ => None,
+                }, v as i8),
+            };
+            if repeat == step.repeat {
+                return None;
+            }
+            let label = match by {
+                SweepBy::Times => format!("{name} x{v}"),
+                SweepBy::Stage => format!("{name} to +{v}"),
+            };
+            sec.steps[i].repeat = repeat;
+            Some((label, sec))
+        })
+        .collect()
+}
+
+/// A step's variants menu: a range of how many times to use it (or of the stage to raise a stat
+/// to), a variant of the strategy for each; or a copy of the step.
+fn sweep_menu(ui: &mut egui::Ui, id: egui::Id, section: &Section, i: usize) -> Option<SweepAct> {
+    let step = section.steps.get(i)?;
+    let mut out = None;
+    let staged = matches!(step.repeat, Repeat::ToStage(..));
+    let by_key = id.with("by");
+    let mut by: SweepBy = ui.data(|d| d.get_temp(by_key)).unwrap_or(if staged { SweepBy::Stage } else { SweepBy::Times });
+    let name = display_name(&step.action.name);
+    ui.label(egui::RichText::new("Variants of this strategy, one for each").size(12.0).color(theme::MUTED));
+    if staged {
+        if let Some(k) = theme::segmented(ui, &[("stage".to_string(), by == SweepBy::Stage), ("number of uses".to_string(), by == SweepBy::Times)]) {
+            by = if k == 0 { SweepBy::Stage } else { SweepBy::Times };
+        }
+    }
+    // Where the range starts out: 0 up to two more than now (x4: 0 to 6; to +2: +1 to +6).
+    let (now, max) = match (&step.repeat, by) {
+        (Repeat::Times(n), SweepBy::Times) => (*n as i64, 64),
+        (Repeat::ToStage(_, n), SweepBy::Stage) => (*n as i64, 6),
+        (_, SweepBy::Stage) => (2, 6),
+        _ => (1, 64),
+    };
+    let range_key = id.with(("range", by == SweepBy::Stage));
+    let default = match by {
+        SweepBy::Times => (0, (now + 2).max(6).min(max)),
+        SweepBy::Stage => (1, 6),
+    };
+    let (mut lo, mut hi): (i64, i64) = ui.data(|d| d.get_temp(range_key)).unwrap_or(default);
+    ui.horizontal(|ui| {
+        match by {
+            SweepBy::Times => ui.label(format!("{name} used")),
+            SweepBy::Stage => ui.label(format!("{name} up to stage +")),
+        };
+        theme::stepper(ui, &mut lo, 0..=max, "", "");
+        ui.label("to");
+        theme::stepper(ui, &mut hi, 0..=max, "", "");
+        if by == SweepBy::Times {
+            ui.label("times");
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(by_key, by);
+        d.insert_temp(range_key, (lo, hi));
+    });
+    let sections = sweep_sections(section, i, by, lo, hi);
+    let names: Vec<&str> = sections.iter().map(|(n, _)| n.as_str()).collect();
+    let note = if names.is_empty() {
+        "Nothing new in that range (the value it has now is this variant).".to_string()
+    } else {
+        let mut t = names.join(", ");
+        let has_now = match (&step.repeat, by) {
+            (Repeat::Times(_), SweepBy::Times) | (Repeat::ToStage(..), SweepBy::Stage) => (lo.min(hi)..=lo.max(hi)).contains(&now),
+            _ => false,
+        };
+        if has_now {
+            let now = if by == SweepBy::Times { format!("x{now}") } else { format!("+{now}") };
+            t.push_str(&format!(" ({now} is this variant)"));
+        }
+        t
+    };
+    ui.add(egui::Label::new(egui::RichText::new(note).size(11.5).color(theme::FAINT)).wrap());
+    let label = format!("Make {} variant{}", sections.len(), if sections.len() == 1 { "" } else { "s" });
+    if ui.add_enabled(!sections.is_empty(), theme::action(&label)).on_hover_text("Each is added to this battle's variants, named for what it changes; you stay on this one. Compare them on 4 Test.").clicked() {
+        out = Some(SweepAct::Make(sections));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Copy this step").on_hover_text("The same step again, just after this one").clicked() {
+        out = Some(SweepAct::CopyStep);
+        ui.close();
+    }
+    out
+}
+
 /// Which list of interrupts: the whole battle's, or the section for one enemy.
 #[derive(Clone, Debug, PartialEq)]
 pub enum IntList {
@@ -1149,12 +1299,15 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
 
     theme::caption(ui, "Steps · in order; the last one repeats until the enemy faints; the move buttons above add one");
     let n = section.steps.len();
-    let mut action: Option<(usize, i32)> = None; // (index, -1 up / +1 down / 0 delete)
+    let mut action: Option<(usize, i32)> = None; // (index, -1 up / +1 down / 0 delete / 2 copy)
+    let mut sweep = None;
+    // The section as it was before this frame's edits, for the variants menu.
+    let snapshot = section.clone();
     for (i, step) in section.steps.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.add_sized([20.0, 24.0], egui::Label::new(egui::RichText::new((i + 1).to_string()).monospace().size(12.0).color(theme::FAINT)));
-            // Leave room on the right for the move and remove buttons.
-            let w = (ui.available_width() - 100.0).max(200.0);
+            // Leave room on the right for the variants, move and remove buttons.
+            let w = (ui.available_width() - 134.0).max(200.0);
             ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 changed |= step_ui(ui, id.with(("step", i)), step, ctx, &foe_moves);
             });
@@ -1174,8 +1327,17 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
                         action = Some((i, -1));
                     }
                 });
+                let r = icon_button_response(ui, Icon::Duplicate, "variants: this strategy with the step used 0, 1, 2 … times (or to each stage), one variant each; or a copy of the step");
+                match theme::menu_under(ui, &r, |ui| sweep_menu(ui, id.with(("sweep", i)), &snapshot, i)).flatten() {
+                    Some(SweepAct::Make(sections)) => sweep = Some(Sweep { target: snapshot.target.clone(), sections }),
+                    Some(SweepAct::CopyStep) => action = Some((i, 2)),
+                    None => {}
+                }
             });
         });
+    }
+    if let Some(s) = sweep {
+        ui.ctx().data_mut(|d| d.insert_temp(sweep_id(), Some(s)));
     }
     // Where the step that was last before this edit ends up, if it is still there.
     let mut prev_last = n.checked_sub(1);
@@ -1183,6 +1345,12 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
         Some((i, 0)) => {
             section.steps.remove(i);
             prev_last = prev_last.filter(|&l| l != i).map(|l| l - 1);
+            changed = true;
+        }
+        Some((i, 2)) => {
+            // A copy just after it (the last step stays last: the copy follows it).
+            let copy = Step { line: 0, ..section.steps[i].clone() };
+            section.steps.insert(i + 1, copy);
             changed = true;
         }
         Some((i, d)) => {
@@ -1276,6 +1444,27 @@ mod tests {
         add_step(&mut section, &ctx, "Slash");
         let repeats: Vec<_> = section.steps.iter().map(|s| s.repeat.clone()).collect();
         assert_eq!(repeats, [Repeat::ToStage(Some(Stat::Atk), 6), Repeat::UntilKo]);
+    }
+
+    #[test]
+    fn a_step_sweeps_into_variants() {
+        let s = strategy::parse::parse("Snorlax:\n  Withdraw x4, Swords Dance to +2, Return\n").unwrap();
+        let sec = &s.sections[0];
+        // Withdraw x0 to x6: x4 is the one being edited, x0 leaves the step out.
+        let made = sweep_sections(sec, 0, SweepBy::Times, 0, 6);
+        let names: Vec<&str> = made.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["no Withdraw", "Withdraw x1", "Withdraw x2", "Withdraw x3", "Withdraw x5", "Withdraw x6"]);
+        assert_eq!(made[0].1.steps.len(), 2);
+        assert_eq!(made[5].1.steps[0].repeat, Repeat::Times(6));
+        // The other steps are untouched, and the range can be given either way round.
+        assert_eq!(made[5].1.steps[1..], sec.steps[1..]);
+        assert_eq!(sweep_sections(sec, 0, SweepBy::Times, 6, 0).len(), 6);
+        // Stages: +1 to +3, +2 being the one as it is.
+        let staged: Vec<String> = sweep_sections(sec, 1, SweepBy::Stage, 1, 3).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(staged, ["Swords Dance to +1", "Swords Dance to +3"]);
+        // A lone step is never left out.
+        let lone = strategy::parse::parse("Snorlax: Curse x2\n").unwrap();
+        assert_eq!(sweep_sections(&lone.sections[0], 0, SweepBy::Times, 0, 1).len(), 1);
     }
 
     #[test]

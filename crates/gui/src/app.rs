@@ -26,7 +26,7 @@ use crate::bundle;
 use crate::compare::CompareJob;
 use crate::form::{
     FormCtx, Icon, IntList, add_step, apply_int_drop, card_int_drop, display_name, icon_button, interrupts_ui, learn_rules_ui, loss_rules_ui, section_ui,
-    summary as section_summary, take_int_drop,
+    summary as section_summary, take_int_drop, take_sweep,
 };
 use crate::issues_screen::{self, IssuesScreen};
 use crate::library::{self, QueueItem, QueueStatus, ResultMeta, SavedTest, TestSpec};
@@ -3108,6 +3108,8 @@ impl App {
         // File, validity and problems across the top; the text itself only when asked for (the
         // cards below edit the same strategy).
         let mut toggle_text = false;
+        // Variants asked for from a step's menu: (name, strategy text).
+        let mut swept: Option<Vec<(String, String)>> = None;
         egui::TopBottomPanel::top("strategy-head")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 8)))
             .show_inside(ui, |ui| {
@@ -3642,6 +3644,21 @@ impl App {
             if let Some(drop) = take_int_drop(ui.ctx()) {
                 form_changed |= apply_int_drop(parsed, &drop);
             }
+            // Variants made from a step: the strategy with that card changed, one per value.
+            if let Some(sweep) = take_sweep(ui.ctx()) {
+                let comments = strategy::print::leading_comments(&self.text);
+                swept = Some(
+                    sweep
+                        .sections
+                        .into_iter()
+                        .filter_map(|(label, sec)| {
+                            let mut s = parsed.clone();
+                            *s.sections.iter_mut().find(|x| x.target == sweep.target)? = sec;
+                            Some((label, format!("{comments}{s}")))
+                        })
+                        .collect(),
+                );
+            }
         });
 
         if form_changed
@@ -3651,6 +3668,9 @@ impl App {
             self.refresh_header();
             self.dirty = true;
             self.revalidate();
+        }
+        if let Some(made) = swept {
+            self.add_swept_variants(made);
         }
         if toggle_text {
             self.show_text = !self.show_text;

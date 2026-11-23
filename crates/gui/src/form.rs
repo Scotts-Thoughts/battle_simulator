@@ -939,8 +939,8 @@ enum SweepBy {
 }
 
 /// The sections for each value from `lo` to `hi`: step `i` used that many times (`SweepBy::Times`)
-/// or until that stage (`SweepBy::Stage`); 0 leaves the step out. The value the step already has
-/// is left out (that is the variant being edited), and so is 0 when the step is the only one.
+/// or until that stage (`SweepBy::Stage`); 0 leaves the step out (not when it is the only one).
+/// The value the step has now gets one too, so every value in the range has its own variant.
 fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) -> Vec<(String, Section)> {
     let Some(step) = section.steps.get(i) else { return vec![] };
     let name = display_name(&step.action.name);
@@ -954,7 +954,13 @@ fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) ->
                     return None;
                 }
                 sec.steps.remove(i);
-                return Some((format!("no {name}"), sec));
+            }
+            let label = match by {
+                SweepBy::Times => format!("{name} x{v}"),
+                SweepBy::Stage => format!("{name} to +{v}"),
+            };
+            if v == 0 {
+                return Some((label, sec));
             }
             let repeat = match by {
                 SweepBy::Times => Repeat::Times(v as u32),
@@ -962,13 +968,6 @@ fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) ->
                     Repeat::ToStage(s, _) => *s,
                     _ => None,
                 }, v as i8),
-            };
-            if repeat == step.repeat {
-                return None;
-            }
-            let label = match by {
-                SweepBy::Times => format!("{name} x{v}"),
-                SweepBy::Stage => format!("{name} to +{v}"),
             };
             sec.steps[i].repeat = repeat;
             Some((label, sec))
@@ -1022,20 +1021,7 @@ fn sweep_menu(ui: &mut egui::Ui, id: egui::Id, section: &Section, i: usize) -> O
     });
     let sections = sweep_sections(section, i, by, lo, hi);
     let names: Vec<&str> = sections.iter().map(|(n, _)| n.as_str()).collect();
-    let note = if names.is_empty() {
-        "Nothing new in that range (the value it has now is this variant).".to_string()
-    } else {
-        let mut t = names.join(", ");
-        let has_now = match (&step.repeat, by) {
-            (Repeat::Times(_), SweepBy::Times) | (Repeat::ToStage(..), SweepBy::Stage) => (lo.min(hi)..=lo.max(hi)).contains(&now),
-            _ => false,
-        };
-        if has_now {
-            let now = if by == SweepBy::Times { format!("x{now}") } else { format!("+{now}") };
-            t.push_str(&format!(" ({now} is this variant)"));
-        }
-        t
-    };
+    let note = if names.is_empty() { "Nothing in that range.".to_string() } else { format!("{} (0 leaves the step out; this variant keeps its name)", names.join(", ")) };
     ui.add(egui::Label::new(egui::RichText::new(note).size(11.5).color(theme::FAINT)).wrap());
     let label = format!("Make {} variant{}", sections.len(), if sections.len() == 1 { "" } else { "s" });
     if ui.add_enabled(!sections.is_empty(), theme::action(&label)).on_hover_text("Each is added to this battle's variants, named for what it changes; you stay on this one. Compare them on 4 Test.").clicked() {
@@ -1450,18 +1436,19 @@ mod tests {
     fn a_step_sweeps_into_variants() {
         let s = strategy::parse::parse("Snorlax:\n  Withdraw x4, Swords Dance to +2, Return\n").unwrap();
         let sec = &s.sections[0];
-        // Withdraw x0 to x6: x4 is the one being edited, x0 leaves the step out.
+        // Withdraw x0 to x6, x4 (as it is now) included; x0 leaves the step out.
         let made = sweep_sections(sec, 0, SweepBy::Times, 0, 6);
         let names: Vec<&str> = made.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["no Withdraw", "Withdraw x1", "Withdraw x2", "Withdraw x3", "Withdraw x5", "Withdraw x6"]);
+        assert_eq!(names, ["Withdraw x0", "Withdraw x1", "Withdraw x2", "Withdraw x3", "Withdraw x4", "Withdraw x5", "Withdraw x6"]);
         assert_eq!(made[0].1.steps.len(), 2);
-        assert_eq!(made[5].1.steps[0].repeat, Repeat::Times(6));
+        assert_eq!(made[4].1, *sec);
+        assert_eq!(made[6].1.steps[0].repeat, Repeat::Times(6));
         // The other steps are untouched, and the range can be given either way round.
-        assert_eq!(made[5].1.steps[1..], sec.steps[1..]);
-        assert_eq!(sweep_sections(sec, 0, SweepBy::Times, 6, 0).len(), 6);
-        // Stages: +1 to +3, +2 being the one as it is.
+        assert_eq!(made[6].1.steps[1..], sec.steps[1..]);
+        assert_eq!(sweep_sections(sec, 0, SweepBy::Times, 6, 0).len(), 7);
+        // Stages: +1 to +3.
         let staged: Vec<String> = sweep_sections(sec, 1, SweepBy::Stage, 1, 3).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(staged, ["Swords Dance to +1", "Swords Dance to +3"]);
+        assert_eq!(staged, ["Swords Dance to +1", "Swords Dance to +2", "Swords Dance to +3"]);
         // A lone step is never left out.
         let lone = strategy::parse::parse("Snorlax: Curse x2\n").unwrap();
         assert_eq!(sweep_sections(&lone.sections[0], 0, SweepBy::Times, 0, 1).len(), 1);

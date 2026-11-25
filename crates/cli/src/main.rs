@@ -747,7 +747,7 @@ fn real_main() -> Result<()> {
         sim::roms::set_current(std::sync::Arc::new(sim::roms::Library::scan(&folders, |_, _, _| {})));
     }
     let mut replay = match &cli.cmd {
-        Cmd::Battles { replay, .. } | Cmd::FromReplay { replay, .. } => Some(sim::from_replay::open(replay)?),
+        Cmd::Battles { replay, .. } | Cmd::FromReplay { replay, .. } => Some(sim::from_replay::open_with_rom(replay, cli.game.rom.as_deref())?),
         _ => None,
     };
     let state_bytes = match (state_of(&cli.cmd), replay.as_mut()) {

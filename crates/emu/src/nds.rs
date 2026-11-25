@@ -259,6 +259,16 @@ impl NdsMem for NdsRamCopy {
     }
 }
 
+/// Main RAM borrowed from elsewhere, such as a save state's bytes ([`main_ram_of`]).
+#[derive(Clone, Copy, Debug)]
+pub struct NdsRamRef<'a>(pub &'a [u8]);
+
+impl NdsMem for NdsRamRef<'_> {
+    fn ram(&self) -> &[u8] {
+        self.0
+    }
+}
+
 impl Machine for Nds {
     fn run_frame(&mut self, buttons: Buttons) {
         Nds::run_frame(self, buttons)

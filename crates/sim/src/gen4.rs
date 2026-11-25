@@ -212,6 +212,16 @@ impl Drop for PooledNds {
     }
 }
 
+/// The trainer of the trainer battle running, from the setup data, there from the battle's first
+/// frame: the battle's own structures (and your Pokémon's battle data) come later, so a state
+/// made here is from before them.
+fn battle_trainer_in(n: &impl NdsMem, a: &Addrs) -> Option<u16> {
+    let dto = battle_setup(n, a)?;
+    let t = n.read_u32(dto + SETUP_BATTLE_TYPE);
+    let id = n.read_u32(dto + SETUP_TRAINER_IDS + 4);
+    (t & BATTLE_TYPE_TRAINER != 0 && t < 0x800 && id != 0 && id <= u16::MAX as u32).then_some(id as u16)
+}
+
 fn nds(m: &dyn Machine) -> &Nds {
     m.as_any().downcast_ref::<Nds>().expect("a Nintendo DS machine")
 }
@@ -817,13 +827,16 @@ impl Backend for Gen4 {
     }
 
     fn battle_trainer(&self, m: &dyn Machine) -> Option<u16> {
-        // From the setup data, there from the battle's first frame: the battle's own structures
-        // (and your Pokémon's battle data) come later, so a state made here is from before them.
-        let n = nds(m);
-        let dto = battle_setup(n, &self.addrs)?;
-        let t = n.read_u32(dto + SETUP_BATTLE_TYPE);
-        let id = n.read_u32(dto + SETUP_TRAINER_IDS + 4);
-        (t & BATTLE_TYPE_TRAINER != 0 && t < 0x800 && id != 0 && id <= u16::MAX as u32).then_some(id as u16)
+        battle_trainer_in(nds(m), &self.addrs)
+    }
+
+    fn battle_in_state(&self, state: &[u8]) -> Option<(Option<u16>, bool)> {
+        // Only a state of this cartridge, as loading one checks.
+        if emu::nds::state_info(state)?.code.as_bytes() != self.rom.get(0x0C..0x10)? {
+            return None;
+        }
+        let ram = emu::nds::NdsRamRef(emu::nds::main_ram_of(state)?);
+        Some((battle_trainer_in(&ram, &self.addrs), battle_ptrs(&ram, &self.addrs).is_some()))
     }
 
     fn at_menu(&self, m: &dyn Machine) -> bool {

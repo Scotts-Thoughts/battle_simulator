@@ -96,7 +96,11 @@ pub fn battles(game: &Game, player: &mut ReplayFilePlayer, on_progress: &dyn Fn(
 /// [`battles`], stopping with an error once `cancel` is set.
 pub fn battles_until(game: &Game, player: &mut ReplayFilePlayer, on_progress: &dyn Fn(f64), cancel: &AtomicBool) -> Result<Vec<BattleSeen>> {
     let frames = keyframes(player);
-    let mut m = game.machine(machine_kind(game, player)?)?;
+    let kind = machine_kind(game, player)?;
+    // Made only for a keyframe the game cannot read without loading it.
+    let mut m: Option<Box<dyn Machine>> = None;
+    // The player would copy each state into the packet it hands out; it is read in place instead.
+    player.set_keyframe_states_wanted(false);
     let mut out: Vec<BattleSeen> = Vec::new();
     let mut outside = None;
     let mut current: Option<BattleSeen> = None;
@@ -107,11 +111,25 @@ pub fn battles_until(game: &Game, player: &mut ReplayFilePlayer, on_progress: &d
             }
             on_progress(k as f64 / frames.len() as f64);
         }
-        let (state, _, stale) = keyframe(player, f)?;
-        if load(game, m.as_mut(), &state, stale).is_err() {
-            continue;
+        player.go_to_keyframe(f).map_err(|e| anyhow!("seeking to frame {f}: {e:?}"))?;
+        if !matches!(player.next_packet().map_err(|e| anyhow!("reading frame {f}: {e:?}"))?, Some(Packet::Keyframe { .. })) {
+            bail!("no keyframe at frame {f}");
         }
-        match game.backend.battle_trainer(m.as_ref()) {
+        let state = player.current_keyframe_state();
+        let (trainer, in_battle) = match game.backend.battle_in_state(state) {
+            Some(seen) => seen,
+            None => {
+                let m = match &mut m {
+                    Some(m) => m,
+                    None => m.insert(game.machine(kind)?),
+                };
+                if load(game, m.as_mut(), state, player.current_keyframe_has_stale_transients()).is_err() {
+                    continue;
+                }
+                (game.backend.battle_trainer(m.as_ref()), game.backend.in_battle(m.as_ref()))
+            }
+        };
+        match trainer {
             Some(t) => match &mut current {
                 Some(c) if c.trainer == t => c.last = f,
                 _ => {
@@ -122,7 +140,7 @@ pub fn battles_until(game: &Game, player: &mut ReplayFilePlayer, on_progress: &d
                 }
             },
             None => {
-                if !game.backend.in_battle(m.as_ref()) {
+                if !in_battle {
                     outside = Some(f);
                 }
                 if let Some(c) = current.take() {

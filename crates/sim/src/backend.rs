@@ -535,6 +535,13 @@ pub trait Backend: Send + Sync {
     fn battle_trainer(&self, _m: &dyn Machine) -> Option<u16> {
         None
     }
+    /// What [`Self::battle_trainer`] and [`Self::in_battle`] say of a machine with `state` loaded,
+    /// read straight from the state's bytes, or `None` where this game cannot (load it instead).
+    /// Finding the battles in a replay reads every keyframe, and loading a 20 MB Nintendo DS
+    /// state costs about a hundred times as much as reading the few words these need.
+    fn battle_in_state(&self, _state: &[u8]) -> Option<(Option<u16>, bool)> {
+        None
+    }
     /// In battle and waiting at one of the player's menus (the state was saved mid-battle).
     fn at_menu(&self, m: &dyn Machine) -> bool;
     /// From the start of the battle, press B through the intro until the very top of turn 1,

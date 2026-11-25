@@ -458,6 +458,37 @@ fn loss_inputs_reach_the_faint_slide() {
     }
 }
 
+/// Finding the battles in a replay reads the trainer straight from each keyframe's bytes, without
+/// loading it: that must say what the machine with the state loaded says, in the overworld, as the
+/// battle starts and once it runs.
+#[test]
+fn battle_read_from_a_state_matches_the_loaded_state() {
+    use sim::backend::FixtureSpec;
+    for kind in [GameKind::Platinum, GameKind::HeartGold] {
+        let Some(game) = game(kind) else { continue };
+        let trainer = if kind == GameKind::Platinum { 246u16 } else { 20 };
+        let base = game.backend.new_game(MachineKind::Nds).unwrap();
+        let spec = FixtureSpec { mons: vec!["Magikarp:5:Splash::1".into()], trainer: Some(trainer.to_string()), badges: true };
+        let start = game.backend.fixture(&base, &spec).unwrap();
+        let mut m = game.machine(MachineKind::Nds).unwrap();
+        let mut seen = Vec::new();
+        for state in [&base, &start] {
+            game.backend.load_state(m.as_mut(), state).unwrap();
+            for f in 0..900 {
+                if f % 30 == 0 {
+                    let saved = m.save_state();
+                    let loaded = (game.backend.battle_trainer(m.as_ref()), game.backend.in_battle(m.as_ref()));
+                    assert_eq!(game.backend.battle_in_state(&saved), Some(loaded), "{kind:?}, frame {f}");
+                    seen.push(loaded);
+                }
+                m.run_frame(if f % 4 < 2 { emu::Buttons::B } else { emu::Buttons::NONE });
+            }
+        }
+        assert!(seen.contains(&(None, false)), "{kind:?}: never out of battle");
+        assert!(seen.contains(&(Some(trainer), true)), "{kind:?}: never in the battle: {seen:?}");
+    }
+}
+
 /// Every single-battle trainer in every Generation 4 ROM, set up by `fixture` on a new game: the
 /// battle must start and its party be the ROM's. All threads; for a long run.
 #[test]

@@ -104,7 +104,7 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim run ... --native` | Red, Blue, Yellow, Crystal (and Generation 4): play the battles on the native engine instead of the emulator, thousands of times faster (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. |
 | `battlesim native-check --state S --strategy F [--runs N] [--first I] [--threads T]` | Red, Blue, Yellow and Crystal (Generation 4 likewise): play each battle on the emulator (parity mode) and on the native engine from the same random stream, and report the first place any of them part: a `Random` call from a different routine, a byte of battle memory at the top of a turn, or the battle's record. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
-| `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
+| `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. `--badge-count N` gives the first N badges and no others (Crystal, HeartGold, SoulSilver: 9-16 adds Kanto's). Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
 | `battlesim trainers --game G [FILTER]` | Every trainer in the ROM with its party, for `fixture --trainer` (FILTER matches class or party). |
 | `battlesim battles --replay R [--save DIR]` | Every trainer battle in a Super Shuckie replay, any game (trainer, name, major-battle category, when, party); `--save` also writes each battle's start state into DIR. |
 | `battlesim route --state S --route R [--nth K] [--out F] [--runs N] [--threads T] [--seed X]` | Set a battle up from an XP router route (see *Routes from the XP router* below): finds the route's battle against this party (the *K*th with it), shows your Pokémon as the route has it there and what that changes, and prints the strategy written from the route's plan (`--out` saves it). `--runs` also runs it, with your Pokémon changed as the route has it. |
@@ -372,6 +372,28 @@ it is changed too, before the intro plays. A state saved after your Pokémon was
 menu, or at turn 1) already has its battle data: it is changed directly, as the game would have
 built it, and the Battle tab notes that an ability that acts on entry did not act. Only the
 Pokémon the battle sends out first (the first able to fight) is changed.
+
+**Another species.** *Species* at the top of Your Pokémon swaps it for any other (`write_lead_species`):
+the same Pokémon (level, IVs, EVs, held item, friendship, trainer and personality, so the nature
+too) as the new species, named after it, with the least experience its level takes, its first
+ability and its latest four level-up moves at that level; then everything above changes it
+further. This needs the battle to build your Pokémon from the party after the change: a state
+saved in the overworld facing the trainer, one from *Load replay* or `from-replay`, or one from
+*New battle*. A state saved after the send-out is refused with a note.
+
+## New battle (no save state)
+
+**New battle** on 1 Load sets up any Pokémon against any trainer with no save state of yours
+(`sim::new_battle`): pick a ROM from the library, a trainer (the major battles first, in the
+router's colours; *all trainers* or a search shows the rest), your Pokémon, its level and how many
+badges (the first ones, in order; Crystal and HeartGold/SoulSilver count Kanto's after the
+region's eight). The game then sets the battle up itself, so the trainer's party, AI and items and
+the badge boosts are the ROM's: a new game is played to the overworld once per ROM (kept under
+`%APPDATA%\battlesim\new-game\`), your Pokémon goes in the party, the badges are set and the
+battle with the trainer starts (`fixture`). The state goes under `%APPDATA%\battlesim\battles\`
+and loads like any other: runs use the native engine, and 2 Configure changes your Pokémon further.
+Your bag is the new game's (empty), so a strategy that uses items needs a state from your run.
+Double battles are not listed.
 
 ## States from replays
 

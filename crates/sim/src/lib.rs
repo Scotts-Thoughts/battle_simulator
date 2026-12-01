@@ -16,6 +16,7 @@ pub mod gen2;
 pub mod gen3;
 pub mod gen4;
 pub mod native;
+pub mod new_battle;
 pub mod order;
 pub mod prepare;
 pub mod replay;

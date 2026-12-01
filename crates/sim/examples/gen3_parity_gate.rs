@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
     let mut taken_by: BTreeMap<String, u64> = BTreeMap::new();
     let (mut same, mut total) = (0, 0);
     for t in &trainers {
-        let spec = FixtureSpec { mons: vec![mon.into()], trainer: Some(t.clone()), badges: true };
+        let spec = FixtureSpec { mons: vec![mon.into()], trainer: Some(t.clone()), badges: true, badge_count: None };
         let state = game.backend.fixture(&base, &spec)?;
         let p = sim::prepare(&game, &state, &Default::default())?;
         let (s, _) = sim::load_strategy(&strat, &game, &p.info)?;

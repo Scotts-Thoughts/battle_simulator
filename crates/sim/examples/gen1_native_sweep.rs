@@ -83,7 +83,7 @@ fn main() -> anyhow::Result<()> {
                         .collect()
                 };
                 let label = format!("{name} [{}]", mons.join(" / "));
-                let spec = FixtureSpec { mons: mons.clone(), trainer: Some(format!("{}:{}", t.class, t.id)), badges: true };
+                let spec = FixtureSpec { mons: mons.clone(), trainer: Some(format!("{}:{}", t.class, t.id)), badges: true, badge_count: None };
                 let res = (|| -> anyhow::Result<Vec<(Checked, Vec<u16>)>> {
                     let state = game.backend.fixture(&base, &spec)?;
                     let p = sim::prepare(&game, &state, &Default::default())?;

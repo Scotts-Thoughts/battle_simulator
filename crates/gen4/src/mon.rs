@@ -338,8 +338,6 @@ pub struct MonEdit {
 /// `e` holds, and encode it again as it was (the blocks re-checksummed, each part encrypted again
 /// unless the game has it decrypted right now).
 pub fn rewrite(bytes: &mut [u8], codec: Codec, e: &MonEdit) {
-    let personality = le32(bytes, 0);
-    let flags = le16(bytes, 4);
     let (mut blocks, mut ext) = Mon::plain_parts(bytes, codec);
     let a = 0;
     blocks[a + 2..a + 4].copy_from_slice(&e.item.to_le_bytes());
@@ -362,11 +360,19 @@ pub fn rewrite(bytes: &mut [u8], codec: Codec, e: &MonEdit) {
             ext[8 + k * 2..10 + k * 2].copy_from_slice(&v.to_le_bytes());
         }
     }
-    let sum = checksum(&blocks);
+    store(bytes, codec, &blocks, ext);
+}
+
+/// Put decrypted blocks (A, B, C, D order) and party extension back into a Pokémon as it was
+/// stored: re-checksummed, each part encrypted again unless the game has it decrypted right now.
+fn store(bytes: &mut [u8], codec: Codec, blocks: &[u8], mut ext: Vec<u8>) {
+    let personality = le32(bytes, 0);
+    let flags = le16(bytes, 4);
+    let sum = checksum(blocks);
     bytes[6..8].copy_from_slice(&sum.to_le_bytes());
     match codec {
         Codec::Plain => {
-            bytes[BLOCKS..BOX_SIZE].copy_from_slice(&blocks);
+            bytes[BLOCKS..BOX_SIZE].copy_from_slice(blocks);
         }
         Codec::Encrypted => {
             let o = order(personality);
@@ -387,6 +393,27 @@ pub fn rewrite(bytes: &mut [u8], codec: Codec, e: &MonEdit) {
     }
 }
 
+/// Make a Pokémon a `species` instead, in place: the species, `exp`, its first ability, the gender
+/// its gender ratio gives this personality, form 0 and `nickname` (not marked as a nickname). The
+/// rest stays, the personality (nature) included; the party stats are the caller's.
+pub fn set_species(bytes: &mut [u8], codec: Codec, rom: &RomData, species: u16, exp: u32, nickname: [u16; 11]) {
+    let personality = le32(bytes, 0);
+    let info = rom.species_info(species, 0).cloned().unwrap_or_default();
+    let (mut blocks, ext) = Mon::plain_parts(bytes, codec);
+    blocks[0..2].copy_from_slice(&species.to_le_bytes());
+    blocks[8..12].copy_from_slice(&exp.to_le_bytes());
+    blocks[13] = info.abilities[0];
+    let b = 32;
+    let ivs = le32(&blocks, b + 16) & !(1 << 31);
+    blocks[b + 16..b + 20].copy_from_slice(&ivs.to_le_bytes());
+    blocks[b + 24] = (blocks[b + 24] & 1) | gender_of(info.gender_ratio, personality) << 1;
+    let c = 64;
+    for (k, &ch) in nickname.iter().enumerate() {
+        blocks[c + k * 2..c + k * 2 + 2].copy_from_slice(&ch.to_le_bytes());
+    }
+    store(bytes, codec, &blocks, ext);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +428,22 @@ mod tests {
             let m = Mon::read(&bytes, codec);
             assert_eq!((m.species, m.item, m.ability, m.evs, m.moves, m.pp, m.ivs), (412, 99, 7, e.evs, e.moves, e.pp, e.ivs), "{codec:?} {pid:#x}");
             assert_eq!((m.hp, m.max_hp, m.stats, m.level, m.exp, m.nickname.as_str(), m.pp_ups), (40, 41, [1, 2, 3, 4, 5], 14, 2000, "A", e.pp_ups));
+            let (blocks, _) = Mon::plain_parts(&bytes, codec);
+            assert_eq!(checksum(&blocks), u16::from_le_bytes([bytes[6], bytes[7]]));
+        }
+    }
+
+    #[test]
+    fn a_new_species_reads_back() {
+        for (codec, pid) in [(Codec::Plain, 0x1234_5678), (Codec::Encrypted, 0x1234_5678), (Codec::Encrypted, 0x0002_6000)] {
+            let mut bytes = sample(codec, pid);
+            let before = Mon::read(&bytes, codec);
+            let rom = RomData::default();
+            let mut nick = [0xFFFFu16; 11];
+            nick[0] = 0x12C;
+            set_species(&mut bytes, codec, &rom, 25, 9_000, nick);
+            let m = Mon::read(&bytes, codec);
+            assert_eq!((m.species, m.exp, m.moves, m.ivs, m.level, m.hp), (25, 9_000, before.moves, before.ivs, before.level, before.hp), "{codec:?} {pid:#x}");
             let (blocks, _) = Mon::plain_parts(&bytes, codec);
             assert_eq!(checksum(&blocks), u16::from_le_bytes([bytes[6], bytes[7]]));
         }

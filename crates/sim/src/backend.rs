@@ -512,6 +512,20 @@ pub struct FixtureSpec {
     pub trainer: Option<String>,
     /// Give every badge.
     pub badges: bool,
+    /// Give the first this many badges instead (and take the rest away): the region's eight, then
+    /// Kanto's in Crystal and HeartGold/SoulSilver (up to 16).
+    pub badge_count: Option<u8>,
+}
+
+impl FixtureSpec {
+    /// The badges to set, if any: (the region's, Kanto's), one bit per badge from the first.
+    pub fn badge_sets(&self) -> Option<(u8, u8)> {
+        let mask = |n: u8| if n >= 8 { 0xff } else { (1u8 << n) - 1 };
+        match self.badge_count {
+            Some(n) => Some((mask(n.min(8)), mask(n.saturating_sub(8).min(8)))),
+            None => self.badges.then_some((0xff, 0xff)),
+        }
+    }
 }
 
 /// Everything game-specific.
@@ -686,6 +700,19 @@ pub trait Backend: Send + Sync {
     /// Write `cfg` over the lead Pokémon's party data (everywhere the battle will copy it from).
     fn write_lead_config(&self, _m: &mut dyn Machine, _cfg: &MonConfig) -> Result<()> {
         bail!("changing your Pokémon is not supported for this game")
+    }
+    /// Make the lead Pokémon a `species` instead, everywhere the battle will copy it from: the
+    /// same Pokémon (level, moves, IVs, EVs, held item, friendship, trainer and personality) as
+    /// that species, named after it, with the least experience its level takes for the new
+    /// species. [`Backend::write_lead_config`] then writes the rest. Only before the battle has
+    /// built your Pokémon's data (in the overworld, or at the start of a battle as `from_replay`
+    /// makes them).
+    fn write_lead_species(&self, _m: &mut dyn Machine, _species: u16) -> Result<()> {
+        bail!("changing your Pokémon's species is not supported for this game")
+    }
+    /// Every species a Pokémon of yours can be, by id, with its name (no eggs or blanks).
+    fn species_list(&self) -> Vec<(u16, String)> {
+        Vec::new()
     }
     /// In a battle: where the battle's data for your Pokémon was built from the party before `cfg`
     /// was written (Generation 4 builds it as the battle starts; any game once it is sent out),

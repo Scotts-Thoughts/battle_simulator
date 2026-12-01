@@ -75,15 +75,14 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
     });
     let mon = match (&wanted, &lead) {
         (Some(cfg), _) if lead.as_ref() == Some(cfg) => None,
-        (Some(cfg), Some(l)) if cfg.species == l.species => {
+        (Some(cfg), Some(l)) => {
+            // Another species: the lead becomes one first, then takes the rest of the change.
+            if cfg.species != l.species {
+                b.write_lead_species(emu, cfg.species)?;
+            }
             b.write_lead_config(emu, cfg)?;
             Some(cfg.clone())
         }
-        (Some(cfg), Some(l)) => bail!(
-            "the Pokémon settings are for {}, but this state's Pokémon is {}",
-            game.data.species_name(cfg.species),
-            game.data.species_name(l.species)
-        ),
         (Some(_), None) => bail!("this state has no Pokémon whose settings could be changed"),
         (None, _) => None,
     };
@@ -130,6 +129,19 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
         (Some(cfg), Some(original)) => b.patch_battle_lead(emu, cfg, original)?,
         _ => false,
     };
+    // Another species only takes where the battle builds your Pokémon from the party after the
+    // change: not in a state saved once it was sent out.
+    if let (Some(cfg), Some(l)) = (&mon, &lead)
+        && cfg.species != l.species
+        && b.state(emu).me.species != cfg.species
+    {
+        bail!(
+            "{} was already sent out in this state, so it cannot become {}: use a state saved in the overworld facing the trainer, \
+             or one made from a replay (Load replay)",
+            game.data.species_name(l.species),
+            game.data.species_name(cfg.species)
+        );
+    }
     let mon_note = (patched_late || patched_early && emu.frames() - intro_start < MIN_INTRO_FRAMES).then(|| PATCHED_NOTE.to_string());
     let info = b.battle_info(emu);
     Ok(Prepared { snapshot: emu.save_state(), machine, info, opening_frames: emu.frames() - start, started_mid_battle, lead, mon, mon_note })

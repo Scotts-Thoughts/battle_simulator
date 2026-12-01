@@ -1282,8 +1282,8 @@ impl Backend for Gen4 {
             let specs = spec.mons.iter().map(|m| MonSpec::parse(m, &self.data)).collect::<Result<Vec<_>>>()?;
             fb.set_party(&specs)?;
         }
-        if spec.badges {
-            fb.set_badges(0xff, 0xff)?;
+        if let Some((badges, kanto)) = spec.badge_sets() {
+            fb.set_badges(badges, kanto)?;
         }
         if let Some(t) = &spec.trainer {
             let found = self.data.find_trainers(t);
@@ -1383,6 +1383,38 @@ impl Backend for Gen4 {
             n.write(at, &b);
         }
         Ok(())
+    }
+
+    fn write_lead_species(&self, m: &mut dyn Machine, species: u16) -> Result<()> {
+        let Some(info) = self.data.species_info(species, 0).filter(|i| species != 0 && i.stats.iter().any(|&v| v != 0)).cloned() else {
+            bail!("no species {species} in this game")
+        };
+        let name = self.data.species_name(species);
+        let mut nickname = [gen4::msg::CHAR_EOS; 11];
+        for (d, ch) in nickname.iter_mut().take(10).zip(name.chars()) {
+            *d = gen4::msg::code_of(ch).unwrap_or_else(|| gen4::msg::code_of('?').unwrap_or(gen4::msg::CHAR_EOS));
+        }
+        let n = nds_mut(m);
+        let parties = self.player_parties(&*n);
+        let Some((_, lead)) = parties.iter().find_map(|&p| self.lead_of(&*n, p)) else { bail!("the party has no Pokémon able to fight") };
+        let exp = self.data.exp_at_level(info.growth_rate, lead.level);
+        // The same Pokémon in every copy of the party.
+        for party in parties {
+            let Some((slot, _)) = self.lead_of(&*n, party).filter(|(_, m)| m.personality == lead.personality && m.species == lead.species) else { continue };
+            let at = party + PARTY_MONS + slot * MON_SIZE as u32;
+            let mut b = n.read_bytes(at, MON_SIZE);
+            gen4::mon::set_species(&mut b, self.addrs.mon_codec, &self.data, species, exp, nickname);
+            n.write(at, &b);
+        }
+        Ok(())
+    }
+
+    fn species_list(&self) -> Vec<(u16, String)> {
+        // National Pokédex numbers; the personal data after them is forms, eggs and blanks.
+        (1..=493u16.min(self.data.species_names.len().saturating_sub(1) as u16))
+            .filter(|&i| self.data.species_info(i, 0).is_some_and(|s| s.stats.iter().any(|&v| v != 0)))
+            .map(|i| (i, self.data.species_name(i).to_string()))
+            .collect()
     }
 
     fn patch_battle_lead(&self, m: &mut dyn Machine, cfg: &MonConfig, original: &MonConfig) -> Result<bool> {

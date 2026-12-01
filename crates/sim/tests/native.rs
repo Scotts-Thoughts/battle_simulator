@@ -40,7 +40,7 @@ fn check(game: &Game, native: &Native, base: &[u8], mon: &str, trainer: &str, st
 }
 
 fn check_party(game: &Game, native: &Native, base: &[u8], mons: &[&str], trainer: &str, strategy: &str, runs: u64) {
-    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true };
+    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true, badge_count: None };
     let state = game.backend.fixture(base, &spec).expect("fixture");
     let p = sim::prepare(game, &state, &Default::default()).expect("prepare");
     let (s, _) = sim::load_strategy(strategy, game, &p.info).expect("strategy");

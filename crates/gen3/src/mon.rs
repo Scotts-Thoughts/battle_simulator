@@ -281,6 +281,28 @@ pub fn rewrite(b: &mut [u8], codec: Codec, e: &SecureEdit) {
     b[32..32 + SECURE_SIZE].copy_from_slice(&secure);
 }
 
+/// Make a 100-byte `struct Pokemon` a `species` instead, in place: the species and `experience`
+/// in its secure part (re-checksummed), the first of the species' abilities (`ability_num` 0),
+/// and `nickname`. The rest stays, the personality (nature, gender) included; the party stats
+/// are the caller's.
+pub fn set_species(b: &mut [u8], codec: Codec, species: u16, experience: u32, nickname: [u8; 10]) {
+    let personality = le32(b, 0);
+    let ot_id = le32(b, 4);
+    let key = codec.key(personality, ot_id);
+    let mut secure = b[32..32 + SECURE_SIZE].to_vec();
+    crypt(&mut secure, key);
+    let g = codec.sub_offset(personality, b'G');
+    let m = codec.sub_offset(personality, b'M');
+    secure[g..g + 2].copy_from_slice(&species.to_le_bytes());
+    secure[g + 4..g + 8].copy_from_slice(&experience.to_le_bytes());
+    let word = le32(&secure, m + 4) & !(1 << 31);
+    secure[m + 4..m + 8].copy_from_slice(&word.to_le_bytes());
+    b[28..30].copy_from_slice(&checksum(&secure).to_le_bytes());
+    crypt(&mut secure, key);
+    b[32..32 + SECURE_SIZE].copy_from_slice(&secure);
+    b[8..18].copy_from_slice(&nickname);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +336,20 @@ mod tests {
             assert!(r.checksum_ok, "{codec:?}");
             assert_eq!((r.species, r.item, r.moves, r.pp, r.evs, r.ivs, r.ability_num), (280, 200, e.moves, e.pp, e.evs, e.ivs, 1), "{codec:?}");
             assert_eq!((r.experience, r.friendship, r.level, r.pp_bonuses), (30_000, 70, 30, 0b11));
+        }
+    }
+
+    #[test]
+    fn a_new_species_reads_back() {
+        for (codec, personality) in [(Codec::RETAIL, 0x1234_5679u32), (Codec::PLAIN, 77)] {
+            let info = crate::rom::SpeciesInfo { stats: [50; 6], types: [0, 0], catch_rate: 45, exp_yield: 64, gender_ratio: 127, friendship: 70, growth_rate: 0, abilities: [1, 2] };
+            let rom = RomData { species: vec![info; 300], exp_tables: vec![(0..=100).map(|l| l * l * l).collect(); 6], ..Default::default() };
+            let m = NewMon { species: 280, level: 30, moves: [33, 45, 0, 0], item: 12, ivs: [1, 2, 3, 4, 5, 6], evs: [0; 6], friendship: 70, ability_num: 1, hp: None, status: 0, ot_id: 0xBEEF_0042, ot_name: [0xFF; 7], nickname: [0xFF; 10], language: 2, fateful_encounter: false };
+            let mut b = build(&rom, &m, personality, codec);
+            set_species(&mut b, codec, 25, 9_000, [0xBB; 10]);
+            let r = Mon::read(&b, codec);
+            assert!(r.checksum_ok, "{codec:?}");
+            assert_eq!((r.species, r.experience, r.ability_num, r.moves, r.ivs, r.item, r.nickname), (25, 9_000, 0, m.moves, m.ivs, 12, [0xBB; 10]), "{codec:?}");
         }
     }
 

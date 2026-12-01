@@ -14,6 +14,7 @@ mod issues;
 mod issues_screen;
 mod library;
 mod mon_edit;
+mod new_battle;
 mod prefs;
 mod presets;
 mod replays;

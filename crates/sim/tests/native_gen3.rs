@@ -20,7 +20,7 @@ fn game(kind: GameKind) -> Option<Game> {
 }
 
 fn check(game: &Game, native: &Native, base: &[u8], mons: &[&str], trainer: u16, strategy: &str, runs: u64, edges: bool) {
-    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.to_string()), badges: true };
+    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.to_string()), badges: true, badge_count: None };
     let state = game.backend.fixture(base, &spec).unwrap();
     let p = sim::prepare(game, &state, &Default::default()).unwrap();
     let (s, _) = sim::load_strategy(strategy, game, &p.info).unwrap();

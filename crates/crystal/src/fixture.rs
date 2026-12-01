@@ -209,6 +209,9 @@ impl FixtureBuilder<'_> {
         species.push(0xff);
         self.emu.write(a.wPartySpecies.bank, a.wPartySpecies.addr, &species);
         let player_name = self.emu.read_bytes(a.wPlayerName.bank, a.wPlayerName.addr, 11);
+        // The player's own trainer ID, so the Pokémon obey whatever the badges (a traded one obeys
+        // only up to the level the badges allow).
+        let player_id = self.syms.get("wPlayerID").map(|s| self.emu.read_bytes(s.bank, s.addr, 2)).unwrap_or_else(|| vec![0x12, 0x34]);
         for (i, m) in mons.iter().enumerate() {
             let base = &self.rom.species[m.species as usize];
             let dv_hp = ((m.dvs[0] & 1) << 3) | ((m.dvs[1] & 1) << 2) | ((m.dvs[2] & 1) << 1) | (m.dvs[3] & 1);
@@ -220,7 +223,7 @@ impl FixtureBuilder<'_> {
             s[0] = m.species;
             s[1] = m.item;
             s[2..6].copy_from_slice(&m.moves);
-            s[6..8].copy_from_slice(&[0x12, 0x34]); // trainer ID (matches nothing; obedience uses badges)
+            s[6..8].copy_from_slice(&player_id);
             s[8..11].copy_from_slice(&exp.to_be_bytes()[1..]);
             for k in 0..5 {
                 s[11 + k * 2..13 + k * 2].copy_from_slice(&m.stat_exp.to_be_bytes());

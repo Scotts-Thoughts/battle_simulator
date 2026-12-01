@@ -681,8 +681,8 @@ impl Backend for Gen2 {
             let specs = spec.mons.iter().map(|m| MonSpec::parse(m, &self.data)).collect::<Result<Vec<_>>>()?;
             fb.set_party(&specs, &self.rom)?;
         }
-        if spec.badges {
-            fb.set_badges(0xff, 0xff);
+        if let Some((johto, kanto)) = spec.badge_sets() {
+            fb.set_badges(johto, kanto);
         }
         if let Some(t) = &spec.trainer {
             let found = self.data.find_trainers(t);
@@ -756,6 +756,34 @@ impl Backend for Gen2 {
         gb_mon::write_party(&mut b, &gb_mon::GEN2, cfg, exp);
         emu.write(at.bank, at.addr, &b);
         Ok(())
+    }
+
+    fn write_lead_species(&self, m: &mut dyn Machine, species: u16) -> Result<()> {
+        let Some(base) = self.data.species.get(species as usize).filter(|b| species != 0 && species < 0xFC && !b.name.is_empty()) else {
+            bail!("no species {species} in this game")
+        };
+        let a = self.addrs.clone();
+        let emu = gb_mut(m);
+        let Some(slot) = self.lead_slot(emu) else { bail!("the party has no Pokémon able to fight") };
+        let at = a.wPartyMon1.offset(slot * PARTYMON_STRUCT_LENGTH);
+        let mut b = emu.read_bytes(at.bank, at.addr, PARTYMON_STRUCT_LENGTH as usize);
+        let level = b[gb_mon::GEN2.level];
+        // The least experience the level takes for the new species' growth rate.
+        let exp = crystal::fixture::exp_at_level(&self.rom, &self.syms, base.growth_rate, level)?;
+        b[0] = species as u8;
+        b[gb_mon::GEN2.exp..gb_mon::GEN2.exp + 3].copy_from_slice(&exp.to_be_bytes()[1..]);
+        emu.write(at.bank, at.addr, &b);
+        let list = a.wPartySpecies.offset(slot);
+        emu.write(list.bank, list.addr, &[species as u8]);
+        let mut nick = crystal::charmap::encode(&base.name);
+        nick.resize(11, 0x50);
+        let nk = a.wPartyMonNicknames.offset(slot * 11);
+        emu.write(nk.bank, nk.addr, &nick);
+        Ok(())
+    }
+
+    fn species_list(&self) -> Vec<(u16, String)> {
+        self.data.species.iter().enumerate().filter(|(i, b)| *i != 0 && *i < 0xFC && !b.name.is_empty() && b.stats.iter().any(|&v| v != 0)).map(|(i, b)| (i as u16, b.name.clone())).collect()
     }
 
     fn patch_battle_lead(&self, m: &mut dyn Machine, cfg: &MonConfig, original: &MonConfig) -> Result<bool> {

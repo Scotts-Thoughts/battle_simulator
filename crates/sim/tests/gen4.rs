@@ -396,7 +396,7 @@ fn fixtures_from_new_games_and_saves() {
             bases.push(("battery save", game.backend.continue_save(&s).unwrap()));
         }
         for (what, base) in bases {
-            let spec = FixtureSpec { mons: mons.iter().map(|s| s.to_string()).collect(), trainer: Some(trainer.to_string()), badges: true };
+            let spec = FixtureSpec { mons: mons.iter().map(|s| s.to_string()).collect(), trainer: Some(trainer.to_string()), badges: true, badge_count: None };
             let state = game.backend.fixture(&base, &spec).unwrap();
             // The state alone leads back to this ROM (the two Platinums share a game code).
             let resolved = GamePaths::resolve(None, None, None, None, Some(&state)).unwrap();
@@ -437,7 +437,7 @@ fn loss_inputs_reach_the_faint_slide() {
     for kind in [GameKind::Platinum, GameKind::HeartGold] {
         let Some(game) = game(kind) else { continue };
         let trainer = if kind == GameKind::Platinum { 246u16 } else { 20 };
-        let spec = FixtureSpec { mons: vec!["Magikarp:5:Splash::1".into()], trainer: Some(trainer.to_string()), badges: true };
+        let spec = FixtureSpec { mons: vec!["Magikarp:5:Splash::1".into()], trainer: Some(trainer.to_string()), badges: true, badge_count: None };
         let state = game.backend.fixture(&game.backend.new_game(MachineKind::Nds).unwrap(), &spec).unwrap();
         let p = sim::prepare(&game, &state, &Default::default()).unwrap();
         let (strat, _) = sim::load_strategy("default: Splash", &game, &p.info).unwrap();
@@ -468,7 +468,7 @@ fn battle_read_from_a_state_matches_the_loaded_state() {
         let Some(game) = game(kind) else { continue };
         let trainer = if kind == GameKind::Platinum { 246u16 } else { 20 };
         let base = game.backend.new_game(MachineKind::Nds).unwrap();
-        let spec = FixtureSpec { mons: vec!["Magikarp:5:Splash::1".into()], trainer: Some(trainer.to_string()), badges: true };
+        let spec = FixtureSpec { mons: vec!["Magikarp:5:Splash::1".into()], trainer: Some(trainer.to_string()), badges: true, badge_count: None };
         let start = game.backend.fixture(&base, &spec).unwrap();
         let mut m = game.machine(MachineKind::Nds).unwrap();
         let mut seen = Vec::new();
@@ -504,7 +504,7 @@ fn fixture_reaches_every_trainer() {
         let failures: Vec<String> = ids
             .par_iter()
             .filter_map(|&id| {
-                let spec = FixtureSpec { mons: vec!["Garchomp:100:Earthquake,Dragon Claw".into()], trainer: Some(id.to_string()), badges: false };
+                let spec = FixtureSpec { mons: vec!["Garchomp:100:Earthquake,Dragon Claw".into()], trainer: Some(id.to_string()), badges: false, badge_count: None };
                 let result = game
                     .backend
                     .fixture(&base, &spec)
@@ -560,6 +560,36 @@ fn platinum_configured_pokemon_reaches_the_battle() {
     assert!(p2.mon_note.is_some(), "the snapshot's battle data needed patching");
     assert_eq!((p2.info.me.level, p2.info.me.moves, p2.info.me.max_hp, p2.info.me.item, p2.info.me.stats), (cfg.level, cfg.moves, cfg.stats[0], cfg.item, p.info.me.stats));
     assert_eq!(p2.info.me.hp, cfg.stats[0] / 3, "HP now, patched");
+}
+
+/// Your Pokémon swapped for another species on a state made from a replay at the start of a
+/// battle: every copy of the party (the save's and the battle's) holds the new species before the
+/// send-out, so the game builds the battle from it. After the send-out the swap is refused.
+#[test]
+fn platinum_swapped_species_reaches_the_battle() {
+    let Some(game) = game(GameKind::Platinum) else { return };
+    let Some(state) = fixture("platinum-roark-start.save_state") else { return };
+    let p0 = sim::prepare(&game, &state, &Default::default()).unwrap();
+    let lead = p0.lead.clone().expect("the lead's settings");
+    let new = game.data.find_species("DUSKULL").unwrap();
+    let mut cfg = lead.clone();
+    cfg.species = new;
+    cfg.form = 0;
+    cfg.ability = game.backend.species_abilities(new)[0];
+    cfg.exp = game.backend.exp_range(new, 0, cfg.level).map(|(lo, _)| lo);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    cfg.hp = Some(cfg.stats[0]);
+    let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
+    let p = sim::prepare(&game, &state, &opts).unwrap();
+    assert_eq!(p.info.me.species, new);
+    assert_eq!((p.info.me.level, p.info.me.moves, p.info.me.max_hp, p.info.me.hp), (cfg.level, cfg.moves, cfg.stats[0], cfg.stats[0]));
+    assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..]);
+    let err = sim::prepare(&game, &p0.snapshot, &opts).err().expect("a state after the send-out cannot swap species");
+    assert!(err.to_string().contains("already sent out"), "{err}");
+    let (s, _) = sim::load_strategy("default: best", &game, &p.info).unwrap();
+    let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 5 };
+    let r = driver.run(driver.emulator().as_mut(), 0, None);
+    assert!(matches!(r.outcome, Outcome::Win | Outcome::Loss), "{:?}", r.stall_reason);
 }
 
 /// Picnicker Diana's lone Bidoof, with your battler given `moves` with `pp` and the Attack and

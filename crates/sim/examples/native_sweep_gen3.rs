@@ -66,7 +66,7 @@ fn main() -> anyhow::Result<()> {
                 let level = t.party.iter().map(|m| m.level).max().unwrap_or(10).saturating_add(3).min(100);
                 let party = &parties[t.id as usize % parties.len()];
                 let mons = party.iter().map(|(s, r)| format!("{s}:{level}:{r}")).collect();
-                let spec = FixtureSpec { mons, trainer: Some(t.id.to_string()), badges: true };
+                let spec = FixtureSpec { mons, trainer: Some(t.id.to_string()), badges: true, badge_count: None };
                 let res = (|| -> anyhow::Result<Vec<Checked>> {
                     let state = game.backend.fixture(&base, &spec)?;
                     let p = sim::prepare(&game, &state, &Default::default())?;

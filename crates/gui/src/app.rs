@@ -347,6 +347,8 @@ pub struct App {
     mon_changed: Option<Instant>,
     /// A replay's battles, being found or listed.
     replay: Option<ReplayView>,
+    /// New battle on 1 Load: any Pokémon against any trainer, set up by the game.
+    new_battle: crate::new_battle::NewBattleView,
 
     strategy_path: Option<PathBuf>,
     text: String,
@@ -487,6 +489,7 @@ impl App {
             mon: None,
             mon_changed: None,
             replay: None,
+            new_battle: Default::default(),
             strategy_path: None,
             text: String::new(),
             parsed: None,
@@ -2573,6 +2576,14 @@ impl App {
                         }
                     });
                 });
+            });
+            ui.add_space(4.0);
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(p) = self.new_battle.ui(ui) {
+                    pick_state = Some(p);
+                    go_configure = true;
+                }
             });
         });
 
@@ -5542,7 +5553,7 @@ mod tests {
         }
         let Ok(game) = Game::load(&GamePaths::for_game(sim::game::GameKind::Red)) else { return };
         let base = game.backend.new_game(game.default_machine_kind()).unwrap();
-        let spec = sim::backend::FixtureSpec { mons: vec!["Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam".into()], trainer: Some("43:1".into()), badges: true };
+        let spec = sim::backend::FixtureSpec { mons: vec!["Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam".into()], trainer: Some("43:1".into()), badges: true, badge_count: None };
         let state = dir.join("red.save_state");
         std::fs::write(&state, game.backend.fixture(&base, &spec).unwrap()).unwrap();
         app.state = state.display().to_string();
@@ -5573,7 +5584,7 @@ mod tests {
         let game = Arc::new(game);
         let base = game.backend.new_game(game.default_machine_kind()).unwrap();
         let mut load = |app: &mut App, name: &str, mon: &str| {
-            let spec = sim::backend::FixtureSpec { mons: vec![mon.into()], trainer: Some("43:1".into()), badges: true };
+            let spec = sim::backend::FixtureSpec { mons: vec![mon.into()], trainer: Some("43:1".into()), badges: true, badge_count: None };
             let state = dir.join(format!("{name}.save_state"));
             std::fs::write(&state, game.backend.fixture(&base, &spec).unwrap()).unwrap();
             app.state = state.display().to_string();
@@ -5777,7 +5788,7 @@ Spearow: Vine Whip
         shot(&mut app, "00-empty-load", 900.0);
         let Ok(game) = Game::load(&GamePaths::for_game(sim::game::GameKind::Red)) else { return };
         let base = game.backend.new_game(game.default_machine_kind()).unwrap();
-        let spec = sim::backend::FixtureSpec { mons: vec!["Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam".into()], trainer: Some("43:1".into()), badges: true };
+        let spec = sim::backend::FixtureSpec { mons: vec!["Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam".into()], trainer: Some("43:1".into()), badges: true, badge_count: None };
         // A long name, as real ones often are, so the pictures show where names get cut short.
         let state = dir.join("Pokemon Red - Nidoking solo - Champion Blue (after the Elite Four).save_state");
         std::fs::write(&state, game.backend.fixture(&base, &spec).unwrap()).unwrap();

@@ -436,7 +436,7 @@ impl App {
     /// Your Pokémon as tested across levels: as edited (2 Configure), else as the save state has it.
     fn levels_base(&self) -> Option<MonConfig> {
         let lead = self.prepared.as_ref().and_then(|p| p.lead.clone())?;
-        Some(self.mon.clone().filter(|m| m.species == lead.species).unwrap_or(lead))
+        Some(self.mon.clone().unwrap_or(lead))
     }
 
     /// The levels to test, lowest first: as chosen, else five either side of your Pokémon's.
@@ -1755,7 +1755,7 @@ mod tests_support {
         let dir = prefs::use_temp_dir().join("variant-ui");
         std::fs::create_dir_all(&dir).unwrap();
         let base = game.backend.new_game(game.default_machine_kind()).unwrap();
-        let spec = sim::backend::FixtureSpec { mons: vec!["Raichu:100:Thunder,Thunderbolt,Growl".into()], trainer: Some("318".into()), badges: true };
+        let spec = sim::backend::FixtureSpec { mons: vec!["Raichu:100:Thunder,Thunderbolt,Growl".into()], trainer: Some("318".into()), badges: true, badge_count: None };
         let state = dir.join(format!("{name}.save_state"));
         std::fs::write(&state, game.backend.fixture(&base, &spec).unwrap()).unwrap();
         Some((Arc::new(game), state.display().to_string()))

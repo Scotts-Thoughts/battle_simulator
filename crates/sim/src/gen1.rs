@@ -673,8 +673,8 @@ impl Backend for Gen1 {
             let specs = spec.mons.iter().map(|m| MonSpec::parse(m, &self.data)).collect::<Result<Vec<_>>>()?;
             fb.set_party(&specs)?;
         }
-        if spec.badges {
-            fb.set_badges(0xff);
+        if let Some((badges, _)) = spec.badge_sets() {
+            fb.set_badges(badges);
         }
         if let Some(t) = &spec.trainer {
             let found = self.data.find_trainers(t);
@@ -755,6 +755,37 @@ impl Backend for Gen1 {
         gb_mon::write_party(&mut b, &gb_mon::GEN1, cfg, exp);
         emu.write(at.bank, at.addr, &b);
         Ok(())
+    }
+
+    fn write_lead_species(&self, m: &mut dyn Machine, species: u16) -> Result<()> {
+        let Ok(id) = u8::try_from(species) else { bail!("no species {species} in this game") };
+        let Some(base) = self.data.base_of(id) else { bail!("no species {species} in this game") };
+        let a = self.addrs.clone();
+        let emu = gb_mut(m);
+        let Some(slot) = self.lead_slot(emu) else { bail!("the party has no Pokémon able to fight") };
+        let at = a.wPartyMon1.offset(slot * PARTYMON_STRUCT_LENGTH);
+        let mut b = emu.read_bytes(at.bank, at.addr, PARTYMON_STRUCT_LENGTH as usize);
+        let level = b[gb_mon::GEN1.level];
+        // The species, its types and catch rate (the box struct keeps them), and the least
+        // experience the level takes for its growth rate.
+        b[0] = id;
+        b[5] = base.types[0];
+        b[6] = base.types[1];
+        b[7] = base.catch_rate;
+        let exp = self.data.exp_at_level(base.growth_rate, level);
+        b[gb_mon::GEN1.exp..gb_mon::GEN1.exp + 3].copy_from_slice(&exp.to_be_bytes()[1..]);
+        emu.write(at.bank, at.addr, &b);
+        let list = a.wPartySpecies.offset(slot);
+        emu.write(list.bank, list.addr, &[id]);
+        let mut nick = crystal::charmap::encode(self.data.species_name(id));
+        nick.resize(gen1::state::NAME_LENGTH as usize, 0x50);
+        let nk = a.wPartyMonNicks.offset(slot * gen1::state::NAME_LENGTH);
+        emu.write(nk.bank, nk.addr, &nick);
+        Ok(())
+    }
+
+    fn species_list(&self) -> Vec<(u16, String)> {
+        (1..=255u8).filter(|&i| self.data.base_of(i).is_some()).map(|i| (i as u16, self.data.species_name(i).to_string())).collect()
     }
 
     fn patch_battle_lead(&self, m: &mut dyn Machine, cfg: &MonConfig, original: &MonConfig) -> Result<bool> {

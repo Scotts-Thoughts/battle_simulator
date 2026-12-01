@@ -56,7 +56,7 @@ fn main() -> anyhow::Result<()> {
             .map(|t| {
                 let name = format!("{}:{} {} {}", t.class, t.id, native.gen2.data.trainer_class_name(t.class), t.name);
                 let level = t.party.iter().map(|m| m.level).max().unwrap_or(10).saturating_add(3).min(100);
-                let spec = FixtureSpec { mons: party.iter().map(|(species, rest)| format!("{species}:{level}:{rest}")).collect(), trainer: Some(format!("{}:{}", t.class, t.id)), badges: true };
+                let spec = FixtureSpec { mons: party.iter().map(|(species, rest)| format!("{species}:{level}:{rest}")).collect(), trainer: Some(format!("{}:{}", t.class, t.id)), badges: true, badge_count: None };
                 let res = (|| -> anyhow::Result<Vec<Checked>> {
                     let state = game.backend.fixture(&base, &spec)?;
                     let p = sim::prepare(&game, &state, &Default::default())?;

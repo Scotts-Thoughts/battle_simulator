@@ -20,7 +20,7 @@ fn game(kind: GameKind) -> Option<Game> {
 }
 
 fn check(game: &Game, native: &Native, base: &[u8], mons: &[&str], trainer: &str, strategy: &str, runs: u64) {
-    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true };
+    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true, badge_count: None };
     let state = game.backend.fixture(base, &spec).expect("fixture");
     let p = sim::prepare(game, &state, &Default::default()).expect("prepare");
     let (s, _) = sim::load_strategy(strategy, game, &p.info).expect("strategy");
@@ -59,7 +59,7 @@ fn native_gen1_thunder_hits_178_of_256() {
     let Some(game) = game(GameKind::Red) else { return };
     let native = Native::load(&game).expect("native engine");
     let base = game.backend.new_game(game.default_machine_kind()).expect("new game");
-    let spec = FixtureSpec { mons: vec!["Raichu:100:Thunder::1:psn".into()], trainer: Some("1:2".into()), badges: true };
+    let spec = FixtureSpec { mons: vec!["Raichu:100:Thunder::1:psn".into()], trainer: Some("1:2".into()), badges: true, badge_count: None };
     let state = game.backend.fixture(&base, &spec).expect("fixture");
     let p = sim::prepare(&game, &state, &Default::default()).expect("prepare");
     let (s, _) = sim::load_strategy("default: Thunder", &game, &p.info).expect("strategy");

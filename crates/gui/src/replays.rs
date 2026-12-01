@@ -462,7 +462,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
 
         let base = game.backend.new_game(game.default_machine_kind()).unwrap();
-        let spec = FixtureSpec { mons: vec!["Raichu:100:Thunder".into()], trainer: Some("1:2".into()), badges: true };
+        let spec = FixtureSpec { mons: vec!["Raichu:100:Thunder".into()], trainer: Some("1:2".into()), badges: true, badge_count: None };
         let state = game.backend.fixture(&base, &spec).unwrap();
         let machine = game.backend.machine_kind_for_state(&state).unwrap();
         let mut m = game.machine(machine).unwrap();

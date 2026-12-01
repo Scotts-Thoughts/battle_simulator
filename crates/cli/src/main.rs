@@ -212,6 +212,9 @@ enum Cmd {
         /// Give every badge.
         #[arg(long)]
         badges: bool,
+        /// Give the first N badges and no others (Crystal, HeartGold, SoulSilver: 9-16 adds Kanto's).
+        #[arg(long, value_name = "N")]
+        badge_count: Option<u8>,
         /// The machine for a new game: cgb (Super Shuckie's "always Game Boy Color"), dmg or sgb2.
         #[arg(long, default_value = "cgb")]
         model: String,
@@ -1079,7 +1082,7 @@ Running {runs} battles in {other_label} mode to compare...");
                 bail!("{} calculator mismatches", damage.mismatched);
             }
         }
-        Cmd::Fixture { sav, base, mon, trainer, badges, model, out } => {
+        Cmd::Fixture { sav, base, mon, trainer, badges, badge_count, model, out } => {
             let kind = match (model.to_ascii_lowercase().as_str(), game.kind.is_gba() || game.kind.is_nds()) {
                 (_, true) => game.default_machine_kind(),
                 ("cgb" | "gbc", false) => sim::backend::MachineKind::Cgb,
@@ -1092,7 +1095,7 @@ Running {runs} battles in {other_label} mode to compare...");
                 (None, Some(path)) => game.backend.continue_save(&emu::read_file(path)?)?,
                 (None, None) => game.backend.new_game(kind)?,
             };
-            let spec = FixtureSpec { mons: mon, trainer, badges };
+            let spec = FixtureSpec { mons: mon, trainer, badges, badge_count };
             let state = game.backend.fixture(&base_state, &spec)?;
             std::fs::write(&out, state)?;
             println!("Wrote {} ({})", out.display(), game.kind.title());

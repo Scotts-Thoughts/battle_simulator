@@ -29,7 +29,7 @@ fn game(kind: GameKind) -> Option<Game> {
 /// foe.outspeeds: slow / tie` and check every turn where both sides hit with a move. Returns how
 /// many turns each verdict was checked in (I first, the enemy first).
 fn check(game: &Game, mon: &str, trainer: &str, [fast, slow, tie]: [&str; 3], runs: u64) -> (u32, u32) {
-    let spec = FixtureSpec { mons: vec![mon.into()], trainer: Some(trainer.into()), badges: true };
+    let spec = FixtureSpec { mons: vec![mon.into()], trainer: Some(trainer.into()), badges: true, badge_count: None };
     let state = game.backend.fixture(&game.backend.new_game(game.default_machine_kind()).unwrap(), &spec).unwrap();
     let p = sim::prepare(game, &state, &Default::default()).unwrap();
     let text = format!("default:\n  when outspeeds: {fast}\n  when foe.outspeeds: {slow}\n  {tie}\n");

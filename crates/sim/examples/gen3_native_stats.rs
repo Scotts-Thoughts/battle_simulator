@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     let game = Game::load(&paths)?;
     let native = Native::load(&game)?;
     let base = game.backend.new_game(game.default_machine_kind())?;
-    let state = game.backend.fixture(&base, &FixtureSpec { mons, trainer: Some(trainer), badges: true })?;
+    let state = game.backend.fixture(&base, &FixtureSpec { mons, trainer: Some(trainer), badges: true, badge_count: None })?;
     let p = sim::prepare(&game, &state, &Default::default())?;
     let (s, _) = sim::load_strategy(&strategy, &game, &p.info)?;
     let config = RunConfig { rng: RngMode::Parity, keep_log: move_name.is_some(), ..Default::default() };

@@ -34,7 +34,7 @@ fn new_game_state(game: &Game) -> Vec<u8> {
 
 /// A state where the battle against `trainer` (CLASS:ID or a unique name) starts by itself.
 fn fixture(game: &Game, mons: &[&str], trainer: &str) -> Vec<u8> {
-    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true };
+    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some(trainer.into()), badges: true, badge_count: None };
     game.backend.fixture(&new_game_state(game), &spec).expect("fixture")
 }
 
@@ -279,7 +279,7 @@ fn red_runs_on_every_game_boy_model() {
     let Some(game) = game(GameKind::Red) else { return };
     for kind in [sim::backend::MachineKind::Dmg, sim::backend::MachineKind::Sgb2] {
         let base = game.backend.new_game(kind).unwrap();
-        let spec = FixtureSpec { mons: vec!["Raichu:100:Thunder::1:psn".into()], trainer: Some("1:2".into()), badges: true };
+        let spec = FixtureSpec { mons: vec!["Raichu:100:Thunder::1:psn".into()], trainer: Some("1:2".into()), badges: true, badge_count: None };
         let state = game.backend.fixture(&base, &spec).unwrap();
         let p = sim::prepare(game, &state, &Default::default()).unwrap();
         assert_eq!(p.machine, kind);
@@ -687,6 +687,72 @@ fn emerald_configured_pokemon_reaches_the_battle() {
 #[test]
 fn firered_configured_pokemon_reaches_the_battle() {
     configure(GameKind::FireRed, LANCE_MON, "413", "Blizzard", Some("Leftovers"));
+}
+
+/// Your Pokémon swapped for another species (`write_lead_species`, then the rest of the change):
+/// from an overworld state the game builds the battle from the new species, its own stats, moves
+/// and name; from a state saved after the send-out the swap is refused.
+fn swap_species(kind: GameKind, mon: &str, trainer: &str, species: &str) {
+    let Some(game) = game(kind) else { return };
+    let state = fixture(game, &[mon], trainer);
+    let p0 = sim::prepare(game, &state, &Default::default()).unwrap();
+    let lead = p0.lead.clone().expect("the lead's settings");
+    let rules = game.backend.edit_rules();
+    let new = game.data.find_species(species).expect("the species");
+    assert!(game.backend.species_list().iter().any(|(i, _)| *i == new), "{kind:?}: {species} is offered");
+    let mut cfg = lead.clone();
+    cfg.species = new;
+    cfg.form = 0;
+    if rules.abilities {
+        cfg.ability = game.backend.species_abilities(new)[0];
+    }
+    cfg.exp = game.backend.exp_range(new, 0, cfg.level).map(|(lo, _)| lo);
+    cfg.normalize(&rules);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    cfg.hp = Some(cfg.stats[0]);
+    let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
+
+    let p = sim::prepare(game, &state, &opts).unwrap();
+    assert_eq!(p.info.me.species, new, "{kind:?}: the battle has the new species");
+    assert_eq!((p.info.me.level, p.info.me.moves, p.info.me.max_hp, p.info.me.hp), (cfg.level, cfg.moves, cfg.stats[0], cfg.stats[0]), "{kind:?}");
+    if game.backend.generation() >= 3 {
+        assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..], "{kind:?}");
+    }
+    let mut m = game.machine(p.machine).unwrap();
+    m.restore(&p.snapshot);
+    let after = game.backend.lead_config(m.as_ref());
+    assert_eq!(after.map(|c| (c.species, c.level)), Some((new, cfg.level)), "{kind:?}: the party holds the new species");
+
+    let err = sim::prepare(game, &p0.snapshot, &opts).err().expect("a state after the send-out cannot swap species");
+    assert!(err.to_string().contains("already sent out"), "{kind:?}: {err}");
+
+    let (s, _) = sim::load_strategy("default: best", game, &p.info).unwrap();
+    let driver = Driver { game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: RunConfig::default(), master_seed: 3 };
+    let mut emu = driver.emulator();
+    for i in 0..3 {
+        let r = driver.run(emu.as_mut(), i, None);
+        assert!(matches!(r.outcome, Outcome::Win | Outcome::Loss), "{kind:?}: run {i} {:?}", r.stall_reason);
+    }
+}
+
+#[test]
+fn red_swapped_species_reaches_the_battle() {
+    swap_species(GameKind::Red, "Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam", "43:1", "Jolteon");
+}
+
+#[test]
+fn crystal_swapped_species_reaches_the_battle() {
+    swap_species(GameKind::Crystal, "Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers", "RED", "Snorlax");
+}
+
+#[test]
+fn emerald_swapped_species_reaches_the_battle() {
+    swap_species(GameKind::Emerald, WALLACE_MON, "335", "Duskull");
+}
+
+#[test]
+fn firered_swapped_species_reaches_the_battle() {
+    swap_species(GameKind::FireRed, LANCE_MON, "413", "Gengar");
 }
 
 /// A Super Shuckie recording from the overworld into a battle, made here (keyframes every two

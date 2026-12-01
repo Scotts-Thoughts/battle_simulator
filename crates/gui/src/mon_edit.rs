@@ -50,7 +50,7 @@ pub fn save_for(state: &str, mon: Option<&MonConfig>) {
 }
 
 /// A dropdown with a search box, for long lists (moves, items, abilities). True when changed.
-fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16, String)], value: &mut u16, width: f32, original: u16) -> bool {
+pub(crate) fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16, String)], value: &mut u16, width: f32, original: u16) -> bool {
     let mut picked = None;
     let changed = *value != original;
     let text = egui::RichText::new(selected).color(if changed { theme::accent() } else { theme::TEXT });
@@ -150,7 +150,7 @@ fn number<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std:
 fn exp_editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut MonConfig) -> bool {
     let Some((lo, hi)) = game.backend.exp_range(cfg.species, cfg.form, cfg.level) else { return false };
     // A change saved before the experience was kept: as the game would write it.
-    let Some(mut exp) = cfg.exp.or(if cfg.level == original.level { original.exp } else { Some(lo) }) else { return false };
+    let Some(mut exp) = cfg.exp.or(if cfg.level == original.level && cfg.species == original.species { original.exp } else { Some(lo) }) else { return false };
     let before = cfg.exp.unwrap_or(exp);
     exp = exp.clamp(lo, hi);
     ui.add_space(8.0);
@@ -224,6 +224,39 @@ fn hp_now_editor(ui: &mut egui::Ui, rules: &EditRules, original: &MonConfig, cfg
     }
 }
 
+/// Make `cfg` a `species` instead: back to the save state's own values for its own species;
+/// otherwise the same level, IVs, EVs, item and nature, the species' latest four level-up moves at
+/// that level (full PP), its first ability, the least experience for the level and full HP.
+pub fn set_species(game: &Game, rules: &EditRules, original: &MonConfig, cfg: &mut MonConfig, species: u16) {
+    if species == original.species {
+        *cfg = original.clone();
+        return;
+    }
+    cfg.species = species;
+    cfg.form = 0;
+    let mut moves: Vec<u16> = Vec::new();
+    for (level, mv) in game.backend.learnset(species, 0) {
+        if level <= cfg.level && mv != 0 {
+            moves.retain(|&m| m != mv);
+            moves.push(mv);
+        }
+    }
+    let start = moves.len().saturating_sub(4);
+    let moves = &moves[start..];
+    // A species that learns nothing by this level keeps the moves it had.
+    if !moves.is_empty() {
+        cfg.moves = std::array::from_fn(|k| moves.get(k).copied().unwrap_or(0));
+        cfg.pp = std::array::from_fn(|k| if cfg.moves[k] == 0 { 0 } else { game.data.moves.get(cfg.moves[k] as usize).map(|m| m.pp).unwrap_or(0) });
+    }
+    if rules.abilities {
+        cfg.ability = game.backend.species_abilities(species).first().copied().unwrap_or(0);
+    }
+    cfg.exp = game.backend.exp_range(species, 0, cfg.level).map(|(lo, _)| lo);
+    cfg.normalize(rules);
+    cfg.stats = game.backend.calc_stats(cfg);
+    cfg.hp = Some(cfg.stats[0]);
+}
+
 /// What the editor did this frame.
 #[derive(Default)]
 pub struct Outcome {
@@ -248,6 +281,26 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
     let mut stats_by_hand = false;
     let mut recompute = false;
 
+    // Species: another Pokémon in the same place, at the same level.
+    let species = game.backend.species_list();
+    if !species.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            theme::caption(ui, "Species");
+            let mut list: Vec<(u16, String)> = species.iter().map(|(i, n)| (*i, display_name(n))).collect();
+            list.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut picked = cfg.species;
+            let label = display_name(game.data.species_name(cfg.species));
+            if search_combo(ui, ui.id().with("species"), &label, &list, &mut picked, 150.0, original.species) {
+                set_species(game, &rules, original, cfg, picked);
+                out.changed = true;
+            }
+            if cfg.species != original.species {
+                ui.label(egui::RichText::new(format!("instead of {}", display_name(game.data.species_name(original.species)))).size(11.5).color(theme::FAINT))
+                    .on_hover_text("Your Pokémon becomes this species at the same level, with its own latest level-up moves and the same IVs, EVs, item and nature. Works from a state saved in the overworld or at the start of a battle (as Load replay makes them)");
+            }
+        });
+    }
+
     // Level, item, ability and nature.
     {
         ui.horizontal_wrapped(|ui| {
@@ -264,7 +317,7 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
                 cfg.level = level as u8;
                 // A new level starts at the least experience it takes; back at the save state's
                 // level, at the save state's own experience again.
-                cfg.exp = if cfg.level == original.level { original.exp } else { game.backend.exp_range(cfg.species, cfg.form, cfg.level).map(|(lo, _)| lo) };
+                cfg.exp = if cfg.level == original.level && cfg.species == original.species { original.exp } else { game.backend.exp_range(cfg.species, cfg.form, cfg.level).map(|(lo, _)| lo) };
                 recompute = true;
             }
             out.changed |= exp_editor(ui, game, original, cfg);

@@ -699,8 +699,8 @@ impl Backend for Gen3 {
             let specs = spec.mons.iter().map(|m| MonSpec::parse(m, &self.data)).collect::<Result<Vec<_>>>()?;
             fb.set_party(&specs)?;
         }
-        if spec.badges {
-            fb.set_badges(0xff)?;
+        if let Some((badges, _)) = spec.badge_sets() {
+            fb.set_badges(badges)?;
         }
         if let Some(t) = &spec.trainer {
             let found = self.data.find_trainers(t);
@@ -810,6 +810,33 @@ impl Backend for Gen3 {
         }
         g.write(at, &b);
         Ok(())
+    }
+
+    fn write_lead_species(&self, m: &mut dyn Machine, species: u16) -> Result<()> {
+        let Some(info) = self.data.species.get(species as usize).filter(|i| species != 0 && i.stats.iter().any(|&v| v != 0)) else {
+            bail!("no species {species} in this game")
+        };
+        let party = self.addrs.gPlayerParty;
+        let g = gba_mut(m);
+        let Some(slot) = self.lead_slot(&g.view()) else { bail!("the party has no Pokémon able to fight") };
+        let at = party + slot * MON_SIZE as u32;
+        let mut b = g.read_bytes(at, MON_SIZE);
+        let level = b[84];
+        let mut nickname = [gen3::charmap::EOS; 10];
+        for (d, c) in nickname.iter_mut().zip(gen3::charmap::encode(self.data.species_name(species))) {
+            *d = c;
+        }
+        gen3::mon::set_species(&mut b, self.addrs.mon_codec, species, self.data.exp_at_level(info.growth_rate, level), nickname);
+        g.write(at, &b);
+        Ok(())
+    }
+
+    fn species_list(&self) -> Vec<(u16, String)> {
+        (1..self.data.species.len() as u16)
+            .filter(|&i| self.data.species[i as usize].stats.iter().any(|&v| v != 0))
+            .map(|i| (i, self.data.species_name(i).to_string()))
+            .filter(|(_, n)| !n.is_empty() && n != "?" && n != "??????????")
+            .collect()
     }
 
     fn patch_battle_lead(&self, m: &mut dyn Machine, cfg: &MonConfig, original: &MonConfig) -> Result<bool> {

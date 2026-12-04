@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(f(GameKind::Emerald, 32, "LEADER", "ROXANNE"), Some("Roxanne"));
         assert_eq!(f(GameKind::Emerald, 32, "LEADER", "TATE&LIZA"), Some("Tate and Liza"));
         assert_eq!(f(GameKind::Emerald, 53, "MAGMA LEADER", "MAXIE"), Some("Maxie 1"));
-        assert_eq!(f(GameKind::Emerald, 50, "?? TRAINER", "MAY"), Some("May"));
+        assert_eq!(f(GameKind::Emerald, 50, "PKMN TRAINER", "MAY"), Some("May"));
         assert_eq!(f(GameKind::FireRed, 90, "CHAMPION", "TERRY"), Some("Champion"));
         assert_eq!(f(GameKind::Platinum, 86, "Galactic Boss", "Cyrus"), Some("Galactic Boss Cyrus"));
         assert_eq!(f(GameKind::Platinum, 63, "PKMN Trainer", "Cedric"), Some("Rival"));

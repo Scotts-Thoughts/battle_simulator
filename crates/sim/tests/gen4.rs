@@ -631,3 +631,36 @@ fn platinum_out_of_moves_is_reported() {
     assert_eq!((r.outcome, r.out_of_attacks, r.struggled), (Outcome::Loss, Some(1), None));
     assert!(r.lost_out_of_attacks());
 }
+
+/// A new nature on a state made from a replay at the start of a battle: the party gets a
+/// personality with that nature and the battle's stats follow it, built by the game or patched
+/// into a state saved after the send-out.
+#[test]
+fn platinum_nature_reaches_the_battle() {
+    let Some(game) = game(GameKind::Platinum) else { return };
+    let Some(state) = fixture("platinum-roark-start.save_state") else { return };
+    let p0 = sim::prepare(&game, &state, &Default::default()).unwrap();
+    let lead = p0.lead.clone().expect("the lead's settings");
+    let old = lead.nature.expect("a Gen 4 lead has a nature");
+    let new = if old == 3 { 15 } else { 3 };
+    let (up, down) = sim::edit::nature_effect(new).unwrap();
+    let mut cfg = lead.clone();
+    cfg.nature = Some(new);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    cfg.hp = Some(cfg.stats[0]);
+    let mut neutral = cfg.clone();
+    neutral.nature = Some(0);
+    let neutral = game.backend.calc_stats(&neutral);
+    assert!(cfg.stats[1 + up] > neutral[1 + up] && cfg.stats[1 + down] < neutral[1 + down], "{:?} vs neutral {:?}", cfg.stats, neutral);
+    let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
+
+    let p = sim::prepare(&game, &state, &opts).unwrap();
+    assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..], "the battle's stats follow the new nature");
+    let mut m = game.machine(p.machine).unwrap();
+    m.restore(&p.snapshot);
+    let after = game.backend.lead_config(m.as_ref()).unwrap();
+    assert_eq!(after.nature, Some(new), "the party holds the new nature");
+
+    let p2 = sim::prepare(&game, &p0.snapshot, &opts).unwrap();
+    assert_eq!(p2.info.me.stats.as_slice(), &cfg.stats[1..], "patched with the new nature");
+}

@@ -410,7 +410,7 @@ mod tests {
             ("LEADER TATE&LIZA (double)", "271", Some(Major::GymLeader)),
             ("AQUA LEADER ARCHIE", "34", Some(Major::Boss)),
             ("MAGMA ADMIN TABITHA", "514", Some(Major::TeamLeader)),
-            ("?? TRAINER BRENDAN", "520", Some(Major::Rival)),
+            ("PKMN TRAINER BRENDAN", "520", Some(Major::Rival)),
             ("BOSS GIOVANNI", "348", Some(Major::Boss)),
             ("RIVAL TERRY", "326", Some(Major::Rival)),
             ("Leader Roark", "246", Some(Major::GymLeader)),

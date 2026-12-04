@@ -12,7 +12,7 @@ use crate::theme;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use strategy::ast::{Section, Target};
+use strategy::ast::{Interrupt, Section, Target};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
@@ -167,9 +167,101 @@ pub fn menu(ui: &mut egui::Ui, id: egui::Id, presets: &[Preset], has_plan: bool,
     act
 }
 
+/// One `when … use` rule saved to put on any card with a click (its tile beside `+ when … use`),
+/// kept in `rule_presets.json` next to `presets.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RulePreset {
+    pub name: String,
+    /// The rule as strategy text: `when <condition>: <move>` (always on).
+    pub rule: String,
+    #[serde(default)]
+    pub saved: String,
+}
+
+impl RulePreset {
+    pub fn new(name: &str, int: &Interrupt) -> RulePreset {
+        let rule = Interrupt { off: false, line: 0, ..int.clone() }.to_string();
+        RulePreset { name: name.trim().to_string(), rule, saved: now() }
+    }
+
+    /// The rule, ready to go on a card.
+    pub fn interrupt(&self) -> Result<Interrupt> {
+        let s = strategy::parse(&format!("default:\n  {}\n  best\n", self.rule)).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut int = s.sections.into_iter().next().and_then(|sec| sec.interrupts.into_iter().next()).context("the preset has no rule")?;
+        int.line = 0;
+        Ok(int)
+    }
+}
+
+fn rule_file() -> Option<PathBuf> {
+    Some(file()?.with_file_name("rule_presets.json"))
+}
+
+pub fn load_rules() -> Vec<RulePreset> {
+    let Some(f) = rule_file() else { return vec![] };
+    std::fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_rules(rules: &[RulePreset]) -> Result<()> {
+    let f = rule_file().context("no folder for presets")?;
+    let tmp = f.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(rules)?).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &f).with_context(|| format!("writing {}", f.display()))?;
+    Ok(())
+}
+
+/// Add a rule preset, replacing one with the same name (in its place in the list).
+pub fn put_rule(rules: &mut Vec<RulePreset>, p: RulePreset) {
+    match rules.iter().position(|q| q.name.eq_ignore_ascii_case(&p.name)) {
+        Some(i) => rules[i] = p,
+        None => rules.push(p),
+    }
+}
+
+/// Asked for from a rule's Save button or a preset tile; carried out by the app once the form is
+/// drawn (see [`take_rule_act`]).
+#[derive(Clone, Debug)]
+pub enum RuleAct {
+    Save(RulePreset),
+    Delete(String),
+}
+
+fn rule_act_id() -> egui::Id {
+    egui::Id::new("rule-preset-act")
+}
+
+pub fn ask_rule_act(ctx: &egui::Context, act: RuleAct) {
+    ctx.data_mut(|d| d.insert_temp(rule_act_id(), Some(act)));
+}
+
+pub fn take_rule_act(ctx: &egui::Context) -> Option<RuleAct> {
+    ctx.data_mut(|d| d.remove_temp::<Option<RuleAct>>(rule_act_id())).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rule_preset_goes_back_on_any_card() {
+        let s = strategy::parse("Snorlax:\n  off when in_ko_range(Body Slam) and my.hp% < 50: Rest\n  Return\n").unwrap();
+        let p = RulePreset::new(" rest ", &s.sections[0].interrupts[0]);
+        assert_eq!(p.name, "rest");
+        assert!(p.rule.starts_with("when "));
+        let int = p.interrupt().unwrap();
+        assert!(!int.off);
+        assert_eq!(int.action.name, "Rest");
+        assert_eq!(int.cond, s.sections[0].interrupts[0].cond);
+    }
+
+    #[test]
+    fn rule_presets_are_kept_between_launches() {
+        prefs::use_temp_dir();
+        let s = strategy::parse("Pikachu:\n  when my.hp% < 30: Rest\n  Return\n").unwrap();
+        let mine = vec![RulePreset::new("heal", &s.sections[0].interrupts[0])];
+        save_rules(&mine).unwrap();
+        assert!(load_rules().iter().any(|p| p.name == "heal" && p.rule == mine[0].rule));
+    }
 
     #[test]
     fn a_preset_goes_back_on_any_card() {

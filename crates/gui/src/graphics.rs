@@ -240,6 +240,10 @@ pub struct Comparison {
     pub rows: Vec<Row>,
     /// The row that is better than every other beyond chance, if one is.
     pub winner: Option<usize>,
+    /// Across levels: the win rate aimed for (0-1); the first level to reach it is picked out.
+    pub target: Option<f64>,
+    /// The win rate axis always 0-100% (to line graphics up side by side), else zoomed to the data.
+    pub full_axis: bool,
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -657,13 +661,20 @@ fn page(ui: &mut Ui, h: Header, body: impl FnOnce(&mut Ui)) {
     rule(ui, left, right, c.top() + RULE_Y);
     if !h.note.is_empty() {
         rule(ui, left, right, c.bottom() - FOOTER_RULE);
-        let g = fit(ui, &h.note, reg(pt(13.5)), theme::MUTED, right - left);
+        // A size or two smaller before it is cut short.
+        let size = [13.5, 12.5, 11.5].into_iter().find(|&s| ui.fonts_mut(|f| f.layout_no_wrap(h.note.clone(), reg(pt(s)), theme::MUTED).size().x) <= right - left).unwrap_or(11.5);
+        let g = fit(ui, &h.note, reg(pt(size)), theme::MUTED, right - left);
         put(ui, left, c.bottom() - NOTE_BASE, Align::Min, g, 0.0);
     }
     let room = Rect::from_min_max(pos2(left, c.top() + BODY_TOP), pos2(right, c.bottom() - BODY_BOTTOM));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(c);
     body(&mut child);
+}
+
+/// 50.0 -> "50", 62.5 -> "62.5".
+fn trim_pct(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 { format!("{:.0}", v) } else { format!("{:.1}", v) }
 }
 
 /// " · " between the parts that aren't empty.
@@ -1221,6 +1232,27 @@ fn histogram(ui: &Ui, r: Rect, buckets: &[(String, u64)], colour: Color32) {
     ui.painter().line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0, Color32::from_white_alpha((0.22 * 255.0) as u8)));
 }
 
+/// A variant's row in the ranking at most, and the axis under the rows.
+const RANK_ROW_H: f32 = 96.0;
+const RANK_AXIS_H: f32 = 36.0;
+
+/// The ranking graphic's size: as tall as its rows need, up to the full 1080.
+pub fn ranking_size(c: &Comparison) -> egui::Vec2 {
+    let n = c.rows.len().max(1) as f32;
+    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + RANK_AXIS_H + n * RANK_ROW_H;
+    vec2(SIZE.x, snap(h.min(SIZE.y)))
+}
+
+/// The top of a win rate axis (0-1): 1, or the next 10% over the highest value (with room for
+/// its label).
+fn axis_top(full: bool, values: impl Iterator<Item = f64>) -> f64 {
+    if full {
+        return 1.0;
+    }
+    let top = values.fold(0.1, f64::max);
+    (((top * 1.08) * 10.0).ceil() / 10.0).min(1.0)
+}
+
 /// A comparison of the battle's variants: ranked by win rate, gold, silver and bronze for the top
 /// three, each a bar on a 0-100% axis with its interval and its gap to the best; the clear
 /// winner's bar green, as the win rate chart picks out its best.
@@ -1243,22 +1275,29 @@ pub fn ranking(ui: &mut Ui, c: &Comparison) {
     page(ui, header, |ui| {
         let room = ui.max_rect();
         let p = ui.painter().clone();
-        let axis_h = 26.0;
+        let axis_h = RANK_AXIS_H;
         let n = order.len().max(1);
-        let rh = ((room.height() - axis_h) / n as f32).min(96.0);
+        let rh = ((room.height() - axis_h) / n as f32).min(RANK_ROW_H);
         let name_w = 330.0;
         let note_w = 170.0;
         let track_l = room.left() + 54.0 + name_w;
         let track_r = room.right() - note_w - 76.0;
-        let x = |v: f64| track_l + (track_r - track_l) * v as f32;
+        // The axis: 0-100%, or zoomed to the next 10% over the highest interval.
+        let hi = axis_top(c.full_axis, c.rows.iter().filter(|r| r.error.is_none()).map(|r| r.ci_high.max(r.win_rate)));
+        let x = |v: f64| track_l + (track_r - track_l) * (v / hi).min(1.0) as f32;
         let rows_bottom = room.top() + rh * n as f32;
-        // The grid at every 20%, labelled along the foot, and even odds dashed.
-        for q in 0..=5 {
-            let v = q as f64 / 5.0;
+        // The grid every 20% (10% on a short axis), labelled along the foot, and even odds dashed.
+        let step = if hi > 0.6 + 1e-9 { 0.2 } else { 0.1 };
+        let mut q = 0;
+        while q as f64 * step <= hi + 1e-9 {
+            let v = q as f64 * step;
             p.line_segment([pos2(x(v), room.top()), pos2(x(v), rows_bottom)], Stroke::new(pt(0.9), Color32::from_white_alpha((GRID * 255.0) as u8)));
-            text(ui, x(v), rows_bottom + 18.0, Align::Center, format!("{}%", q * 20), reg(pt(12.0)), theme::MUTED);
+            text(ui, x(v), rows_bottom + 18.0, Align::Center, format!("{:.0}%", v * 100.0), reg(pt(12.0)), theme::MUTED);
+            q += 1;
         }
-        dashed(ui, pos2(x(0.5), room.top()), pos2(x(0.5), rows_bottom));
+        if hi >= 0.5 {
+            dashed(ui, pos2(x(0.5), room.top()), pos2(x(0.5), rows_bottom));
+        }
         for (k, &i) in order.iter().enumerate() {
             let row = &c.rows[i];
             let r = Rect::from_min_size(pos2(room.left(), room.top() + k as f32 * rh), vec2(room.width(), rh - 6.0));
@@ -1312,9 +1351,55 @@ pub fn ranking(ui: &mut Ui, c: &Comparison) {
 pub fn levels(ui: &mut Ui, c: &Comparison) {
     // "L65" -> "Lv 65", as the reference labels its levels.
     let labels: Vec<String> = c.rows.iter().map(|r| r.name.strip_prefix('L').filter(|n| !n.is_empty() && n.chars().all(|ch| ch.is_ascii_digit())).map(|n| format!("Lv {n}")).unwrap_or_else(|| r.name.clone())).collect();
-    let ok = |r: &Row| r.error.is_none() && r.battles > 0;
-    let best = c.rows.iter().enumerate().filter(|(_, r)| ok(r)).max_by(|(ia, a), (ib, b)| a.win_rate.total_cmp(&b.win_rate).then(ib.cmp(ia))).map(|(i, _)| i);
     let all_levels = labels.iter().all(|l| l.starts_with("Lv "));
+    let axis = Axis { title: "Win Rate by Level", prefix: "Lv ", suffix: "", each: if all_levels { "at each level" } else { "each" }, short: all_levels, by_value: true };
+    columns_by(ui, c, labels, &axis);
+}
+
+/// One strategy across one stat's EVs: [`levels`]'s chart, a column for each EV value. Each row's
+/// name is its value ("252"); `stat` names the stat ("Atk"), `unit` what is counted ("EVs", "stat
+/// exp"). In steps of 4 the values are labelled by value (0, 20, 40, ...); stat experience's are
+/// uneven, so every k-th column is.
+pub fn evs(ui: &mut Ui, c: &Comparison, stat: &str, unit: &str, even_steps: bool) {
+    let labels: Vec<String> = c.rows.iter().map(|r| r.name.clone()).collect();
+    let title = format!("Win Rate by {stat} {}", if unit == "EVs" { "EVs".to_string() } else { title_case(unit) });
+    let suffix = format!(" {stat} {unit}");
+    let axis = Axis { title: &title, prefix: "", suffix: &suffix, each: "at each value", short: true, by_value: even_steps };
+    columns_by(ui, c, labels, &axis);
+}
+
+/// "stat exp" -> "Stat Exp"
+fn title_case(s: &str) -> String {
+    s.split(' ').map(|w| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// What a column chart's columns are: levels, or a stat's EVs.
+struct Axis<'a> {
+    title: &'a str,
+    /// On each label, before its number: "Lv ", or nothing.
+    prefix: &'a str,
+    /// After a label in the headline: " Atk EVs", or nothing.
+    suffix: &'a str,
+    /// After the battles in the note: "at each level".
+    each: &'a str,
+    /// The labels are numbers after `prefix` (many columns: just the numbers under them).
+    short: bool,
+    /// Every k-th label by its number (else by its place).
+    by_value: bool,
+}
+
+fn columns_by(ui: &mut Ui, c: &Comparison, labels: Vec<String>, axis: &Axis) {
+    let ok = |r: &Row| r.error.is_none() && r.battles > 0;
+    let highest = c.rows.iter().enumerate().filter(|(_, r)| ok(r)).max_by(|(ia, a), (ib, b)| a.win_rate.total_cmp(&b.win_rate).then(ib.cmp(ia))).map(|(i, _)| i);
+    // With a target, the first level to reach it is the one picked out (none if none does);
+    // without, the highest.
+    let best = match c.target {
+        Some(t) => c.rows.iter().position(|r| ok(r) && r.win_rate >= t - 1e-9),
+        None => highest,
+    };
+    // Where the dashed line goes: the target, else even odds.
+    let line = c.target.unwrap_or(0.5) * 100.0;
+    let line_label = format!("{}%", trim_pct(line));
     let mut counts: Vec<u64> = c.rows.iter().filter(|r| ok(r)).map(|r| r.battles).collect();
     counts.sort_unstable();
     counts.dedup();
@@ -1323,11 +1408,19 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
         [n] => crate::library::group(n),
         [lo, .., hi] => format!("{}–{}", crate::library::group(lo), crate::library::group(hi)),
     };
-    let note = if each.is_empty() { "lines show the 95% confidence interval".to_string() } else { format!("{each} battles {} · lines show the 95% confidence interval", if all_levels { "at each level" } else { "each" }) };
+    let target_note = c.target.map(|_| format!("Target win rate: {line_label}")).unwrap_or_default();
+    let each_note = if each.is_empty() { String::new() } else { format!("{each} battles {}", axis.each) };
+    let note = joined([&target_note, &each_note, "lines show the 95% confidence interval"]);
+    let headline = match (c.target, best, highest) {
+        (Some(_), Some(i), _) => Some((format!("Target {line_label} reached at {}{}", labels[i], axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        (Some(_), None, Some(h)) => Some((format!("Target {line_label} not reached · best {}{}", labels[h], axis.suffix), format!("{:.0}%", c.rows[h].win_rate * 100.0), theme::BAD)),
+        (None, Some(i), _) => Some((format!("Best win rate · {}{}", labels[i], axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        _ => None,
+    };
     let header = Header {
-        title: "Win Rate by Level",
+        title: axis.title,
         kicker: c.battle.clone(),
-        headline: best.map(|i| (format!("Best win rate · {}", labels[i]), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        headline,
         hero: c.species.clone(),
         note,
     };
@@ -1337,13 +1430,14 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
         let m = c.rows.len().max(1);
         // The axis: to the next 10% over the highest interval (with room for the labels), at
         // most 100%; ticks every 20% (10% when it stops at 60% or under).
-        let top = c.rows.iter().filter(|r| ok(r)).map(|r| r.ci_high.max(r.win_rate) * 100.0).fold(10.0, f64::max);
-        let hi = (((top * 1.08) / 10.0).ceil() * 10.0).min(100.0);
+        // The target's line always on it. Or 0-100% when asked for, to line graphics up.
+        let top = c.rows.iter().filter(|r| ok(r)).map(|r| r.ci_high.max(r.win_rate) * 100.0).fold(10.0, f64::max).max(line);
+        let hi = if c.full_axis { 100.0 } else { (((top * 1.08) / 10.0).ceil() * 10.0).min(100.0) };
         let step = if hi > 60.0 { 20 } else { 10 };
         let tick = reg(pt(12.0));
         let tick_w = ui.fonts_mut(|f| f.layout_no_wrap("100%".into(), tick.clone(), theme::MUTED).size().x);
         let tick_h = ui.fonts_mut(|f| f.row_height(&tick));
-        let even_w = if hi > 50.0 { ui.fonts_mut(|f| f.layout_no_wrap("50%".into(), theme::bold(pt(11.0)), theme::MUTED).size().x) + pt(8.0) } else { 0.0 };
+        let even_w = if hi >= line { ui.fonts_mut(|f| f.layout_no_wrap(line_label.clone(), theme::bold(pt(11.0)), theme::MUTED).size().x) + pt(8.0) } else { 0.0 };
         // egui's line of text has more room over the letters than matplotlib's: `lead` of it.
         let lead = pt(3.4);
         let plot = Rect::from_min_max(pos2(body.left() + tick_w + pt(8.0), body.top() + tick_h / 2.0 - lead / 2.0), pos2(body.right() - even_w, body.bottom() - tick_h - pt(8.0) + lead));
@@ -1356,20 +1450,20 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
             p.text(pos2(plot.left() - pt(8.0), y(v as f64)), Align2::RIGHT_CENTER, format!("{v}%"), tick.clone(), theme::MUTED);
             v += step;
         }
-        if hi > 50.0 {
-            dashed(ui, pos2(plot.left(), y(50.0)), pos2(plot.right(), y(50.0)));
-            p.text(pos2(plot.right() + pt(8.0), y(50.0)), Align2::LEFT_CENTER, "50%", theme::bold(pt(11.0)), theme::MUTED);
+        if hi >= line {
+            dashed(ui, pos2(plot.left(), y(line)), pos2(plot.right(), y(line)));
+            p.text(pos2(plot.right() + pt(8.0), y(line)), Align2::LEFT_CENTER, line_label.clone(), theme::bold(pt(11.0)), theme::MUTED);
         }
         let pitch = plot.width() / (m as f32 + 0.2);
         let width = pitch * 0.56;
         // Many levels: just the numbers under the columns so they stay level (the title says they're levels).
-        let short = m > 14 && all_levels;
-        let names: Vec<String> = labels.iter().map(|l| if short { l.trim_start_matches("Lv ").to_string() } else { l.clone() }).collect();
+        let short = m > 14 && axis.short;
+        let names: Vec<String> = labels.iter().map(|l| if short { l.trim_start_matches(axis.prefix).to_string() } else { l.clone() }).collect();
         // Under the columns, every level while they fit side by side, else every 2nd, 5th or
         // 10th (by level number when they are levels), the best always.
         // (A size smaller first, so every level keeps its number a while longer.)
         let gap = pt(2.0);
-        let numbered = |j: usize| if short { labels[j].trim_start_matches("Lv ").parse::<usize>().unwrap_or(j) } else { j };
+        let numbered = |j: usize| if short && axis.by_value { labels[j].trim_start_matches(axis.prefix).parse::<usize>().unwrap_or(j) } else { j };
         // Every k-th fits when each pair of neighbours shown does (only "100" is wide).
         let fits_every = |k: usize, size: f32| {
             let w: Vec<(usize, f32)> = (0..m).filter(|&j| numbered(j) % k == 0).map(|j| (j, ui.fonts_mut(|f| f.layout_no_wrap(names[j].clone(), reg(pt(size)), theme::MUTED).size().x))).collect();
@@ -1397,11 +1491,11 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
         let value = |r: &Row| label_of(r.win_rate, style);
         let rate = |j: usize| c.rows[j].win_rate;
         let shown: Vec<usize> = (0..m).filter(|&j| c.rows.get(j).is_some_and(ok)).collect();
-        let crossing = shown.iter().copied().find(|&j| rate(j) >= 0.5);
+        let crossing = shown.iter().copied().find(|&j| rate(j) * 100.0 >= line - 1e-7);
         let mut order: Vec<(u8, usize)> = (0..shown.len())
             .map(|k| {
                 let j = shown[k];
-                let rank = if Some(j) == best { 0 } else if Some(j) == crossing { 1 } else if k == 0 || k + 1 == shown.len() { 2 } else { 3 };
+                let rank = if Some(j) == best.or(highest) { 0 } else if Some(j) == crossing { 1 } else if k == 0 || k + 1 == shown.len() { 2 } else { 3 };
                 (rank, j)
             })
             .collect();
@@ -1419,7 +1513,7 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
                 let touches = placed.iter().any(|o| o.expand(gap / 2.0).intersects(rect.expand(gap / 2.0 - 0.01)));
                 let covers = columns.iter().any(|&(k, col)| k != j && col.intersects(rect));
                 // The best's always goes on (it is placed first); a raised one stays under the rule.
-                if Some(j) == best || (!touches && !covers && rect.top() >= plot.top() - value_h * 2.2) {
+                if Some(j) == best.or(highest) || (!touches && !covers && rect.top() >= plot.top() - value_h * 2.2) {
                     placed.push(rect);
                     labelled[j] = Some(bottom);
                     break;
@@ -1432,7 +1526,7 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
             let level_w = |k: usize| ui.fonts_mut(|f| f.layout_no_wrap(names[k].clone(), level_font.clone(), theme::MUTED).size().x);
             let clear = best.is_none_or(|b| b == j || (x(b as f32) - cx).abs() >= (level_w(b) + level_w(j)) / 2.0 + gap);
             if (numbered(j) % every == 0 && clear) || Some(j) == best {
-                let colour = if Some(j) == best && every > 1 { theme::GOOD } else { theme::MUTED };
+                let colour = if Some(j) == best && (every > 1 || c.target.is_some()) { theme::GOOD } else { theme::MUTED };
                 p.text(pos2(cx, plot.bottom() + pt(8.0) - lead), Align2::CENTER_TOP, names[j].clone(), level_font.clone(), colour);
             }
             if !ok(row) {
@@ -1562,7 +1656,10 @@ pub fn words(e: &Expr) -> String {
     match e {
         Expr::Or(a, b) => format!("{} or {}", words(a), words(b)),
         Expr::And(a, b) => format!("{} and {}", words(a), words(b)),
-        Expr::Not(a) => format!("not {}", words(a)),
+        Expr::Not(a) => match &**a {
+            Expr::FoeAlive(t) => format!("foe {t} fainted"),
+            a => format!("not {}", words(a)),
+        },
         Expr::Cmp(a, op, b) => {
             let pct = |q: &Quantity| matches!(q, Quantity::HpPercent(_));
             let stage = |q: &Quantity| matches!(q, Quantity::Stage(..));
@@ -1626,6 +1723,9 @@ pub fn words(e: &Expr) -> String {
         }
         Expr::Outspeeds(Who::Me) => "I outspeed".into(),
         Expr::Outspeeds(Who::Foe) => "foe outspeeds me".into(),
+        Expr::FoeIs(t) => format!("foe out is {t}"),
+        Expr::FoeAlive(t) => format!("foe {t} alive"),
+        Expr::FoeJustIn => "foe just came in".into(),
         Expr::Const(true) => "always".into(),
         Expr::Const(false) => "never".into(),
     }
@@ -1704,7 +1804,7 @@ mod tests {
                 error: None,
             })
             .collect();
-        Comparison { battle: "Nidoking L65 vs Champion Blue".into(), species: Some("Nidoking".into()), settings: "1,000 battles each · native · seed 1".into(), verdict: "Earthquake first is better than every other beyond chance.".into(), rows, winner: Some(0) }
+        Comparison { battle: "Nidoking L65 vs Champion Blue".into(), species: Some("Nidoking".into()), settings: "1,000 battles each · native · seed 1".into(), verdict: "Earthquake first is better than every other beyond chance.".into(), rows, winner: Some(0), target: None, full_axis: false }
     }
 
     /// Every graphic, drawn from sample data, as PNGs in `SNAPSHOT_DIR`: run with
@@ -1762,10 +1862,28 @@ mod tests {
         };
         save(&out.join("g4-results.png"), |ui| results(ui, &r)).unwrap();
         let c = sample_comparison(&[("Earthquake first", 0.912), ("Thunderbolt lead", 0.873), ("Ice Beam spam", 0.841), ("Body Slam para", 0.802)]);
-        save(&out.join("g5-variants.png"), |ui| ranking(ui, &c)).unwrap();
+        save_sized(&out.join("g5-variants.png"), ranking_size(&c), |ui| ranking(ui, &c)).unwrap();
+        // Two variants, low win rates, a long footer: a short graphic, a zoomed axis, the note fits.
+        let mut two = sample_comparison(&[("IB, TB, EQ, Sub", 0.35), ("Roar", 0.199)]);
+        two.verdict = "IB, TB, EQ, Sub is the best: clearly better than every other variant (95%).".into();
+        two.settings = "10,000 battles each · native · seed 1".into();
+        save_sized(&out.join("g5-variants-two.png"), ranking_size(&two), |ui| ranking(ui, &two)).unwrap();
+        two.full_axis = true;
+        save_sized(&out.join("g5-variants-two-full.png"), ranking_size(&two), |ui| ranking(ui, &two)).unwrap();
         let mut l = sample_comparison(&[("L60", 0.42), ("L61", 0.51), ("L62", 0.58), ("L63", 0.66), ("L64", 0.71), ("L65", 0.87), ("L66", 0.89), ("L67", 0.89), ("L68", 0.92), ("L69", 0.91), ("L70", 0.93)]);
         l.winner = None;
         save(&out.join("g6-levels.png"), |ui| levels(ui, &l)).unwrap();
+        // A target: the first level to reach it in green, the line at it.
+        l.target = Some(0.85);
+        l.battle = "IB, TB, EQ, Sub · Nidoking Lv 60–70 vs Champion Blue".into();
+        save(&out.join("g6-levels-target.png"), |ui| levels(ui, &l)).unwrap();
+        l.target = Some(0.95);
+        save(&out.join("g6-levels-target-missed.png"), |ui| levels(ui, &l)).unwrap();
+        let mut low = sample_comparison(&[("L70", 0.05), ("L71", 0.09), ("L72", 0.14), ("L73", 0.22), ("L74", 0.28)]);
+        (low.winner, low.target) = (None, Some(0.25));
+        save(&out.join("g6-levels-low.png"), |ui| levels(ui, &low)).unwrap();
+        low.full_axis = true;
+        save(&out.join("g6-levels-low-full.png"), |ui| levels(ui, &low)).unwrap();
         // Lv 60 to 100, as many as a level test can hold: the labels must not crowd.
         let rates = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.001, 0.017, 0.025, 0.045, 0.052, 0.057, 0.313, 0.687, 0.705, 0.712, 0.731, 0.774, 0.792, 0.824, 0.831, 0.849, 0.875, 0.91, 0.914, 0.926, 0.938, 0.947, 0.96, 0.968, 0.932, 0.926, 0.926, 0.926, 0.926, 0.926, 0.926, 0.915, 0.915, 0.914];
         let names: Vec<String> = (60..=100).map(|n| format!("L{n}")).collect();

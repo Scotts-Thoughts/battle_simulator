@@ -480,10 +480,31 @@ pub enum Expr {
     /// priority, by the game's own turn-order rule (Quick Claw's random chance aside). A speed
     /// tie, which the game settles at random, counts for neither.
     Outspeeds(Who),
+    /// `foe.is(Pidgeot)` / `foe.is(#3)`: the enemy mon out now is that one.
+    FoeIs(Target),
+    /// `alive(Pidgeot)` / `alive(#3)`: that enemy mon still has HP left, out or in the party (for
+    /// a species the trainer has twice, either one). `fainted(Pidgeot)` is `not alive(Pidgeot)`.
+    FoeAlive(Target),
+    /// `foe.just_in`: the enemy mon out has just come in (sent out, or dragged out by Roar or
+    /// Whirlwind): this is the first move I choose against it.
+    FoeJustIn,
     Const(bool),
 }
 
 impl Expr {
+    /// Visit every enemy mon named in the condition (for validation).
+    pub fn foes(&self, f: &mut dyn FnMut(&Target)) {
+        match self {
+            Expr::Or(a, b) | Expr::And(a, b) => {
+                a.foes(f);
+                b.foes(f);
+            }
+            Expr::Not(a) => a.foes(f),
+            Expr::FoeIs(t) | Expr::FoeAlive(t) => f(t),
+            _ => {}
+        }
+    }
+
     /// Visit every move reference (for validation).
     pub fn moves_mut(&mut self, f: &mut dyn FnMut(&mut MoveRef, MoveUse)) {
         match self {

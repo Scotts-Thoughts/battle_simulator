@@ -316,6 +316,15 @@ pub fn build(rom: &RomData, m: &NewMon, personality: u32, codec: Codec) -> Vec<u
     out
 }
 
+/// Give a Pokémon a new personality, in place: its blocks re-ordered and both parts encrypted for
+/// it as the game stores them. Choose one that keeps the gender (the low byte), as
+/// `gen3::mon::personality_with_nature` does; the ability is stored on its own.
+pub fn set_personality(bytes: &mut [u8], codec: Codec, personality: u32) {
+    let (blocks, ext) = Mon::plain_parts(bytes, codec);
+    bytes[0..4].copy_from_slice(&personality.to_le_bytes());
+    store(bytes, codec, &blocks, ext);
+}
+
 /// What [`rewrite`] changes in a Pokémon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonEdit {
@@ -444,6 +453,21 @@ mod tests {
             set_species(&mut bytes, codec, &rom, 25, 9_000, nick);
             let m = Mon::read(&bytes, codec);
             assert_eq!((m.species, m.exp, m.moves, m.ivs, m.level, m.hp), (25, 9_000, before.moves, before.ivs, before.level, before.hp), "{codec:?} {pid:#x}");
+            let (blocks, _) = Mon::plain_parts(&bytes, codec);
+            assert_eq!(checksum(&blocks), u16::from_le_bytes([bytes[6], bytes[7]]));
+        }
+    }
+
+    #[test]
+    fn a_new_personality_reads_back() {
+        for (codec, pid) in [(Codec::Plain, 0x1234_5678), (Codec::Encrypted, 0x1234_5678), (Codec::Encrypted, 0x0002_6000)] {
+            let mut bytes = sample(codec, pid);
+            let before = Mon::read(&bytes, codec);
+            let p = (pid & 0xFFFF_FF00) + 0x0001_2300 + (pid & 0xFF);
+            set_personality(&mut bytes, codec, p);
+            let m = Mon::read(&bytes, codec);
+            assert_eq!(m.personality, p);
+            assert_eq!(Mon { personality: pid, ..m }, before, "{codec:?} {pid:#x}");
             let (blocks, _) = Mon::plain_parts(&bytes, codec);
             assert_eq!(checksum(&blocks), u16::from_le_bytes([bytes[6], bytes[7]]));
         }

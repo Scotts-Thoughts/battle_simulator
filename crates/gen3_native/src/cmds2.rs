@@ -45,10 +45,14 @@ impl<'e> Battle<'e> {
     }
 
     /// `*ptr` for a `const u16 *` operand of `playanimation` (the scripts pass `NULL` when the
-    /// animation takes no argument, and the game then reads the BIOS's open bus).
-    fn c2_read_arg16(&self, ptr: u32, what: &str) -> u16 {
+    /// animation takes no argument, e.g. `BattleScript_SubstituteFade`, and the game then reads
+    /// the BIOS's open bus). The native memory has no BIOS: such a read gives 0. The value only
+    /// reaches `gBattleBufferA` and the animation data's `animArg` (display state, masked by the
+    /// check); the one animation whose argument is battle state, the Castform change, always
+    /// passes a real pointer.
+    fn c2_read_arg16(&self, ptr: u32, _what: &str) -> u16 {
         if ptr < 0x0200_0000 {
-            self.unsupported(format!("{what} reads its argument from {ptr:08X} (the BIOS's open bus, not modelled)"));
+            return 0;
         }
         self.r16(ptr)
     }

@@ -298,6 +298,24 @@ fn check_expr(
     error: &mut dyn FnMut(usize, String),
 ) {
     let generation = info.generation();
+    // `foe.is(...)`, `alive(...)`: a mon the trainer has.
+    e.foes(&mut |t| {
+        let party = info.foe_party();
+        let names = || party.iter().map(|(s, _)| species_label(info, *s)).collect::<Vec<_>>().join(", ");
+        match t {
+            Target::Species(name) => match info.species_id(name) {
+                None => error(line, format!("`{name}` is not a Pokémon")),
+                Some(id) if !party.is_empty() && !party.iter().any(|(s, _)| *s == id) => {
+                    error(line, format!("the trainer has no {name} (their party: {})", names()))
+                }
+                Some(_) => {}
+            },
+            Target::Slot(n) if !party.is_empty() && (*n as usize) > party.len() => {
+                error(line, format!("the trainer has only {} Pokémon, so there is no #{n}", party.len()))
+            }
+            _ => {}
+        }
+    });
     e.moves_mut(&mut |m, usage| {
         let Some(id) = info.move_id(&m.name) else {
             error(line, format!("`{}` is not a move", m.name));
@@ -397,6 +415,16 @@ mod tests {
         assert!(p.len() == 1 && !p[0].warning && p[0].message.contains("learns it at level 26"), "{p:?}");
         // With a slot free, the game learns it without asking.
         assert_eq!(check("Rattata: Agility, Swift\n", 1, &[84, 45, 0, 0]), vec![]);
+    }
+
+    #[test]
+    fn enemy_mons_named_in_conditions_are_checked() {
+        let full = [84, 45, 86, 98];
+        assert_eq!(check("Rattata:\n  when foe.is(Rattata) and alive(#1): Growl\n  Thunder Shock\n", 1, &full), vec![]);
+        let p = check("Rattata:\n  when alive(Pidgey): Growl\n  Thunder Shock\n", 1, &full);
+        assert!(p.len() == 1 && p[0].message.contains("not a Pokémon"), "{p:?}");
+        let p = check("Rattata: Thunder Shock until foe.is(#2)\n", 1, &full);
+        assert!(p.len() == 1 && p[0].message.contains("no #2"), "{p:?}");
     }
 
     #[test]

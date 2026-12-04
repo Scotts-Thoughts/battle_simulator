@@ -1,5 +1,6 @@
 //! `battlesim-gui`: the desktop app. `battlesim-gui watch ...` opens straight into watching one
-//! run (what `battlesim replay --watch` starts).
+//! run (what `battlesim replay --watch` starts). `battlesim-gui <file>` opens a file as if it were
+//! dropped on the window: double-clicking a `.battlesim` bundle starts it that way (`file_assoc`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -8,6 +9,7 @@ mod bundle;
 mod charts;
 mod compare;
 mod export;
+mod file_assoc;
 mod form;
 mod graphics;
 mod issues;
@@ -109,12 +111,20 @@ fn launch(args: &[String], renderer: eframe::Renderer, backends: wgpu::Backends)
     }
     let state = arg(args, "--state").map(PathBuf::from);
     let strategy = arg(args, "--strategy").map(PathBuf::from);
+    // A file to open (Windows passes the double-clicked one): the first argument that isn't an
+    // option or an option's value.
+    let open = args.get(1).filter(|a| !a.starts_with('-')).map(PathBuf::from);
+    file_assoc::register_if_missing();
     eframe::run_native(
         "Battle Simulator",
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::App::with_files(paths, state, strategy)))
+            let mut app = app::App::with_files(paths, state, strategy);
+            if let Some(p) = open {
+                app.open_file(p);
+            }
+            Ok(Box::new(app))
         }),
     )
 }

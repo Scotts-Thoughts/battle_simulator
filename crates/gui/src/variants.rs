@@ -96,6 +96,12 @@ pub struct Comparison {
     pub winner: Option<u64>,
     /// One line: who won, or why nobody did.
     pub verdict: String,
+    /// A test across levels or EVs: the strategy (variant) it tested.
+    pub subject: String,
+    /// A test across EVs: the stat whose EVs (stat experience) it tested, as its short name
+    /// ("Atk", "Spc").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stat: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -132,6 +138,9 @@ pub struct VariantSet {
     pub comparison: Option<Comparison>,
     /// The last test across levels (each row's id is its level).
     pub levels: Option<Comparison>,
+    /// The last test across EVs (each row's id is the stat's EVs, or stat experience).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evs: Option<Comparison>,
     #[serde(skip)]
     pub file: PathBuf,
 }

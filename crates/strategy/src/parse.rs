@@ -407,6 +407,16 @@ fn tokenize(s: &str, n: usize) -> Result<Vec<Tok>, ParseError> {
             ',' => out.push(Tok::Comma),
             '.' => out.push(Tok::Dot),
             '%' => out.push(Tok::Percent),
+            // `#3`: an enemy party slot.
+            '#' if cs.get(i + 1).is_some_and(|d| d.is_ascii_digit()) => {
+                let mut j = i + 1;
+                while j < cs.len() && cs[j].is_ascii_digit() {
+                    j += 1;
+                }
+                out.push(Tok::Word(cs[i..j].iter().collect()));
+                i = j;
+                continue;
+            }
             '"' | '\'' => {
                 let end = cs[i + 1..].iter().position(|&d| d == c).map(|p| p + i + 1);
                 let Some(end) = end else { return err(n, "unclosed quote") };
@@ -594,6 +604,25 @@ impl P<'_> {
         Ok(words.join(" ").replace(" . ", ".").replace(" .", "."))
     }
 
+    /// `(Pidgeot)` / `(#3)`: one enemy mon, by species or party slot.
+    fn foe_arg(&mut self, what: &str) -> Result<Target, ParseError> {
+        let args = self.call_args()?;
+        if args.len() != 1 {
+            return self.fail(format!("`{what}` takes one Pokémon: a species, or a party slot like #3"));
+        }
+        let a = args[0].trim();
+        if let Some(n) = a.strip_prefix('#') {
+            return match n.trim().parse::<u8>() {
+                Ok(s) if (1..=6).contains(&s) => Ok(Target::Slot(s)),
+                _ => self.fail(format!("`{a}` is not a party slot (#1 to #6)")),
+            };
+        }
+        if a.eq_ignore_ascii_case("default") || a.eq_ignore_ascii_case("any") {
+            return self.fail(format!("`{what}` needs a Pokémon: a species, or a party slot like #3"));
+        }
+        Ok(Target::Species(a.to_string()))
+    }
+
     fn call_args(&mut self) -> Result<Vec<String>, ParseError> {
         if self.next() != Some(Tok::LParen) {
             return self.fail("expected `(`");
@@ -647,6 +676,11 @@ impl P<'_> {
             "weather" => return Ok(Term::Weather(())),
             "weather_turns" => return Ok(Term::Quantity(Quantity::WeatherTurns)),
             "outspeeds" | "outspeed" => return Ok(Term::Bool(Expr::Outspeeds(Who::Me))),
+            "alive" | "fainted" => {
+                let target = self.foe_arg(&lw)?;
+                let alive = Expr::FoeAlive(target);
+                return Ok(Term::Bool(if lw == "alive" { alive } else { Expr::Not(Box::new(alive)) }));
+            }
             "in_ko_range" | "can_ko" | "always_kos" => {
                 let args = self.call_args()?;
                 let (mut crit, mut chance) = (false, None);
@@ -704,6 +738,8 @@ impl P<'_> {
             "status" => Term::Status(who),
             "last_move" => Term::LastMove(who),
             "outspeeds" | "outspeed" => Term::Bool(Expr::Outspeeds(who)),
+            "is" if who == Who::Foe => Term::Bool(Expr::FoeIs(self.foe_arg("foe.is")?)),
+            "just_in" | "just_sent_out" | "new" if who == Who::Foe => Term::Bool(Expr::FoeJustIn),
             "pp" => {
                 let args = self.call_args()?;
                 if args.len() != 1 {
@@ -908,6 +944,17 @@ Blastoise: Return
             Expr::CanKo { mv: MoveRef::new("Body Slam"), crit: true, chance: 75 }
         );
         assert_eq!(parse_expr("outspeeds", 1).unwrap(), Expr::Outspeeds(Who::Me));
+        let pidgeot = || Target::Species("Pidgeot".into());
+        assert_eq!(parse_expr("foe.is(Pidgeot)", 1).unwrap(), Expr::FoeIs(pidgeot()));
+        assert_eq!(parse_expr("foe.is(#3)", 1).unwrap(), Expr::FoeIs(Target::Slot(3)));
+        assert_eq!(parse_expr("alive(Pidgeot)", 1).unwrap(), Expr::FoeAlive(pidgeot()));
+        assert_eq!(parse_expr("fainted(#2)", 1).unwrap(), Expr::Not(Box::new(Expr::FoeAlive(Target::Slot(2)))));
+        assert_eq!(parse_expr("enemy.just_sent_out", 1).unwrap(), Expr::FoeJustIn);
+        assert!(parse_expr("my.is(Pidgeot)", 1).is_err() && parse_expr("alive(#7)", 1).is_err() && parse_expr("alive(default)", 1).is_err());
+        // Printed back the same way.
+        for t in ["foe.is(Pidgeot)", "alive(#3)", "not alive(\"Mr. Mime\")", "foe.just_in and foes_left > 1"] {
+            assert_eq!(parse_expr(t, 1).unwrap().to_string(), t);
+        }
         assert_eq!(parse_expr("my.outspeed", 1).unwrap(), Expr::Outspeeds(Who::Me));
         assert_eq!(parse_expr("not foe.outspeeds", 1).unwrap(), Expr::Not(Box::new(Expr::Outspeeds(Who::Foe))));
         assert_eq!(parse_expr("always_kos(Return)", 1).unwrap(), Expr::CanKo { mv: MoveRef::new("Return"), crit: false, chance: 100 });

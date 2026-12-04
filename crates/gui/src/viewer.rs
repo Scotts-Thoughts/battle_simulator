@@ -196,8 +196,6 @@ impl Player<'_> {
         if f.inputs.is_empty() && f.turn_starts.is_empty() && f.record.is_none() && f.done == self.done {
             return;
         }
-        // Within a second of the frontier: the last frames can arrive along with `done`.
-        let caught_up = self.pos + FRAME_RATE as u64 >= self.n();
         let finished = f.done && !self.done;
         self.inputs.append(&mut f.inputs);
         self.checkpoints.append(&mut f.checkpoints);
@@ -205,9 +203,11 @@ impl Player<'_> {
         self.done = f.done;
         let record = f.record.take();
         drop(f);
-        if finished && caught_up && !self.navigated && self.pending_turn.is_none() {
-            // Playback kept pace with the simulation, so it sits at the end of the battle now
-            // that it is complete: go back to where the viewer opened.
+        if finished && !self.navigated {
+            // The battle is complete: unless the controls moved it, play it from where the viewer
+            // opened (the start, or the turn asked for), wherever playback had got to meanwhile.
+            self.pending_turn = None;
+            self.playing = true;
             self.seek_turn(self.open_turn);
         }
         let mut s = self.shared.lock().unwrap();
@@ -286,6 +286,7 @@ impl Player<'_> {
     fn apply(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Toggle => {
+                self.navigated = true;
                 if self.done && self.pos >= self.n() {
                     self.seek(1);
                 }

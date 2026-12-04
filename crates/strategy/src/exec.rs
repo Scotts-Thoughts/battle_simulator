@@ -39,6 +39,14 @@ pub trait BattleView {
     fn foe_species(&self) -> u16;
     /// Enemy mons with HP left, including the one out.
     fn foes_left(&self) -> u8;
+    /// The enemy party in slot order: (species, HP left), the mon out with its HP now.
+    fn foe_party(&self) -> Vec<(u16, u16)> {
+        Vec::new()
+    }
+    /// Whether `species` is the Pokémon called `name` (case, spaces and punctuation aside).
+    fn species_named(&self, _species: u16, _name: &str) -> bool {
+        false
+    }
     /// Can this enemy move KO me right now (highest roll; with `crit`, counting a critical hit)?
     /// `None` means any of the enemy's moves.
     fn foe_can_ko_me(&self, mv: Option<u16>, crit: bool) -> bool;
@@ -378,8 +386,23 @@ impl<'s> Executor<'s> {
             Expr::CanKo { mv, crit, chance } => view.i_can_ko_foe(mv.id, *crit, *chance),
             Expr::Outspeeds(Who::Me) => view.speed_order().is_gt(),
             Expr::Outspeeds(Who::Foe) => view.speed_order().is_lt(),
+            Expr::FoeIs(t) => foe_matches(view, t, view.foe_slot(), view.foe_species()),
+            Expr::FoeAlive(t) => {
+                view.foe_party().iter().enumerate().any(|(i, &(species, hp))| hp > 0 && foe_matches(view, t, i as u8, species))
+            }
+            // Between decisions (`lose when`), a mon that came in since the last one counts too.
+            Expr::FoeJustIn => self.current_foe != Some(view.foe_slot()) || self.turns_here <= 1,
             Expr::Const(b) => *b,
         }
+    }
+}
+
+/// Whether the enemy in party `slot` (0-based) with `species` is the one `target` names.
+fn foe_matches(view: &dyn BattleView, target: &Target, slot: u8, species: u16) -> bool {
+    match target {
+        Target::Slot(n) => slot + 1 == *n,
+        Target::Species(name) => view.species_named(species, name),
+        Target::Default => true,
     }
 }
 
@@ -446,6 +469,8 @@ mod tests {
         order: std::cmp::Ordering,
         /// What `best` sees of each slot.
         outlooks: Vec<Option<MoveOutlook>>,
+        /// The enemy party: (species, HP); species 1 is "Snorlax", 2 "Pidgeot".
+        party: Vec<(u16, u16)>,
     }
 
     fn idx(w: Who) -> usize {
@@ -499,7 +524,13 @@ mod tests {
             self.foe_slot
         }
         fn foe_species(&self) -> u16 {
-            1
+            self.party.get(self.foe_slot as usize).map_or(1, |p| p.0)
+        }
+        fn foe_party(&self) -> Vec<(u16, u16)> {
+            self.party.clone()
+        }
+        fn species_named(&self, species: u16, name: &str) -> bool {
+            matches!((species, name.to_ascii_lowercase().as_str()), (1, "snorlax") | (2, "pidgeot"))
         }
         fn foes_left(&self) -> u8 {
             6
@@ -599,6 +630,7 @@ mod tests {
             foe_pp: [5, 20, 0, 0],
             order: std::cmp::Ordering::Equal,
             outlooks: vec![],
+            party: vec![(1, 100), (2, 100), (1, 100)],
         }
     }
 
@@ -651,6 +683,35 @@ mod tests {
         // A speed tie is settled at random: neither side surely moves first.
         v.order = Equal;
         assert!(!ex.eval(&mine, &v) && !ex.eval(&theirs, &v));
+    }
+
+    #[test]
+    fn enemy_team_conditions() {
+        let s = parse("Snorlax: Return\n").unwrap();
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        let e =|t: &str| crate::parse::parse_expr(t, 1).unwrap();
+        ex.observe(&v);
+        // Snorlax (#1) is out; Pidgeot (#2) and another Snorlax (#3) wait.
+        assert!(ex.eval(&e("foe.is(Snorlax) and foe.is(#1) and not foe.is(Pidgeot)"), &v));
+        assert!(ex.eval(&e("alive(Pidgeot) and alive(#3) and not fainted(Snorlax)"), &v));
+        // Just in until the first move against it is chosen.
+        assert!(ex.eval(&e("foe.just_in"), &v));
+        ex.decide(&v, 0);
+        assert!(ex.eval(&e("foe.just_in"), &v));
+        ex.observe(&v);
+        ex.decide(&v, 0);
+        assert!(!ex.eval(&e("foe.just_in"), &v));
+        // Pidgeot faints; one Snorlax fainting leaves the species alive.
+        v.party[1].1 = 0;
+        v.party[0].1 = 0;
+        assert!(ex.eval(&e("fainted(Pidgeot) and fainted(#1) and alive(Snorlax)"), &v));
+        // Roar drags out #3: it is just in again, before and after `observe`.
+        v.foe_slot = 2;
+        assert!(ex.eval(&e("foe.just_in and foe.is(#3)"), &v));
+        ex.observe(&v);
+        ex.decide(&v, 0);
+        assert!(ex.eval(&e("foe.just_in"), &v));
     }
 
     #[test]

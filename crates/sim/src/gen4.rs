@@ -1359,11 +1359,19 @@ impl Backend for Gen4 {
         let parties = self.player_parties(&*n);
         let Some((_, lead)) = parties.iter().find_map(|&p| self.lead_of(&*n, p)) else { bail!("the party has no Pokémon able to fight") };
         let range = self.exp_range(cfg.species, cfg.form, cfg.level);
+        // Another nature: another personality with it (same gender and shininess).
+        let personality = cfg
+            .nature
+            .filter(|&k| k as u32 % 25 != lead.personality % 25)
+            .map(|k| gen3::mon::personality_with_nature(lead.personality, lead.ot_id, k));
         // The same Pokémon in every copy of the party.
         for party in parties {
             let Some((slot, old)) = self.lead_of(&*n, party).filter(|(_, m)| m.personality == lead.personality && m.species == lead.species) else { continue };
             let at = party + PARTY_MONS + slot * MON_SIZE as u32;
             let mut b = n.read_bytes(at, MON_SIZE);
+            if let Some(p) = personality {
+                gen4::mon::set_personality(&mut b, self.addrs.mon_codec, p);
+            }
             // PP Ups stay with the moves that stay.
             let hp = crate::edit::hp_to_write(cfg, old.hp, old.max_hp);
             let edit = MonEdit {

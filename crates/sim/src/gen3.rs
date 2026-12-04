@@ -791,6 +791,11 @@ impl Backend for Gen3 {
         let at = party + slot * MON_SIZE as u32;
         let mut b = g.read_bytes(at, MON_SIZE);
         let old = Mon::read(&b, self.addrs.mon_codec);
+        // Another nature: another personality with it (same gender and shininess).
+        if let Some(n) = cfg.nature.filter(|&n| n as u32 % 25 != old.personality % 25) {
+            let p = gen3::mon::personality_with_nature(old.personality, old.ot_id, n);
+            gen3::mon::set_personality(&mut b, self.addrs.mon_codec, p);
+        }
         let abilities = self.abilities_of(old.species);
         let ability_num = match cfg.ability {
             x if x == abilities[0] as u16 => 0,

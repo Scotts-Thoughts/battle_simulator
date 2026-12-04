@@ -112,6 +112,15 @@ impl WeatherKind {
     }
 }
 
+/// An enemy mon as a condition's argument: `#3`, or the species, quoted if it has characters a
+/// condition cannot hold as they are (`"Nidoran♀"`).
+fn foe_arg(t: &Target) -> String {
+    match t {
+        Target::Species(s) if !s.chars().all(|c| c.is_alphanumeric() || " _'-".contains(c)) => format!("\"{s}\""),
+        t => t.to_string(),
+    }
+}
+
 fn who(w: Who) -> &'static str {
     match w {
         Who::Me => "my",
@@ -178,6 +187,9 @@ impl Display for Expr {
             }
             Expr::Outspeeds(Who::Me) => write!(f, "outspeeds"),
             Expr::Outspeeds(Who::Foe) => write!(f, "foe.outspeeds"),
+            Expr::FoeIs(t) => write!(f, "foe.is({})", foe_arg(t)),
+            Expr::FoeAlive(t) => write!(f, "alive({})", foe_arg(t)),
+            Expr::FoeJustIn => write!(f, "foe.just_in"),
             Expr::Const(b) => write!(f, "{b}"),
         }
     }

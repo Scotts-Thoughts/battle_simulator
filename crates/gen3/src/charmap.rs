@@ -42,7 +42,17 @@ pub fn decode_char(b: u8) -> Option<char> {
 
 /// Decode an `EOS`-terminated string.
 pub fn decode(bytes: &[u8]) -> String {
-    bytes.iter().take_while(|&&b| b != EOS).map(|&b| decode_char(b).unwrap_or('?')).collect()
+    let mut s = String::new();
+    for &b in bytes.iter().take_while(|&&b| b != EOS) {
+        match b {
+            // The "PKMN" ligatures (`{PK}{MN}` in pokeemerald's charmap): Emerald's
+            // "{PKMN} TRAINER" class (Steven, May, Brendan, Wally).
+            0x53 => s.push_str("PK"),
+            0x54 => s.push_str("MN"),
+            _ => s.push(decode_char(b).unwrap_or('?')),
+        }
+    }
+    s
 }
 
 /// Encode plain text (letters, digits, space and common punctuation), without a terminator.

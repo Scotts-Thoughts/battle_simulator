@@ -303,6 +303,37 @@ pub fn set_species(b: &mut [u8], codec: Codec, species: u16, experience: u32, ni
     b[8..18].copy_from_slice(&nickname);
 }
 
+/// A personality with `nature` (`personality % 25`) that keeps `old`'s low byte (gender) and
+/// whether it is shiny for `ot_id`: the nearest such value above `old`'s high bits. The ability is
+/// stored on its own (Generation 3's ability bit, Generation 4's ability), so it stays too.
+pub fn personality_with_nature(old: u32, ot_id: u32, nature: u8) -> u32 {
+    let shiny = |p: u32| ((ot_id >> 16) ^ (ot_id & 0xFFFF) ^ (p >> 16) ^ (p & 0xFFFF)) < 8;
+    let was_shiny = shiny(old);
+    let low = old & 0xFF;
+    let start = old >> 8;
+    (0u32..0x0100_0000)
+        .map(|k| (start.wrapping_add(k) & 0x00FF_FFFF) << 8 | low)
+        .find(|&p| p % 25 == nature as u32 % 25 && shiny(p) == was_shiny)
+        .unwrap_or(old)
+}
+
+/// Give a 100-byte `struct Pokemon` a new personality, in place: the secure part re-ordered and
+/// encrypted for it (same checksum, the data unchanged).
+pub fn set_personality(b: &mut [u8], codec: Codec, personality: u32) {
+    let old = le32(b, 0);
+    let ot_id = le32(b, 4);
+    let mut secure = b[32..32 + SECURE_SIZE].to_vec();
+    crypt(&mut secure, codec.key(old, ot_id));
+    let mut moved = vec![0u8; SECURE_SIZE];
+    for which in [b'G', b'A', b'E', b'M'] {
+        let (from, to) = (codec.sub_offset(old, which), codec.sub_offset(personality, which));
+        moved[to..to + 12].copy_from_slice(&secure[from..from + 12]);
+    }
+    crypt(&mut moved, codec.key(personality, ot_id));
+    b[32..32 + SECURE_SIZE].copy_from_slice(&moved);
+    b[0..4].copy_from_slice(&personality.to_le_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +381,24 @@ mod tests {
             let r = Mon::read(&b, codec);
             assert!(r.checksum_ok, "{codec:?}");
             assert_eq!((r.species, r.experience, r.ability_num, r.moves, r.ivs, r.item, r.nickname), (25, 9_000, 0, m.moves, m.ivs, 12, [0xBB; 10]), "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_nature_reads_back() {
+        for (codec, personality) in [(Codec::RETAIL, 0x1234_5679u32), (Codec::PLAIN, 77)] {
+            let info = crate::rom::SpeciesInfo { stats: [50; 6], types: [0, 0], catch_rate: 45, exp_yield: 64, gender_ratio: 127, friendship: 70, growth_rate: 0, abilities: [1, 2] };
+            let rom = RomData { species: vec![info; 300], exp_tables: vec![(0..=100).map(|l| l * l * l).collect(); 6], ..Default::default() };
+            let m = NewMon { species: 280, level: 30, moves: [33, 45, 0, 0], item: 12, ivs: [1, 2, 3, 4, 5, 6], evs: [9, 0, 0, 0, 0, 0], friendship: 70, ability_num: 1, hp: None, status: 0, ot_id: 0xBEEF_0042, ot_name: [0xFF; 7], nickname: [0xFF; 10], language: 2, fateful_encounter: false };
+            let mut b = build(&rom, &m, personality, codec);
+            for nature in [0u8, 3, 13, 24] {
+                let p = personality_with_nature(personality, m.ot_id, nature);
+                assert_eq!((p % 25, p & 0xFF), (nature as u32, personality & 0xFF));
+                set_personality(&mut b, codec, p);
+                let r = Mon::read(&b, codec);
+                assert!(r.checksum_ok, "{codec:?}");
+                assert_eq!((r.personality, r.species, r.moves, r.ivs, r.evs, r.ability_num, r.item), (p, 280, m.moves, m.ivs, m.evs, 1, 12), "{codec:?}");
+            }
         }
     }
 

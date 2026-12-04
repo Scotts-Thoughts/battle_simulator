@@ -1,6 +1,7 @@
 //! The loaded battle's variants in the app: bringing the last one back with the battle, keeping
 //! edits in the variant being edited, switching, adding and copying them (the bar on 2 Configure
-//! and 3 Strategy), comparing them, and testing one across levels (the cards on 4 Test).
+//! and 3 Strategy), comparing them, and testing one across levels or one stat's EVs (the cards on
+//! 4 Test).
 
 use crate::theme::Bold;
 use super::{App, PathBuf, Screen, mtime};
@@ -33,8 +34,10 @@ enum Act {
     Compare,
     StopCompare,
     TestLevels,
+    TestEvs,
     OpenResult(PathBuf),
     ExportLevelsGraphic,
+    ExportEvsGraphic,
     ExportVariantsGraphic,
 }
 
@@ -60,6 +63,7 @@ impl App {
         self.confirm_delete = None;
         self.others.0 = None;
         self.levels = (0, 0);
+        self.evs = None;
         let current = self.variants.as_ref().and_then(|s| s.current().cloned());
         match current {
             Some(v) => {
@@ -406,6 +410,7 @@ impl App {
         if let Some(c) = &self.compare {
             Some(match c.kind {
                 Kind::Levels => "levels are being tested",
+                Kind::Evs => "EVs are being tested",
                 Kind::Route => "the route is being tested",
                 Kind::Variants => "a comparison is running",
             })
@@ -486,8 +491,85 @@ impl App {
             })
             .collect();
         let n = entries.len();
-        self.compare = Some(CompareJob::start(Kind::Levels, self.state.trim().to_owned(), entries, until, Some(game)));
+        let mut job = CompareJob::start(Kind::Levels, self.state.trim().to_owned(), entries, until, Some(game));
+        job.subject = who.clone();
+        self.compare = Some(job);
         self.say(format!("Testing {who} at {n} levels ({lo}–{hi}): {}", until.text()));
+    }
+
+    /// The game's rules for your Pokémon (EV limits, DVs), once a battle is loaded.
+    fn edit_rules(&self) -> Option<sim::edit::EditRules> {
+        self.game.as_ref().map(|g| g.backend.edit_rules())
+    }
+
+    /// The stat tested across EVs: as last chosen, Special (4) for Sp. Def in Generations 1 and 2.
+    fn ev_stat(&self) -> usize {
+        let stat = (self.prefs.ev_stat as usize).min(5);
+        if self.edit_rules().is_some_and(|r| r.uses_dvs()) && stat == 5 { 4 } else { stat }
+    }
+
+    /// The highest EV (or stat experience) the game keeps.
+    fn ev_max(&self) -> u16 {
+        self.edit_rules().map(|r| r.ev_max).unwrap_or(255)
+    }
+
+    /// The "from" and "to" EVs as the boxes show them: as chosen, else the whole range (0–252,
+    /// the most that counts, from Generation 3 on; 0–65,535 stat experience before).
+    fn evs_entered(&self) -> (u16, u16) {
+        let max = self.ev_max();
+        let (a, b) = self.evs.unwrap_or((0, if max == 255 { 252 } else { max }));
+        (a.min(max), b.min(max))
+    }
+
+    /// The EVs to test, lowest first.
+    fn evs_range(&self) -> (u16, u16) {
+        let (a, b) = self.evs_entered();
+        (a.min(b), a.max(b))
+    }
+
+    /// Why the strategy cannot be tested across EVs now, if it cannot.
+    fn evs_not_ready(&self) -> Option<&'static str> {
+        self.compare_busy().or(self.levels_base().is_none().then_some("this game cannot change your Pokémon's EVs"))
+    }
+
+    /// Test the strategy being edited with one stat's EVs (stat experience in Generations 1 and 2)
+    /// at each value of the range, in steps of 4 (see [`ev_values`]): the stats worked out again
+    /// for each (the level, moves, IVs, other EVs and the rest as they are), every value on the
+    /// same battles.
+    fn start_evs(&mut self) {
+        if self.evs_not_ready().is_some() {
+            return;
+        }
+        self.flush_variants();
+        self.save_prefs();
+        let (Some(game), Some(base)) = (self.game.clone(), self.levels_base()) else { return };
+        let dvs = game.backend.edit_rules().uses_dvs();
+        let lead = self.prepared.as_ref().and_then(|p| p.lead.clone());
+        let stat = self.ev_stat();
+        let (lo, hi) = self.evs_range();
+        self.evs = Some((lo, hi));
+        let until = Until::Fixed(self.prefs.evs_runs.max(1));
+        let who = self.levels_who();
+        let (short, _) = ev_stat_name(stat, dvs);
+        let unit = ev_unit(dvs);
+        let mut spec = self.current_spec();
+        spec.name = who.clone();
+        spec.runs = until.most();
+        spec.use_ci = false;
+        let entries: Vec<compare::Entry> = ev_values(dvs, lo, hi)
+            .into_iter()
+            .map(|v| {
+                let mut spec = spec.clone();
+                spec.mon = Some(at_ev(&game, &base, stat, v)).filter(|c| Some(c) != lead.as_ref());
+                compare::Entry { id: v as u64, name: format!("{v} {short} {unit}"), spec, route: None }
+            })
+            .collect();
+        let n = entries.len();
+        let mut job = CompareJob::start(Kind::Evs, self.state.trim().to_owned(), entries, until, Some(game));
+        job.subject = who.clone();
+        job.stat = short.to_owned();
+        self.compare = Some(job);
+        self.say(format!("Testing {who} at {n} {short} {unit} values ({lo}–{hi}): {}", until.text()));
     }
 
     fn start_compare(&mut self) {
@@ -525,7 +607,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(250));
             return;
         }
-        let (state, kind) = (job.state.clone(), job.kind);
+        let (state, kind, subject, stat) = (job.state.clone(), job.kind, job.subject.clone(), job.stat.clone());
         let result = job.take();
         self.compare = None;
         self.last_scan = None;
@@ -538,7 +620,11 @@ impl App {
                 let verdict = f.comparison.verdict.clone();
                 let apply = |s: &mut variants::VariantSet| {
                     if kind == Kind::Levels {
-                        s.levels = Some(f.comparison.clone());
+                        s.levels = Some(variants::Comparison { subject: subject.clone(), ..f.comparison.clone() });
+                        return;
+                    }
+                    if kind == Kind::Evs {
+                        s.evs = Some(variants::Comparison { subject: subject.clone(), stat: stat.clone(), ..f.comparison.clone() });
                         return;
                     }
                     for (id, r) in &f.results {
@@ -560,6 +646,7 @@ impl App {
             Err(e) => {
                 let what = match kind {
                     Kind::Levels => "test across levels",
+                    Kind::Evs => "test across EVs",
                     Kind::Route => "route test",
                     Kind::Variants => "comparison",
                 };
@@ -617,6 +704,7 @@ impl App {
                 }
                 Act::Compare => self.start_compare(),
                 Act::TestLevels => self.start_levels(),
+                Act::TestEvs => self.start_evs(),
                 Act::StopCompare => {
                     if let Some(c) = &self.compare {
                         c.stop();
@@ -628,6 +716,7 @@ impl App {
                     None => self.say("That result is no longer on disk (History)"),
                 },
                 Act::ExportLevelsGraphic => self.export_graphic(super::graphics_ui::Graphic::Levels),
+                Act::ExportEvsGraphic => self.export_graphic(super::graphics_ui::Graphic::Evs),
                 Act::ExportVariantsGraphic => self.export_graphic(super::graphics_ui::Graphic::Variants),
             }
         }
@@ -936,6 +1025,7 @@ impl App {
         ui.label(
             egui::RichText::new(match c.kind {
                 Kind::Levels => "Testing levels",
+                Kind::Evs => "Testing EVs",
                 Kind::Route => "Testing the route",
                 Kind::Variants => "Comparing",
             })
@@ -963,6 +1053,7 @@ impl App {
         let (mut lo, mut hi) = self.levels_entered();
         let (lo_was, hi_was) = (lo, hi);
         let mut runs = self.prefs.levels_runs;
+        let mut target = self.prefs.levels_target;
         let who = self.levels_who();
         let split = self.game.as_ref().is_none_or(|g| g.backend.edit_rules().split_special);
         let text = self.text.clone();
@@ -1012,6 +1103,10 @@ impl App {
                 theme::caption(ui, "Battles");
                 ui.add_enabled(live.is_none(), egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
                 ui.label("at each level");
+                ui.add_space(12.0);
+                theme::caption(ui, "Target");
+                ui.add(egui::DragValue::new(&mut target).range(1..=100).suffix("%"))
+                    .on_hover_text("The win rate you are aiming for: the graphic picks out in green the first level that reaches it, and draws its line there");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
                         if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc · the battles so far are kept").clicked() {
@@ -1132,8 +1227,230 @@ impl App {
         if (lo, hi) != (lo_was, hi_was) {
             self.levels = (lo, hi);
         }
-        if runs != self.prefs.levels_runs {
+        if runs != self.prefs.levels_runs || target != self.prefs.levels_target {
             self.prefs.levels_runs = runs;
+            self.prefs.levels_target = target;
+            self.prefs.save();
+        }
+        self.do_acts(acts);
+    }
+
+    /// 4 Test: the strategy being edited with one stat's EVs at each value of a range (in steps of
+    /// 4), and the last such test.
+    pub(super) fn evs_card(&mut self, ui: &mut egui::Ui) {
+        let state = self.state.trim().to_owned();
+        let mut acts = Vec::new();
+        let why = self.evs_not_ready();
+        let base = self.levels_base();
+        let lead = self.prepared.as_ref().and_then(|p| p.lead.clone());
+        let dvs = self.edit_rules().is_some_and(|r| r.uses_dvs());
+        let ev_total = self.edit_rules().and_then(|r| r.ev_total);
+        let max = self.ev_max();
+        let (mut lo, mut hi) = self.evs_entered();
+        let (lo_was, hi_was) = (lo, hi);
+        let mut stat = self.ev_stat();
+        let stat_was = stat;
+        let mut runs = self.prefs.evs_runs;
+        let mut target = self.prefs.levels_target;
+        let who = self.levels_who();
+        let split = self.game.as_ref().is_none_or(|g| g.backend.edit_rules().split_special);
+        let unit = ev_unit(dvs);
+        let text = self.text.clone();
+        let live = self.compare.as_ref().filter(|c| c.kind == Kind::Evs).map(|c| (c.live.lock().unwrap().clone(), c.started.elapsed(), c.stopped()));
+        theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Across EVs").bold().size(13.0));
+                ui.label(
+                    egui::RichText::new(if dvs {
+                        "one strategy with one stat's stat experience at each value of a range (each value one more stat point at level 100), every value on the same battles"
+                    } else {
+                        "one strategy with one stat's EVs at each value of a range, in steps of 4, every value on the same battles"
+                    })
+                    .size(12.0)
+                    .color(theme::FAINT),
+                );
+            });
+            let Some(base) = &base else {
+                ui.label(egui::RichText::new(if self.prepared.is_none() { "Load a battle first (1 Load)." } else { "This game cannot change your Pokémon's EVs." }).color(theme::FAINT));
+                return;
+            };
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, "Stat");
+                ui.add_enabled_ui(live.is_none(), |ui| {
+                    for s in ev_stats(dvs) {
+                        let (short, long) = ev_stat_name(s, dvs);
+                        ui.selectable_value(&mut stat, s, short).on_hover_text(long);
+                    }
+                });
+                ui.add_space(12.0);
+                theme::caption(ui, if dvs { "Stat exp" } else { "EVs" });
+                let ev = |ui: &mut egui::Ui, v: &mut u16| {
+                    let mut n = *v as i64;
+                    let stepped = ui.add_enabled_ui(live.is_none(), |ui| theme::stepper_state(ui, &mut n, 0..=max as i64, "", "")).inner;
+                    *v = n as u16;
+                    stepped
+                };
+                ui.label("from");
+                let a = ev(ui, &mut lo);
+                ui.label("to");
+                let b = ev(ui, &mut hi);
+                // As on the levels card: the box changed last keeps its number, never while typing.
+                let last_id = egui::Id::new("evs-to-changed-last");
+                if a.changed || b.changed {
+                    ui.data_mut(|d| d.insert_temp(last_id, b.changed));
+                }
+                if lo > hi && !a.typing && !b.typing {
+                    if ui.data(|d| d.get_temp::<bool>(last_id)).unwrap_or(false) {
+                        lo = hi;
+                    } else {
+                        hi = lo;
+                    }
+                    ui.ctx().request_repaint();
+                }
+                ui.label(egui::RichText::new(format!("(yours: {})", base.evs[stat])).size(12.0).color(theme::FAINT));
+                ui.add_space(12.0);
+                theme::caption(ui, "Battles");
+                ui.add_enabled(live.is_none(), egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
+                ui.label("at each value");
+                ui.add_space(12.0);
+                theme::caption(ui, "Target");
+                ui.add(egui::DragValue::new(&mut target).range(1..=100).suffix("%"))
+                    .on_hover_text("The win rate you are aiming for: the graphic picks out in green the first value that reaches it, and draws its line there (shared with the levels test)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if live.is_some() {
+                        if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc · the battles so far are kept").clicked() {
+                            acts.push(Act::StopCompare);
+                        }
+                    } else {
+                        let n = ev_values(dvs, lo.min(hi), lo.max(hi)).len();
+                        let b = ui.add_enabled(why.is_none(), theme::run(&format!("▶  Test {n} value{}", if n == 1 { "" } else { "s" })));
+                        let b = match why {
+                            Some(w) => b.on_disabled_hover_text(w),
+                            None => b.on_hover_text(format!("{} battles in all; the RNG, seed, threads and turbo from the run settings above", library::group(n as u64 * runs.max(1)))),
+                        };
+                        if b.clicked() {
+                            acts.push(Act::TestEvs);
+                        }
+                    }
+                });
+            });
+            let (short, long) = ev_stat_name(stat, dvs);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Tests {who}: its strategy, and your Pokémon as 2 Configure has it (level, moves, {}, item and the rest kept), with its {long} {unit} at each value and the stats for each.",
+                    if split { "IVs, the other EVs" } else { "DVs, the other stat exp" }
+                ))
+                .size(12.0)
+                .color(theme::FAINT),
+            );
+            if let Some(total) = ev_total {
+                let others: u32 = base.evs.iter().enumerate().filter(|(k, _)| *k != stat).map(|(_, v)| *v as u32).sum();
+                if others + lo.max(hi) as u32 > total {
+                    ui.label(
+                        egui::RichText::new(format!("With your other EVs ({others}), more than {} {short} EVs goes over the {total} the game allows in all; those are tested as set anyway.", total.saturating_sub(others)))
+                            .size(12.0)
+                            .color(theme::WARN),
+                    );
+                }
+            }
+            ui.add_space(8.0);
+
+            let set = self.variants.as_ref().filter(|s| s.state == state);
+            if let Some((live, elapsed, stopping)) = &live {
+                live_view(ui, "evs-live", if dvs { "Stat exp" } else { "EVs" }, live, *elapsed, *stopping);
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            } else if let Some(c) = set.and_then(|s| s.evs.as_ref()) {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&c.verdict).bold().color(theme::GOOD));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(theme::ghost("Export graphic…")).on_hover_text("The win rate at each EV value as a Scott's Thoughts graphic (1920 x 1080 png)").clicked() {
+                            acts.push(Act::ExportEvsGraphic);
+                        }
+                    });
+                });
+                ui.label(egui::RichText::new(format!("{} · {}", c.settings, crate::issues::ago(&c.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&c.finished));
+                // The stat tested, by its short name.
+                let tested = ev_stats(dvs).into_iter().find(|&s| ev_stat_name(s, dvs).0 == c.stat);
+                let changed = c.rows.iter().filter_map(|r| r.result.as_ref()).any(|r| r.strategy != text || r.mon.as_ref().or(lead.as_ref()).is_some_and(|m| tested.is_none_or(|t| !same_but_ev(m, base, t, dvs))));
+                if changed {
+                    ui.label(egui::RichText::new("The strategy or your Pokémon has changed since this test.").size(12.0).color(theme::WARN));
+                }
+                ui.add_space(4.0);
+                let stat_names = if split { "HP / Atk / Def / Spe / SpA / SpD" } else { "HP / Atk / Def / Spe / Spc" };
+                egui::Grid::new("evs-last").striped(true).num_columns(10).spacing([14.0, 5.0]).show(ui, |ui| {
+                    let first = format!("{} {}", c.stat, if dvs { "stat exp" } else { "EVs" });
+                    for h in [first.as_str(), "Stats", "Battles", "Win rate", "", "95% CI", "Win time", "Loss time", "Loses most to", ""] {
+                        let r = ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+                        match h {
+                            "Stats" => {
+                                r.on_hover_text(stat_names);
+                            }
+                            "Win time" | "Loss time" => {
+                                r.on_hover_text("The average battle's length played at four times the console's speed, from the first turn to the last faint. Shorter than on the console if turbo was on.");
+                            }
+                            _ => {}
+                        }
+                    }
+                    ui.end_row();
+                    for row in &c.rows {
+                        ui.label(egui::RichText::new(row.id.to_string()).bold());
+                        match (&row.result, &row.error) {
+                            (Some(res), _) => {
+                                let mon = res.mon.as_ref().or(lead.as_ref());
+                                let stats = mon.map(|m| m.stats[..if split { 6 } else { 5 }].iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" / ")).unwrap_or_default();
+                                ui.label(egui::RichText::new(stats).monospace().size(12.0).color(theme::TEXT2)).on_hover_text(stat_names);
+                                ui.label(egui::RichText::new(library::group(res.battles)).monospace());
+                                ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).bold());
+                                rate_bar(ui, res);
+                                ui.label(egui::RichText::new(format!("{:.1} – {:.1}", res.ci_low * 100.0, res.ci_high * 100.0)).size(12.5).color(theme::MUTED));
+                                for (x, color) in [(res.win_frames, theme::GOOD), (res.loss_frames, theme::BAD)] {
+                                    match x {
+                                        Some((mean, median)) => {
+                                            ui.label(egui::RichText::new(super::at_4x(mean)).monospace().size(12.5).color(color)).on_hover_text(format!(
+                                                "{} frames on average, {} median",
+                                                library::group(mean.round() as u64),
+                                                library::group(median.round() as u64)
+                                            ));
+                                        }
+                                        None => {
+                                            ui.label(egui::RichText::new("-").color(theme::FAINT));
+                                        }
+                                    }
+                                }
+                                ui.label(egui::RichText::new(&res.top_foe).size(12.5).color(theme::TEXT2));
+                                if !res.dir.as_os_str().is_empty() && ui.add(theme::ghost("Results").small()).on_hover_text("Open its battles under 5 Results").clicked() {
+                                    acts.push(Act::OpenResult(res.dir.clone()));
+                                }
+                            }
+                            (None, Some(e)) => {
+                                ui.label(egui::RichText::new("could not run").color(theme::BAD)).on_hover_text(e);
+                                for _ in 0..8 {
+                                    ui.label("");
+                                }
+                            }
+                            (None, None) => {
+                                ui.label(egui::RichText::new("no battles").color(theme::FAINT));
+                                for _ in 0..8 {
+                                    ui.label("");
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            } else {
+                ui.label(egui::RichText::new("Not tested across EVs yet.").color(theme::FAINT));
+            }
+        });
+        if (lo, hi) != (lo_was, hi_was) {
+            self.evs = Some((lo, hi));
+        }
+        if runs != self.prefs.evs_runs || target != self.prefs.levels_target || stat != stat_was {
+            self.prefs.evs_runs = runs;
+            self.prefs.levels_target = target;
+            self.prefs.ev_stat = stat as u8;
             self.prefs.save();
         }
         self.do_acts(acts);
@@ -1376,6 +1693,71 @@ fn at_level(game: &sim::game::Game, base: &MonConfig, level: u8) -> MonConfig {
 /// The same Pokémon apart from its level and the stats that follow from it.
 fn same_but_level(a: &MonConfig, b: &MonConfig) -> bool {
     (a.species, a.moves, a.pp, a.ivs, a.evs, a.item, a.ability) == (b.species, b.moves, b.pp, b.ivs, b.evs, b.item, b.ability)
+}
+
+/// The stats whose EVs can be tested: all six, or HP, Atk, Def, Spe and Special (one stat
+/// experience) in Generations 1 and 2.
+fn ev_stats(dvs: bool) -> Vec<usize> {
+    if dvs { (0..5).collect() } else { (0..6).collect() }
+}
+
+/// A stat's short and long name: ("Atk", "Attack").
+fn ev_stat_name(stat: usize, dvs: bool) -> (&'static str, &'static str) {
+    match stat {
+        0 => ("HP", "HP"),
+        1 => ("Atk", "Attack"),
+        2 => ("Def", "Defense"),
+        3 => ("Spe", "Speed"),
+        4 if dvs => ("Spc", "Special"),
+        4 => ("SpA", "Sp. Atk"),
+        _ => ("SpD", "Sp. Def"),
+    }
+}
+
+/// What is counted: "EVs", or "stat exp" in Generations 1 and 2.
+fn ev_unit(dvs: bool) -> &'static str {
+    if dvs { "stat exp" } else { "EVs" }
+}
+
+/// The values a test across EVs tries, from `lo` to `hi`. From Generation 3 on, in steps of 4 (4
+/// EVs are one stat point at level 100): 0–12 is 0, 4, 8, 12. In Generations 1 and 2 a stat gets
+/// ceil(sqrt(stat exp)) / 4 points (at most 63), so steps of 4 there would mostly change nothing:
+/// instead `lo` and each value from which the stat is one point higher, (4k − 1)² + 1 (10, 50,
+/// 122, … 63,002), the same one stat point at level 100 a step.
+fn ev_values(dvs: bool, lo: u16, hi: u16) -> Vec<u16> {
+    if !dvs {
+        return (lo..=hi).step_by(4).collect();
+    }
+    let mut out = vec![lo];
+    out.extend((1..=63u32).map(|k| ((4 * k - 1).pow(2) + 1) as u16).filter(|&x| x > lo && x <= hi));
+    out
+}
+
+/// Your Pokémon with `stat`'s EVs (stat experience) at `value`, its stats worked out again.
+fn at_ev(game: &sim::game::Game, base: &MonConfig, stat: usize, value: u16) -> MonConfig {
+    let rules = game.backend.edit_rules();
+    let mut cfg = base.clone();
+    cfg.evs[stat] = value;
+    if rules.uses_dvs() && stat == 4 {
+        cfg.evs[5] = value;
+    }
+    cfg.normalize(&rules);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    cfg.normalize(&rules);
+    cfg
+}
+
+/// The same Pokémon apart from `stat`'s EVs and the stats that follow from them.
+fn same_but_ev(a: &MonConfig, b: &MonConfig, stat: usize, dvs: bool) -> bool {
+    let others = |m: &MonConfig| {
+        let mut e = m.evs;
+        e[stat] = 0;
+        if dvs && stat == 4 {
+            e[5] = 0;
+        }
+        e
+    };
+    (a.species, a.level, a.moves, a.pp, a.ivs, others(a), a.item, a.ability) == (b.species, b.level, b.moves, b.pp, b.ivs, others(b), b.item, b.ability)
 }
 
 /// A win rate as a bar, with its 95% CI as a line across it.
@@ -1645,6 +2027,71 @@ mod tests {
         assert!(c.rows[3].result.as_ref().unwrap().mon.is_none());
         assert!(c.verdict.contains("level 97") && c.verdict.contains("level 100"), "{}", c.verdict);
         draw(&mut app, Screen::Test);
+    }
+
+    /// Steps of 4 EVs; in Generations 1 and 2, one stat point at level 100 a step.
+    #[test]
+    fn ev_values_step_a_stat_point_at_a_time() {
+        assert_eq!(ev_values(false, 0, 12), vec![0, 4, 8, 12]);
+        assert_eq!(ev_values(false, 2, 13), vec![2, 6, 10]);
+        assert_eq!(ev_values(false, 0, 252).len(), 64);
+        assert_eq!(ev_values(true, 0, 130), vec![0, 10, 50, 122]);
+        assert_eq!(ev_values(true, 20, 20), vec![20]);
+        let all = ev_values(true, 0, 65535);
+        assert_eq!((all.len(), all.last()), (64, Some(&63002)));
+        // Each step is one more point of ceil(sqrt(x)) / 4 (at most 255 / 4).
+        let points = |x: u16| ((x as f64).sqrt().ceil().min(255.0) as u32) / 4;
+        for (k, w) in all.windows(2).enumerate() {
+            assert_eq!((points(w[0]), points(w[1]), points(w[1] - 1)), (k as u32, k as u32 + 1, k as u32), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_strategy_is_tested_across_one_stats_evs() {
+        let Some((game, state)) = test_state("evs") else { return };
+        let mut app = App::new(PathOverrides::default());
+        app.state = state.clone();
+        app.enter_variants();
+        load(&mut app, &game);
+        app.text = "default: Thunderbolt\n".into();
+        app.flush_variants();
+        app.threads = 2;
+        app.prefs.evs_runs = 4;
+        app.prefs.ev_stat = 3;
+        let dvs = game.backend.edit_rules().uses_dvs();
+        app.evs = Some((if dvs { 130 } else { 12 }, 0));
+        app.start_evs();
+        assert!(app.compare.as_ref().is_some_and(|c| c.kind == Kind::Evs), "{:?}", app.evs_not_ready());
+        assert_eq!(app.compare_not_ready(), Some("EVs are being tested"));
+        let started = Instant::now();
+        while !app.compare.as_ref().unwrap().is_finished() {
+            assert!(started.elapsed().as_secs() < 600, "the test across EVs never finished");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        app.poll_compare(&egui::Context::default());
+        let set = app.variants.as_ref().unwrap();
+        assert!(set.comparison.is_none() && set.levels.is_none());
+        let c = set.evs.as_ref().expect("a test across EVs");
+        assert_eq!(c.stat, "Spe");
+        let want: Vec<u64> = if dvs { vec![0, 10, 50, 122] } else { vec![0, 4, 8, 12] };
+        assert_eq!(c.rows.iter().map(|r| r.id).collect::<Vec<_>>(), want);
+        let lead = app.prepared.as_ref().unwrap().lead.clone().unwrap();
+        let mut speed = 0;
+        for row in &c.rows {
+            let r = row.result.as_ref().unwrap_or_else(|| panic!("{row:?}"));
+            assert_eq!(r.battles, 4);
+            assert!(library::read_meta(&r.dir).is_some_and(|m| m.source == "evs" && m.spec.name.ends_with(&row.name)), "{}", row.name);
+            let mon = r.mon.clone().unwrap_or_else(|| lead.clone());
+            assert_eq!(mon.evs[3] as u64, row.id);
+            assert_eq!((mon.level, mon.stats), (lead.level, game.backend.calc_stats(&mon)));
+            assert!(mon.stats[3] >= speed, "{c:?}");
+            speed = mon.stats[3];
+        }
+        assert!(c.verdict.contains(&c.rows[0].name), "{}", c.verdict);
+        draw(&mut app, Screen::Test);
+        let out = crate::prefs::use_temp_dir().join("evs-graphic.png");
+        app.save_graphic_to(super::super::graphics_ui::Graphic::Evs, &out).expect("the graphic has its data").unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 10_000);
     }
 
     /// Typing in "from", then in "to": a box being typed in changes nothing until the typing

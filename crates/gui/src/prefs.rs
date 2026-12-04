@@ -34,6 +34,16 @@ pub struct Prefs {
     pub compare_cap: u64,
     /// Battles at each level, testing across levels.
     pub levels_runs: u64,
+    /// The win rate (%) a test across levels aims for: its graphic picks out the first level
+    /// that reaches it.
+    pub levels_target: u8,
+    /// Battles at each EV value, testing across EVs.
+    pub evs_runs: u64,
+    /// The stat tested across EVs (0-5: HP, Atk, Def, Spe, SpA, SpD; 4 is Special in
+    /// Generations 1 and 2).
+    pub ev_stat: u8,
+    /// Graphics: win rate axes always 0-100% (else zoomed to the data).
+    pub graphics_full_axis: bool,
     /// The XP router route last opened (reopened on launch).
     pub route: String,
     /// The replay whose battles were listed on 2 Configure (listed again on launch): blank once
@@ -74,6 +84,10 @@ impl Default for Prefs {
             compare_runs: 1000,
             compare_cap: 5000,
             levels_runs: 500,
+            levels_target: 50,
+            evs_runs: 500,
+            ev_stat: 1,
+            graphics_full_axis: false,
             route: String::new(),
             replay: None,
             route_runs: 300,
@@ -132,6 +146,10 @@ impl Prefs {
                 "compare_runs" => p.compare_runs = v.parse().unwrap_or(p.compare_runs),
                 "compare_cap" => p.compare_cap = v.parse().unwrap_or(p.compare_cap),
                 "levels_runs" => p.levels_runs = v.parse().unwrap_or(p.levels_runs),
+                "evs_runs" => p.evs_runs = v.parse().unwrap_or(p.evs_runs),
+                "ev_stat" => p.ev_stat = v.parse::<u8>().map(|t| t.min(5)).unwrap_or(p.ev_stat),
+                "graphics_full_axis" => p.graphics_full_axis = v == "1",
+                "levels_target" => p.levels_target = v.parse::<u8>().map(|t| t.clamp(1, 100)).unwrap_or(p.levels_target),
                 "route" => p.route = v.into(),
                 "replay" => p.replay = Some(v.into()),
                 "route_runs" => p.route_runs = v.parse().unwrap_or(p.route_runs),
@@ -167,7 +185,7 @@ impl Prefs {
     fn text(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\n{}",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nlevels_target={}\ngraphics_full_axis={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\nevs_runs={}\nev_stat={}\n{}",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -189,12 +207,16 @@ impl Prefs {
             self.compare_runs,
             self.compare_cap,
             self.levels_runs,
+            self.levels_target,
+            b(self.graphics_full_axis),
             self.route,
             self.route_runs,
             b(self.native),
             self.graphic_script,
             b(self.run_colour),
             self.graphics_dir,
+            self.evs_runs,
+            self.ev_stat,
             self.replay.as_ref().map(|r| format!("replay={r}\n")).unwrap_or_default()
         )
     }

@@ -786,7 +786,7 @@ pub fn step(ui: &mut egui::Ui, number: usize, name: &str, status: &str, done: bo
 /// number takes effect when the typing ends (Enter, Tab or a click elsewhere), so what is
 /// half typed ("1" on the way to "100") never reaches `value` or anything that follows from it.
 pub fn stepper(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str) -> bool {
-    stepper_parts(ui, value, range, prefix, suffix).0.changed
+    stepper_parts(ui, value, range, prefix, suffix, false).0.changed
 }
 
 /// What a [`stepper_state`] did this frame.
@@ -796,16 +796,24 @@ pub struct Stepped {
     pub changed: bool,
     /// Its number is being typed in (not taken effect yet).
     pub typing: bool,
+    /// Typing its number ended with Enter (for moving on to the next field).
+    pub entered: bool,
 }
 
 /// [`stepper`], also saying whether its number is being typed in: for a caller that changes
 /// something else to match (it should wait until the typing ends).
 pub fn stepper_state(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str) -> Stepped {
-    stepper_parts(ui, value, range, prefix, suffix).0
+    stepper_parts(ui, value, range, prefix, suffix, false).0
+}
+
+/// [`stepper_state`], with its number put in typing mode when `focus` is set (the field before it
+/// was finished with Enter).
+pub fn stepper_focus(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str, focus: bool) -> Stepped {
+    stepper_parts(ui, value, range, prefix, suffix, focus).0
 }
 
 /// [`stepper`], also giving where the −, the number and the + ended up.
-fn stepper_parts(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str) -> (Stepped, [egui::Rect; 3]) {
+fn stepper_parts(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclusive<i64>, prefix: &str, suffix: &str, focus: bool) -> (Stepped, [egui::Rect; 3]) {
     const H: f32 = CONTROL_H;
     // Each end: its point and room for its sign.
     const END: f32 = H + 2.0;
@@ -875,10 +883,14 @@ fn stepper_parts(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclu
     w.hovered.weak_bg_fill = Color32::from_white_alpha(10);
     let r = child.add_sized(field_rect.size(), field).on_hover_text("click to type a number");
     changed |= r.changed();
+    if focus {
+        r.request_focus();
+    }
     let typing = r.has_focus();
+    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     rects[1] = r.rect;
     *value = (*value).clamp(*range.start(), *range.end());
-    (Stepped { changed, typing }, rects)
+    (Stepped { changed, typing, entered }, rects)
 }
 
 /// A one-click choice among stat stages; `values` are the stages offered. Returns true if the
@@ -1070,7 +1082,7 @@ mod tests {
             egui::Grid::new("g").show(ui, |ui| {
                 ui.label("Threads");
                 let mut v = 24;
-                let (_, rects) = stepper_parts(ui, &mut v, 1..=256, "", "");
+                let (_, rects) = stepper_parts(ui, &mut v, 1..=256, "", "", false);
                 ui.end_row();
                 rects
             })

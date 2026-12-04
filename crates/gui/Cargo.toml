@@ -37,8 +37,9 @@ ureq = { version = "3.5", default-features = false, features = ["native-tls-no-d
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-# The local time, for "Remind me tomorrow" (the next local midnight).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
+# The local time, for "Remind me tomorrow" (the next local midnight). The registry, for
+# double-clicking a .battlesim bundle (src/file_assoc.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_Security", "Win32_UI_Shell"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -10,8 +10,11 @@
 //! - `result.json`, `records.json`, `summary.txt`: the results, when there are any (in History's
 //!   format; the result carries the test it came from).
 //!
-//! Opening one unpacks the save state next to the prefs (`bundles\`), loads the test and, with
-//! results, adds them to History and shows them.
+//! Saved bundles go in one folder by default, `%APPDATA%\battlesim\Battle bundles\` (`saved_dir`),
+//! which the Load tab lists; Save as… puts one anywhere else. Opening one (Load tab, dropping it on
+//! the window, or double-clicking it: `file_assoc`) unpacks the save state next to the prefs
+//! (`bundles\`, the app's own copy), loads the test and, with results, adds them to History and
+//! shows them.
 
 use crate::library::{ResultMeta, TestSpec};
 use crate::prefs;
@@ -35,6 +38,40 @@ struct Manifest {
     #[serde(default)]
     battle_info: serde_json::Value,
     spec: TestSpec,
+}
+
+/// The folder bundles are saved to unless the user picks another place.
+pub fn saved_dir() -> Option<PathBuf> {
+    Some(prefs::dir()?.join("Battle bundles"))
+}
+
+/// `<dir>\<name>.battlesim`, or `<name> (2).battlesim` and so on if that's taken: saving never
+/// replaces a bundle saved before.
+pub fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let name: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
+    let name = match name.trim() {
+        "" => "bundle",
+        n => n,
+    };
+    (1..)
+        .map(|i| dir.join(if i == 1 { format!("{name}.{EXTENSION}") } else { format!("{name} ({i}).{EXTENSION}") }))
+        .find(|p| !p.exists())
+        .expect("some name is free")
+}
+
+/// The bundles in `saved_dir`, newest first.
+pub fn saved() -> Vec<(PathBuf, std::time::SystemTime)> {
+    let Some(dir) = saved_dir() else { return Vec::new() };
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)))
+        .filter_map(|p| Some((p.clone(), std::fs::metadata(&p).ok()?.modified().ok()?)))
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v
 }
 
 /// What goes into a bundle.
@@ -158,5 +195,15 @@ mod tests {
         assert_eq!(std::fs::read(&o.spec.state).unwrap(), b"state bytes");
         let (m, r) = o.result.unwrap();
         assert_eq!((m.spec.state, r.len()), (o.spec.state, 0));
+    }
+
+    #[test]
+    fn saving_never_replaces_a_bundle() {
+        let tmp = prefs::use_temp_dir().join("free_path");
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert_eq!(free_path(&tmp, "Misty: test?"), tmp.join("Misty test.battlesim"));
+        std::fs::write(tmp.join("Misty test.battlesim"), b"").unwrap();
+        assert_eq!(free_path(&tmp, "Misty: test?"), tmp.join("Misty test (2).battlesim"));
+        assert_eq!(free_path(&tmp, " "), tmp.join("bundle.battlesim"));
     }
 }

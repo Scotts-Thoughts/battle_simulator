@@ -51,10 +51,27 @@ pub fn save_for(state: &str, mon: Option<&MonConfig>) {
 
 /// A dropdown with a search box, for long lists (moves, items, abilities). True when changed.
 pub(crate) fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16, String)], value: &mut u16, width: f32, original: u16) -> bool {
+    search_combo_chained(ui, id, selected, options, value, width, original, false).changed
+}
+
+/// What a [`search_combo_chained`] did this frame.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Picked {
+    /// The value changed.
+    pub changed: bool,
+    /// A choice was made (Enter in the search box or a click), the same value or not: the next
+    /// field can open.
+    pub chosen: bool,
+}
+
+/// [`search_combo`], opened (its search box ready to type in) when `open` is set, and saying
+/// when a choice was made, for moving on to the next field.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_combo_chained(ui: &mut egui::Ui, id: egui::Id, selected: &str, options: &[(u16, String)], value: &mut u16, width: f32, original: u16, open: bool) -> Picked {
     let mut picked = None;
     let changed = *value != original;
     let text = egui::RichText::new(selected).color(if changed { theme::accent() } else { theme::TEXT });
-    egui::ComboBox::from_id_salt(id).selected_text(text).width(width).height(320.0).show_ui(ui, |ui| {
+    let combo = egui::ComboBox::from_id_salt(id).selected_text(text).width(width).height(320.0).show_ui(ui, |ui| {
         let key = id.with("filter");
         let mut filter: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
         let sel_key = id.with("highlight");
@@ -117,16 +134,43 @@ pub(crate) fn search_combo(ui: &mut egui::Ui, id: egui::Id, selected: &str, opti
             }
         }
     });
+    if open {
+        // egui 0.33 keeps ComboBox::widget_to_popup_id private; it is `id.with("popup")`.
+        egui::Popup::open_id(ui.ctx(), combo.response.id.with("popup"));
+        ui.ctx().request_repaint();
+    }
     match picked {
-        Some(v) if v != *value => {
+        Some(v) => {
+            let changed = v != *value;
             *value = v;
             ui.data_mut(|d| {
                 d.remove::<String>(id.with("filter"));
                 d.remove::<usize>(id.with("highlight"));
             });
-            true
+            Picked { changed, chosen: true }
         }
-        _ => false,
+        None => Picked::default(),
+    }
+}
+
+/// The fields Enter (or picking from a list) moves through on Your Pokémon, in order: species,
+/// level, item, then the four moves; after the fourth, nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Species,
+    Level,
+    Item,
+    Move(usize),
+}
+
+/// The field after `f` in the Enter order, skipping the item where the game has none.
+fn after(f: Field, items: bool) -> Option<Field> {
+    match f {
+        Field::Species => Some(Field::Level),
+        Field::Level if items => Some(Field::Item),
+        Field::Level | Field::Item => Some(Field::Move(0)),
+        Field::Move(k) if k < 3 => Some(Field::Move(k + 1)),
+        Field::Move(_) => None,
     }
 }
 
@@ -280,6 +324,16 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
     let nature = cfg.nature.and_then(nature_effect);
     let mut stats_by_hand = false;
     let mut recompute = false;
+    // Enter (or picking from a list) moves on: species, level, item, the four moves. The field to
+    // open this frame was set by the one before it last frame.
+    let chain = ui.id().with("enter-chain");
+    let open: Option<Field> = ui.data_mut(|d| {
+        let f = d.get_temp::<Field>(chain);
+        d.remove::<Field>(chain);
+        f
+    });
+    let mut next: Option<Field> = None;
+    let advance = |next: &mut Option<Field>, from: Field| *next = after(from, rules.items);
 
     // Species: another Pokémon in the same place, at the same level.
     let species = game.backend.species_list();
@@ -290,9 +344,13 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             list.sort_by(|a, b| a.1.cmp(&b.1));
             let mut picked = cfg.species;
             let label = display_name(game.data.species_name(cfg.species));
-            if search_combo(ui, ui.id().with("species"), &label, &list, &mut picked, 150.0, original.species) {
+            let r = search_combo_chained(ui, ui.id().with("species"), &label, &list, &mut picked, 150.0, original.species, open == Some(Field::Species));
+            if r.changed {
                 set_species(game, &rules, original, cfg, picked);
                 out.changed = true;
+            }
+            if r.chosen {
+                advance(&mut next, Field::Species);
             }
             if cfg.species != original.species {
                 ui.label(egui::RichText::new(format!("instead of {}", display_name(game.data.species_name(original.species)))).size(11.5).color(theme::FAINT))
@@ -310,10 +368,13 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
                 if cfg.level != original.level {
                     ui.visuals_mut().override_text_color = Some(theme::accent());
                 }
-                theme::stepper(ui, &mut level, 1..=100, "", "")
+                theme::stepper_focus(ui, &mut level, 1..=100, "", "", open == Some(Field::Level))
             });
             r.response.on_hover_text(format!("The stats are worked out again from the {} at the new level", if dvs { "DVs and stat exp" } else { "IVs, EVs and nature" }));
-            if r.inner && level as u8 != cfg.level {
+            if r.inner.entered {
+                advance(&mut next, Field::Level);
+            }
+            if r.inner.changed && level as u8 != cfg.level {
                 cfg.level = level as u8;
                 // A new level starts at the least experience it takes; back at the save state's
                 // level, at the save state's own experience again.
@@ -327,7 +388,11 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
                 let mut items: Vec<(u16, String)> = vec![(0, "(none)".into())];
                 items.extend(game.data.items.iter().enumerate().skip(1).filter(|(_, n)| !n.is_empty() && *n != "?" && !n.starts_with("???")).map(|(i, n)| (i as u16, display_name(n))));
                 let label = if cfg.item == 0 { "(none)".to_string() } else { display_name(game.data.item_name(cfg.item)) };
-                out.changed |= search_combo(ui, ui.id().with("item"), &label, &items, &mut cfg.item, 150.0, original.item);
+                let r = search_combo_chained(ui, ui.id().with("item"), &label, &items, &mut cfg.item, 150.0, original.item, open == Some(Field::Item));
+                out.changed |= r.changed;
+                if r.chosen {
+                    advance(&mut next, Field::Item);
+                }
             }
             if rules.abilities {
                 ui.add_space(8.0);
@@ -350,15 +415,21 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
             if let Some(n) = cfg.nature {
                 ui.add_space(8.0);
                 theme::caption(ui, "Nature");
-                let effect = match nature {
+                let name = |k: u8| match nature_effect(k) {
                     Some((up, down)) => {
                         const S: [&str; 5] = ["Atk", "Def", "Spe", "SpA", "SpD"];
-                        format!(" (+{} −{})", S[up], S[down])
+                        format!("{} (+{} −{})", NATURES[k as usize % 25], S[up], S[down])
                     }
-                    None => String::new(),
+                    None => format!("{} (neutral)", NATURES[k as usize % 25]),
                 };
-                ui.label(egui::RichText::new(format!("{}{effect}", NATURES[n as usize % 25])).size(12.5).color(theme::TEXT2))
-                    .on_hover_text("Set by the personality value, which also decides gender and ability, so it is not changed here");
+                let mut list: Vec<(u16, String)> = (0..25u8).map(|k| (k as u16, name(k))).collect();
+                list.sort_by(|a, b| a.1.cmp(&b.1));
+                let mut v = n as u16 % 25;
+                let was = original.nature.unwrap_or(n) as u16 % 25;
+                if search_combo(ui, ui.id().with("nature"), &name(n), &list, &mut v, 170.0, was) {
+                    cfg.nature = Some(v as u8);
+                    recompute = true;
+                }
             }
         });
         ui.add_space(4.0);
@@ -453,10 +524,14 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
                 let before = cfg.moves[s];
                 // The first slot always holds a move.
                 let list = if s == 0 { &moves[1..] } else { &moves[..] };
-                if search_combo(ui, ui.id().with(("move", s)), &label, list, &mut cfg.moves[s], w - 8.0, original.moves[s]) {
+                let r = search_combo_chained(ui, ui.id().with(("move", s)), &label, list, &mut cfg.moves[s], w - 8.0, original.moves[s], open == Some(Field::Move(s)));
+                if r.changed {
                     // A new move starts with its full PP (without PP Ups).
                     cfg.pp[s] = if cfg.moves[s] == 0 { 0 } else { game.data.moves.get(cfg.moves[s] as usize).map(|m| m.pp).unwrap_or(0) };
                     out.changed |= cfg.moves[s] != before;
+                }
+                if r.chosen {
+                    advance(&mut next, Field::Move(s));
                 }
                 if cfg.moves[s] != 0 {
                     ui.horizontal(|ui| {
@@ -468,6 +543,10 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
         }
     });
 
+    if let Some(f) = next {
+        ui.data_mut(|d| d.insert_temp(chain, f));
+        ui.ctx().request_repaint();
+    }
     if recompute {
         cfg.normalize(&rules);
         cfg.stats = game.backend.calc_stats(cfg);
@@ -497,6 +576,16 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
 mod tests {
     use super::*;
     use sim::game::{GameKind, GamePaths};
+
+    #[test]
+    fn enter_moves_through_species_level_item_and_the_moves() {
+        let mut order = vec![Field::Species];
+        while let Some(f) = after(*order.last().unwrap(), true) {
+            order.push(f);
+        }
+        assert_eq!(order, [Field::Species, Field::Level, Field::Item, Field::Move(0), Field::Move(1), Field::Move(2), Field::Move(3)]);
+        assert_eq!(after(Field::Level, false), Some(Field::Move(0)), "no items in Generation 1");
+    }
 
     /// Lay out the editor for one frame without a window (games whose ROM is on this PC).
     #[test]

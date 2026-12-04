@@ -43,7 +43,8 @@ pub struct MonConfig {
     pub item: u16,
     /// Ability id (Generations 3 and 4; 0 before).
     pub ability: u16,
-    /// Nature (Generations 3 and 4), from the personality value: shown, not changed.
+    /// Nature (Generations 3 and 4), from the personality value. A new one is written as a new
+    /// personality with it that keeps the gender, shininess and ability.
     #[serde(default)]
     pub nature: Option<u8>,
     /// Form (Generation 4; it can change base stats): shown, not changed.
@@ -363,7 +364,9 @@ pub fn patch_battle(original: &MonConfig, cfg: &MonConfig, battle: &BattleLead) 
     }
     for k in 0..5 {
         let (was, now, b) = (original.stats[k + 1], cfg.stats[k + 1], battle.stats[k]);
-        if was != now && !derives(now, b) {
+        // Exactly the old party stat: rebuild it, even when it happens to be a transform of the
+        // new one too (a Sp.Atk of 101 is 90 with a badge boost). Exactly the new one: leave it.
+        if was != now && b != now && (b == was || !derives(now, b)) {
             out.stats[k] = same_transform(was, b, now);
         }
     }
@@ -453,6 +456,27 @@ mod tests {
         // Built by the game after the change: nothing to do.
         let fresh = BattleLead { level: 52, hp: 110, max_hp: 110, stats: [135, 100, 100, 100, 100], moves: [3, 2, 0, 0], pp: [20, 63, 0, 0], ivs: [31; 6], item: 4, ability: 9 };
         assert_eq!(patch_battle(&original, &changed, &fresh), None);
+    }
+
+    /// A new nature on a state saved after the send-out: the battle's old Sp.Atk (101) is also
+    /// the new one (90) with a badge boost, but it is exactly the old party stat, so it is rebuilt.
+    /// And a fresh battle stat that is a transform of the old one is still left alone.
+    #[test]
+    fn a_stat_that_is_the_old_one_exactly_is_rebuilt() {
+        let mut original = cfg();
+        original.stats = [200, 170, 101, 59, 101, 155];
+        let mut changed = original.clone();
+        changed.stats[1] = 170;
+        changed.stats[4] = 90;
+        let stale = BattleLead { level: 50, hp: 200, max_hp: 200, stats: [170, 101, 59, 101, 155], moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], item: 4, ability: 9 };
+        assert_eq!(patch_battle(&original, &changed, &stale).unwrap().stats, [170, 101, 59, 90, 155]);
+        // Built by the game: Attack 80 -> 90 (90 is 80 with a badge boost); nothing to do.
+        let mut was = cfg();
+        was.stats[1] = 80;
+        let mut now = was.clone();
+        now.stats[1] = 90;
+        let fresh = BattleLead { level: 50, hp: 100, max_hp: 100, stats: [90, 100, 100, 100, 100], moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], item: 4, ability: 9 };
+        assert_eq!(patch_battle(&was, &now, &fresh), None);
     }
 
     /// Issue 44: HP now set by hand is written within 1 and the maximum; left alone, full HP

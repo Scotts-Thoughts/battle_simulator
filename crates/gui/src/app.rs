@@ -25,8 +25,8 @@ use crate::theme::Bold;
 use crate::bundle;
 use crate::compare::CompareJob;
 use crate::form::{
-    FormCtx, Icon, IntList, add_step, apply_int_drop, card_int_drop, display_name, icon_button, interrupts_ui, learn_rules_ui, loss_rules_ui, section_ui,
-    summary as section_summary, take_int_drop, take_sweep,
+    FormCtx, Icon, IntList, add_step, apply_int_drop, card_int_drop, display_name, icon_button, interrupts_ui, learn_rules_ui, loss_rules_ui, new_interrupt,
+    placeholder_section, section_ui, summary as section_summary, take_int_drop, take_sweep,
 };
 use crate::issues_screen::{self, IssuesScreen};
 use crate::library::{self, QueueItem, QueueStatus, ResultMeta, SavedTest, TestSpec};
@@ -365,6 +365,9 @@ pub struct App {
     goto_line: Option<usize>,
     /// Set for one frame by "Expand all" / "Collapse all".
     force_open: Option<bool>,
+    /// The moves the strategy's steps could use when the cards were last drawn: a card whose
+    /// steps use one that has since gone (the moveset changed) opens by itself.
+    known_moves: Option<Vec<String>>,
 
     runs: u64,
     use_ci: bool,
@@ -411,10 +414,16 @@ pub struct App {
     /// The test as it was last saved (Save test or a bundle), as JSON: 6 Save shows as finished
     /// while the current test still matches it.
     saved_spec: Option<String>,
+    /// The bundles in `bundle::saved_dir`, for 1 Load, and when they were last listed.
+    saved_bundles: (Option<Instant>, Vec<(PathBuf, std::time::SystemTime)>),
+    /// Which copy of the app opens a double-clicked `.battlesim` file (`file_assoc`).
+    file_assoc: crate::file_assoc::Status,
     /// The strategy put aside when a battle against another trainer loaded, to bring back.
     put_aside: Option<PutAside>,
     /// Plans saved from a card, to put on another (`presets.json`).
     presets: Vec<Preset>,
+    /// `when … use` rules saved to put on any card with a click (`rule_presets.json`).
+    rule_presets: Vec<presets::RulePreset>,
     tests: Vec<SavedTest>,
     past: Vec<ResultMeta>,
     last_scan: Option<Instant>,
@@ -452,6 +461,9 @@ pub struct App {
     /// Testing across levels: the lowest and highest level (0: not chosen yet, around your
     /// Pokémon's own level).
     levels: (u8, u8),
+    /// Testing across EVs: the lowest and highest EVs (stat experience in Generations 1 and 2)
+    /// for the stat (`None`: not chosen yet, the whole range).
+    evs: Option<(u16, u16)>,
     /// The XP router route opened on 1 Load (`route_ui`), one being read, and why one could not be.
     route: Option<Arc<route::Route>>,
     route_loading: Option<route_ui::RouteLoading>,
@@ -501,6 +513,7 @@ impl App {
             disk_conflict: false,
             goto_line: None,
             force_open: None,
+            known_moves: None,
             runs: prefs.runs,
             use_ci: prefs.use_ci,
             ci: prefs.ci,
@@ -537,8 +550,11 @@ impl App {
             test_name: String::new(),
             confirm_new: false,
             saved_spec: None,
+            saved_bundles: (None, Vec::new()),
+            file_assoc: crate::file_assoc::status(),
             put_aside: None,
             presets: presets::load(),
+            rule_presets: presets::load_rules(),
             tests: Vec::new(),
             past: Vec::new(),
             last_scan: None,
@@ -560,6 +576,7 @@ impl App {
             others: (None, Vec::new()),
             compare: None,
             levels: (0, 0),
+            evs: None,
             route: None,
             route_loading: None,
             route_error: None,
@@ -943,6 +960,7 @@ impl App {
             learnable: game.backend.learnset(p.info.me.species, 0).into_iter().filter(|&(l, _)| l > p.info.me.level).map(|(l, m)| (l, name(m))).collect(),
             level: p.info.me.level,
             can_forget: game.backend.can_forget_moves(),
+            rule_presets: self.rule_presets.clone(),
             foes: p
                 .info
                 .foe_party
@@ -1226,7 +1244,7 @@ impl App {
         if self.job.is_some() {
             Some("a run is in progress")
         } else if self.compare.is_some() {
-            Some(if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Levels) { "levels are being tested (4 Test)" } else { "the variants are being compared (4 Test)" })
+            Some(if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Levels) { "levels are being tested (4 Test)" } else if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Evs) { "EVs are being tested (4 Test)" } else { "the variants are being compared (4 Test)" })
         } else if self.queue_running || self.queue_job.is_some() {
             Some("the queue is running (Queue)")
         } else if self.loading.is_some() {
@@ -1795,6 +1813,12 @@ impl App {
                 Err(e) => self.say(format!("Could not save: {e}")),
             }
         }
+    }
+
+    /// A file named on the command line (a double-clicked `.battlesim` bundle): opened as if it
+    /// were dropped on the window.
+    pub fn open_file(&mut self, path: PathBuf) {
+        self.dropped(path);
     }
 
     /// A file dropped on the window: a strategy or a save state, by extension.
@@ -2396,6 +2420,7 @@ impl App {
         let mut browse_replay = false;
         let mut browse_route = false;
         let mut browse_bundle = false;
+        let mut pick_bundle: Option<PathBuf> = None;
         let mut new_strategy = false;
         let mut undo_mon = false;
         let mut go_configure = false;
@@ -2578,6 +2603,53 @@ impl App {
                 });
             });
             ui.add_space(4.0);
+            // Saved bundles: the ones in the app's folder (6 Save), newest first.
+            if self.saved_bundles.0.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+                self.saved_bundles = (Some(Instant::now()), bundle::saved());
+            }
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let dir = bundle::saved_dir();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Saved bundles").bold().size(13.0));
+                    if let Some(d) = &dir {
+                        ui.add(egui::Label::new(egui::RichText::new(d.display().to_string()).size(12.0).color(theme::FAINT)).truncate());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(theme::ghost("Open bundle…")).on_hover_text("A .battlesim bundle from anywhere").clicked() {
+                            browse_bundle = true;
+                        }
+                        if let Some(d) = &dir
+                            && ui.add(theme::ghost("Show folder")).on_hover_text("Open the folder in Explorer").clicked()
+                        {
+                            let _ = std::fs::create_dir_all(d);
+                            let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(d).spawn();
+                        }
+                    });
+                });
+                let list = &self.saved_bundles.1;
+                if list.is_empty() {
+                    ui.label(egui::RichText::new("None yet. Save bundle on 6 Save puts the test, its save state and its results here as one .battlesim file; double-click one or drop it on the window to open it.").size(12.5).color(theme::MUTED));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (p, when) in list.iter().take(12) {
+                        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let age = match when.elapsed().map(|d| d.as_secs()).unwrap_or(0) {
+                            0..=89 => "just now".to_owned(),
+                            s @ 90..=5399 => format!("{} minutes ago", (s + 30) / 60),
+                            s @ 5400..=129_599 => format!("{} hours ago", (s + 1800) / 3600),
+                            s => format!("{} days ago", (s + 43_200) / 86_400),
+                        };
+                        if ui.add(theme::ghost(&name)).on_hover_text(format!("{}\nsaved {age}", p.display())).clicked() {
+                            pick_bundle = Some(p.clone());
+                        }
+                    }
+                    if list.len() > 12 {
+                        ui.label(egui::RichText::new(format!("and {} more (Open bundle…)", list.len() - 12)).size(12.0).color(theme::FAINT));
+                    }
+                });
+            });
+            ui.add_space(4.0);
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(p) = self.new_battle.ui(ui) {
@@ -2601,6 +2673,9 @@ impl App {
         }
         if browse_bundle {
             self.open_bundle_dialog();
+        }
+        if let Some(p) = pick_bundle {
+            self.open_bundle(p);
         }
         if browse_state {
             self.open_state_dialog();
@@ -2868,7 +2943,8 @@ impl App {
         let mut export_run: Option<u64> = None;
         let mut export_json = false;
         let mut copy = false;
-        let mut save_bundle = false;
+        let mut save_bundle: Option<bool> = None;
+        let mut register_assoc = false;
         let mut new = false;
         let has_state = !self.state.trim().is_empty();
         // Worked out first: the cards below also change fields of `self`.
@@ -2959,7 +3035,7 @@ impl App {
                 // ------------------------------------------------------------------ Bundle
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    section(ui, "Bundle", "Everything in one .battlesim file, to keep or to send: open it on 1 Load to have the test back as it is now.");
+                    section(ui, "Bundle", "Everything in one .battlesim file, to keep or to send: open it on 1 Load, drop it on the window or double-click it to have the test back as it is now.");
                     let tick = |ui: &mut egui::Ui, on: bool, text: &str| {
                         ui.label(egui::RichText::new(format!("{}  {text}", if on { "✔" } else { "–" })).size(12.5).color(if on { theme::TEXT2 } else { theme::FAINT }));
                     };
@@ -2980,8 +3056,47 @@ impl App {
                         None => tick(ui, false, "Results (none yet)"),
                     }
                     ui.add_space(4.0);
-                    if ui.add_enabled(has_state, theme::action("Save bundle…")).on_disabled_hover_text("Load a save state first").clicked() {
-                        save_bundle = true;
+                    let dir = bundle::saved_dir();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(has_state, |ui| {
+                            let b = ui.add(theme::action("Save bundle"));
+                            let b = match &dir {
+                                Some(d) => b.on_hover_text(format!("To {} (listed on 1 Load)", d.display())),
+                                None => b,
+                            };
+                            if b.on_disabled_hover_text("Load a save state first").clicked() {
+                                save_bundle = Some(false);
+                            }
+                            if ui.add(theme::ghost("Save as…")).on_hover_text("Pick the folder and name").on_disabled_hover_text("Load a save state first").clicked() {
+                                save_bundle = Some(true);
+                            }
+                        });
+                        if let Some(d) = &dir
+                            && ui.add(theme::ghost("Show folder")).on_hover_text(d.display().to_string()).clicked()
+                        {
+                            let _ = std::fs::create_dir_all(d);
+                            let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(d).spawn();
+                        }
+                    });
+                    if let Some(d) = &dir {
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Saves to {}", d.display())).size(12.0).color(theme::FAINT)).truncate());
+                    }
+                    use crate::file_assoc::Status;
+                    let (text, button) = match &self.file_assoc {
+                        Status::ThisCopy => (Some("Double-clicking a .battlesim file opens it in this copy of the app.".to_owned()), None),
+                        Status::Other(p) => (Some(format!("Double-clicking a .battlesim file opens another copy of the app ({}).", p.display())), Some("Use this copy")),
+                        Status::None => (Some("Double-clicking a .battlesim file doesn't open the app yet.".to_owned()), Some("Set up")),
+                        Status::Unsupported => (None, None),
+                    };
+                    if let Some(text) = text {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(text).size(12.0).color(theme::MUTED));
+                            if let Some(b) = button
+                                && ui.add(theme::ghost(b)).on_hover_text("Register .battlesim files with Windows for your user, to open in this exe").clicked()
+                            {
+                                register_assoc = true;
+                            }
+                        });
                     }
                 });
 
@@ -3069,22 +3184,48 @@ impl App {
             ui.ctx().copy_text(text);
             self.say("Summary copied");
         }
-        if save_bundle {
-            self.save_bundle();
+        if let Some(choose) = save_bundle {
+            self.save_bundle(choose);
+        }
+        if register_assoc {
+            match crate::file_assoc::register() {
+                Ok(()) => self.say("Double-clicking a .battlesim file now opens this copy"),
+                Err(e) => self.say(format!("Could not register .battlesim files: {e:#}")),
+            }
+            self.file_assoc = crate::file_assoc::status();
         }
         if new {
             self.new_test();
         }
     }
 
-    fn save_bundle(&mut self) {
+    /// Save the bundle: to the app's bundles folder (`bundle::saved_dir`) under the test's name,
+    /// or, with `choose`, wherever the user picks.
+    fn save_bundle(&mut self, choose: bool) {
         let spec = self.current_spec();
-        let name: String = self.test_title().chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
-        let mut d = rfd::FileDialog::new().add_filter("Battle Simulator bundle", &[bundle::EXTENSION]).set_file_name(format!("{}.{}", name.trim(), bundle::EXTENSION));
-        if let Some(dir) = Path::new(self.state.trim()).parent().filter(|p| p.is_dir()) {
-            d = d.set_directory(dir);
+        let name = self.test_title();
+        let dir = bundle::saved_dir();
+        if let Some(d) = &dir
+            && let Err(e) = std::fs::create_dir_all(d)
+        {
+            self.say(format!("Could not create {}: {e}", d.display()));
+            return;
         }
-        let Some(path) = d.save_file() else { return };
+        let path = match &dir {
+            Some(d) if !choose => bundle::free_path(d, &name),
+            _ => {
+                let fresh = bundle::free_path(dir.as_deref().unwrap_or(Path::new(".")), &name);
+                let mut d = rfd::FileDialog::new().add_filter("Battle Simulator bundle", &[bundle::EXTENSION]);
+                if let Some(f) = fresh.file_name() {
+                    d = d.set_file_name(f.to_string_lossy());
+                }
+                if let Some(dir) = &dir {
+                    d = d.set_directory(dir);
+                }
+                let Some(path) = d.save_file() else { return };
+                path
+            }
+        };
         let summary = self.summary_text();
         let contents = bundle::Contents {
             spec: &spec,
@@ -3096,6 +3237,7 @@ impl App {
         match bundle::write(&path, &contents) {
             Ok(()) => {
                 self.saved_spec = serde_json::to_string(&spec).ok();
+                self.saved_bundles.0 = None;
                 self.say(format!("Saved {}", path.display()));
             }
             Err(e) => self.say(format!("Could not save the bundle: {e:#}")),
@@ -3103,7 +3245,11 @@ impl App {
     }
 
     fn open_bundle_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Battle Simulator bundle", &[bundle::EXTENSION]).pick_file() {
+        let mut d = rfd::FileDialog::new().add_filter("Battle Simulator bundle", &[bundle::EXTENSION]);
+        if let Some(dir) = bundle::saved_dir().filter(|d| d.is_dir()) {
+            d = d.set_directory(dir);
+        }
+        if let Some(p) = d.pick_file() {
             self.open_bundle(p);
         }
     }
@@ -3155,6 +3301,16 @@ impl App {
         let foe_species: Vec<String> = self.prepared.as_ref().map(|p| p.info.foe_party.iter().map(|m| display_name(&m.species_name)).collect()).unwrap_or_default();
         let mut form_changed = false;
         let force_open = self.force_open.take();
+        // Moves my Pokémon could use last time and can't now: cards using them open.
+        let lost_moves: Vec<String> = match &ctx {
+            Some(c) => {
+                let now = c.move_options();
+                let lost = self.known_moves.as_ref().map(|before| before.iter().filter(|m| !now.iter().any(|n| n.eq_ignore_ascii_case(m))).cloned().collect()).unwrap_or_default();
+                self.known_moves = Some(now);
+                lost
+            }
+            None => Vec::new(),
+        };
         // A preset to save or delete (after the cards are drawn), or one put on a card.
         let preset_list = self.presets.clone();
         let mut preset_save: Option<Preset> = None;
@@ -3543,21 +3699,33 @@ impl App {
                         }
                         add
                     };
+                    // Starts with a condition: a `when … use` rule (the card's section too, if none).
+                    let when_button = |ui: &mut egui::Ui| -> bool {
+                        ui.add(theme::ghost("+ when").small())
+                            .on_hover_text(format!("add a \"when … use\" rule against {title}: use a move whenever a condition holds"))
+                            .clicked()
+                    };
                     match pos {
                         Some(i) => {
-                            let (default_open, n_int, n_off, n_lose, summary) = {
+                            let (default_open, n_int, n_off, n_lose, summary, missing) = {
                                 let section = &parsed.sections[i];
-                                let open = !section.interrupts.is_empty() || section.steps.len() > 1 || section.fallback.is_some() || !section.lose.is_empty();
+                                let missing = ctx.missing_moves(section);
+                                let open = !section.interrupts.is_empty() || section.steps.len() > 1 || section.fallback.is_some() || !section.lose.is_empty() || !missing.is_empty();
                                 let n_off = section.interrupts.iter().filter(|i| i.off).count();
-                                (open, section.interrupts.len(), n_off, section.lose.len(), section_summary(section))
+                                (open, section.interrupts.len(), n_off, section.lose.len(), section_summary(section), missing)
                             };
                             let id = ui.make_persistent_id(("card", t.to_string()));
                             let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
                             if let Some(o) = force_open {
                                 state.set_open(o);
                             }
+                            // The moveset just lost a move this card uses: open it to show where.
+                            if missing.iter().any(|m| lost_moves.iter().any(|l| l.eq_ignore_ascii_case(m))) {
+                                state.set_open(true);
+                            }
                             let mut remove = false;
                             let mut add: Option<String> = None;
+                            let mut add_when = false;
                             let mut preset: Option<presets::Act> = None;
                             let card = theme::card().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -3589,6 +3757,7 @@ impl App {
                                                 preset = presets::menu(ui, preset_id, &preset_list, true, &preset_species, &ctx);
                                                 if !orphan {
                                                     ui.add_space(6.0);
+                                                    add_when = when_button(ui);
                                                     add = move_buttons(ui);
                                                 }
                                             },
@@ -3614,6 +3783,11 @@ impl App {
                                                 if n_lose > 0 {
                                                     theme::pill(ui, &format!("lost when ×{n_lose}"), theme::BAD, theme::BAD_BG);
                                                 }
+                                                if !missing.is_empty() {
+                                                    let names = missing.iter().map(|m| if m.is_empty() { "(no move)".to_string() } else { m.clone() }).collect::<Vec<_>>().join(", ");
+                                                    theme::pill(ui, &format!("unknown move: {names}"), theme::BAD, theme::BAD_BG)
+                                                        .on_hover_text("Your Pokémon doesn't know these moves any more; the steps or rules using them are in red");
+                                                }
                                                 ui.add(egui::Label::new(egui::RichText::new(summary).monospace().size(12.5).color(theme::TEXT2)).truncate());
                                             },
                                         );
@@ -3629,6 +3803,13 @@ impl App {
                                 && let Some(sec) = parsed.sections.get_mut(i)
                             {
                                 add_step(sec, &ctx, &mv);
+                                form_changed = true;
+                                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+                                state.set_open(true);
+                                state.store(ui.ctx());
+                            }
+                            if add_when && let Some(sec) = parsed.sections.get_mut(i) {
+                                sec.interrupts.push(new_interrupt(&ctx, &ctx.foe_moves(&t)));
                                 form_changed = true;
                                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
                                 state.set_open(true);
@@ -3663,7 +3844,7 @@ impl App {
                                 (_, Some(n)) => format!("no section yet; the {n} (all) one covers it"),
                                 _ => "no section yet".to_string(),
                             };
-                            egui::Frame::new().stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            let empty = egui::Frame::new().stroke(egui::Stroke::new(1.0, theme::BORDER2)).corner_radius(2).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     sprite(ui);
@@ -3682,6 +3863,13 @@ impl App {
                                             Some(presets::Act::Save(_)) | None => {}
                                         }
                                         ui.add_space(6.0);
+                                        if when_button(ui) {
+                                            // A section needs a step: `best` holds the place until a move is added.
+                                            let mut sec = placeholder_section(&t);
+                                            sec.interrupts.push(new_interrupt(&ctx, &ctx.foe_moves(&t)));
+                                            parsed.sections.push(sec);
+                                            form_changed = true;
+                                        }
                                         if let Some(mv) = move_buttons(ui) {
                                             parsed.sections.push(Section { target: t.clone(), interrupts: vec![], steps: vec![ctx.new_step(&mv)], fallback: None, lose: vec![], line: 0 });
                                             form_changed = true;
@@ -3691,6 +3879,8 @@ impl App {
                                     });
                                 });
                             });
+                            // A rule dragged here makes the card's section.
+                            card_int_drop(ui, &empty.response, IntList::Section(t.clone()));
                         }
                     }
                     ui.add_space(2.0);
@@ -3732,6 +3922,24 @@ impl App {
         if toggle_text {
             self.show_text = !self.show_text;
             self.save_prefs();
+        }
+        match presets::take_rule_act(ui.ctx()) {
+            Some(presets::RuleAct::Save(p)) => {
+                let name = p.name.clone();
+                presets::put_rule(&mut self.rule_presets, p);
+                match presets::save_rules(&self.rule_presets) {
+                    Ok(()) => self.say(format!("Saved the rule \"{name}\"; its tile beside \"+ when … use\" on any card puts it there")),
+                    Err(e) => self.say(format!("Couldn't save the rule: {e:#}")),
+                }
+            }
+            Some(presets::RuleAct::Delete(name)) => {
+                self.rule_presets.retain(|p| !p.name.eq_ignore_ascii_case(&name));
+                match presets::save_rules(&self.rule_presets) {
+                    Ok(()) => self.say(format!("Deleted the rule preset \"{name}\"")),
+                    Err(e) => self.say(format!("Couldn't save the rule presets: {e:#}")),
+                }
+            }
+            None => {}
         }
         if let Some(p) = preset_save {
             let name = p.name.clone();
@@ -3845,6 +4053,8 @@ impl App {
             self.compare_card(ui);
             ui.add_space(12.0);
             self.levels_card(ui);
+            ui.add_space(12.0);
+            self.evs_card(ui);
             ui.add_space(12.0);
             self.route_test_card(ui);
             ui.add_space(12.0);
@@ -4683,6 +4893,7 @@ impl App {
                                 "queue" => "queue",
                                 "compare" => "comparison",
                                 "levels" => "level test",
+                                "evs" => "EV test",
                                 _ => "run",
                             };
                             ui.label(egui::RichText::new(format!("{} · {from}", crate::issues::ago(&m.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&m.finished));

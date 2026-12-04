@@ -6,6 +6,8 @@
 //!
 //! Testing across levels (also 4 Test) runs on the same machinery: one strategy, with your Pokémon
 //! at each level of a range (its stats worked out again for each), every level on the same battles.
+//! So does testing across EVs: one strategy, with one of your Pokémon's EVs (stat experience in
+//! Generations 1 and 2) at each value of a range.
 //! So does testing a route: each battle of a replay that is in an XP router route, with your Pokémon
 //! as the route has it there and the battle's own strategy (or one from the route's plan).
 
@@ -55,6 +57,8 @@ pub enum Kind {
     Variants,
     /// One strategy at each level of a range (each entry's id is its level).
     Levels,
+    /// One strategy with one stat's EVs at each value of a range (each entry's id is the value).
+    Evs,
     /// Every battle of a replay that is in a route, with your Pokémon as the route has it there
     /// (each entry's id is its battle's index in the route).
     Route,
@@ -114,6 +118,10 @@ pub struct CompareJob {
     /// The save state whose variants these are.
     pub state: String,
     pub kind: Kind,
+    /// A test across levels or EVs: the strategy (variant) being tested.
+    pub subject: String,
+    /// A test across EVs: the stat ("Atk").
+    pub stat: String,
 }
 
 impl CompareJob {
@@ -123,7 +131,7 @@ impl CompareJob {
         let cancel = Arc::new(AtomicBool::new(false));
         let (l, c) = (live.clone(), cancel.clone());
         let handle = std::thread::spawn(move || work(kind, entries, until, game, &l, &c));
-        CompareJob { live, cancel, handle: Some(handle), started: Instant::now(), state, kind }
+        CompareJob { live, cancel, handle: Some(handle), started: Instant::now(), state, kind, subject: String::new(), stat: String::new() }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -276,13 +284,14 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     match kind {
         Kind::Variants if runnable < 2 => anyhow::bail!("{} of the variants can run; a comparison needs two", if runnable == 0 { "none" } else { "only one" }),
         Kind::Levels if runnable == 0 => anyhow::bail!("none of the levels can run"),
+        Kind::Evs if runnable == 0 => anyhow::bail!("none of the EV values can run"),
         Kind::Route if runnable == 0 => anyhow::bail!("none of the battles can run"),
         _ => {}
     }
     let spec0 = &entries[0].spec;
     let most = until.most();
-    // A levels test never stops early, so each level runs all its battles in one pass.
-    let round = if kind == Kind::Levels { most } else { round_size(spec0.threads.max(1)) };
+    // A levels (or EVs) test never stops early, so each level runs all its battles in one pass.
+    let round = if matches!(kind, Kind::Levels | Kind::Evs) { most } else { round_size(spec0.threads.max(1)) };
     let mut records: Vec<Vec<RunRecord>> = vec![Vec::new(); entries.len()];
     let mut done_each = 0u64;
     let mut rounds = 0u32;
@@ -333,6 +342,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     // writes ~50 MB of battles a level, and 21 levels one after another took 2 s.
     let source = match kind {
         Kind::Levels => "levels",
+        Kind::Evs => "evs",
         Kind::Route => "route",
         Kind::Variants => "compare",
     };
@@ -341,8 +351,8 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     let saved = at_once(0..entries.len(), spec0.threads.min(SAVE_THREADS), &AtomicBool::new(false), |i| {
         let (Some(r), false) = (&ready[i], records[i].is_empty()) else { return None };
         let mut spec = r.spec.clone();
-        if kind == Kind::Levels {
-            // "Variant 1 · Level 45" under History.
+        if matches!(kind, Kind::Levels | Kind::Evs) {
+            // "Variant 1 · Level 45" (or "Variant 1 · 252 Atk EVs") under History.
             spec.name = format!("{} · {}", spec.name, entries[i].name);
         }
         spec.runs = records[i].len() as u64;
@@ -385,16 +395,19 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         let verdict = route_verdict(&rows);
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
         let settings = format!("{} · {} · seed {}", until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
-        let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict };
+        let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict, ..Default::default() };
         return Ok(Finished { comparison, results: Vec::new() });
     }
-    if kind == Kind::Levels {
-        let verdict = levels_verdict(&rows, best.map(|b| entries[b].id));
+    if matches!(kind, Kind::Levels | Kind::Evs) {
+        // A row by its id: "level 45", or by its name: "252 Atk EVs".
+        let at = |id: u64| if kind == Kind::Levels { format!("level {id}") } else { entries.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| id.to_string()) };
+        let verdict = levels_verdict(&rows, best.map(|b| entries[b].id), at);
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
         let first = entries.first().map(|e| e.id).unwrap_or(0);
         let last = entries.last().map(|e| e.id).unwrap_or(0);
-        let settings = format!("{} · levels {first}–{last} · {} · {} · seed {}", spec0.name, until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
-        let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict };
+        let range = if kind == Kind::Levels { format!("levels {first}–{last}") } else { format!("{} {first}–{last}", entries.first().map(|e| e.name.split_once(' ').map(|(_, unit)| unit).unwrap_or("")).unwrap_or("")) };
+        let settings = format!("{} · {range} · {} · {} · seed {}", spec0.name, until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
+        let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict, ..Default::default() };
         return Ok(Finished { comparison, results: Vec::new() });
     }
     let verdict = match (winner, best) {
@@ -413,21 +426,22 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     };
     let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
     let settings = format!("{} · {} · seed {}", until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
-    let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: winner.map(|w| entries[w].id), verdict };
+    let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: winner.map(|w| entries[w].id), verdict, ..Default::default() };
     Ok(Finished { comparison, results })
 }
 
-/// One line on a test across levels: the win rate at the lowest and highest level, the best, and
-/// the lowest level as good as the best within chance. Each row's id is its level.
-fn levels_verdict(rows: &[CompareRow], best: Option<u64>) -> String {
+/// One line on a test across levels (or EVs): the win rate at the lowest and highest level, the
+/// best, and the lowest level as good as the best within chance. Each row's id is its level (or
+/// EVs); `at` says it in words ("level 45", "252 Atk EVs").
+fn levels_verdict(rows: &[CompareRow], best: Option<u64>, at: impl Fn(u64) -> String) -> String {
     let ran: Vec<(&CompareRow, &VariantResult)> = rows.iter().filter_map(|r| r.result.as_ref().map(|x| (r, x))).collect();
     let (Some(lo), Some(hi), Some(best)) = (ran.first(), ran.last(), best) else { return "Nothing to compare.".into() };
     let Some((_, b)) = ran.iter().find(|(r, _)| r.id == best) else { return "Nothing to compare.".into() };
     let pct = |x: &VariantResult| format!("{:.1}%", x.win_rate * 100.0);
     if ran.len() == 1 {
-        return format!("{} at level {}.", pct(lo.1), lo.0.id);
+        return format!("{} at {}.", pct(lo.1), at(lo.0.id));
     }
-    let mut line = format!("{} at level {}, {} at level {}. Best: level {} ({})", pct(lo.1), lo.0.id, pct(hi.1), hi.0.id, best, pct(b));
+    let mut line = format!("{} at {}, {} at {}. Best: {} ({})", pct(lo.1), at(lo.0.id), pct(hi.1), at(hi.0.id), at(best), pct(b));
     // The lowest level from which every level up to the best is within chance of it.
     let mut from = best;
     for (r, _) in ran.iter().rev().filter(|(r, _)| r.id < best) {
@@ -438,7 +452,7 @@ fn levels_verdict(rows: &[CompareRow], best: Option<u64>) -> String {
         }
     }
     if from < best {
-        line += &format!("; from level {from} on, within chance of it");
+        line += &format!("; from {} on, within chance of it", at(from));
     }
     line + "."
 }

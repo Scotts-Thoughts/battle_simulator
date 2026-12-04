@@ -996,3 +996,47 @@ fn crystal_best_picks_the_sure_and_first_knockout() {
 fn emerald_best_picks_the_sure_and_first_knockout() {
     best_picks_the_sure_and_first_knockout(GameKind::Emerald, |_| "318".into());
 }
+
+/// A new nature on your Pokémon (`MonConfig::nature`): the party gets a personality with that
+/// nature, and the battle's stats are the ones the formula gives for it, one raised by a tenth and
+/// one lowered, whether the game builds the battle or a state saved after the send-out is patched.
+fn change_nature(kind: GameKind, mon: &str, trainer: &str) {
+    let Some(game) = game(kind) else { return };
+    let state = fixture(game, &[mon], trainer);
+    let p0 = sim::prepare(game, &state, &Default::default()).unwrap();
+    let lead = p0.lead.clone().expect("the lead's settings");
+    let old = lead.nature.expect("a Gen 3 lead has a nature");
+    // Adamant (+Attack, -Sp.Atk), or Modest (+Sp.Atk, -Attack) if it already is Adamant.
+    let new = if old == 3 { 15 } else { 3 };
+    let (up, down) = sim::edit::nature_effect(new).unwrap();
+    let mut cfg = lead.clone();
+    cfg.nature = Some(new);
+    cfg.stats = game.backend.calc_stats(&cfg);
+    cfg.hp = Some(cfg.stats[0]);
+    let mut neutral = cfg.clone();
+    neutral.nature = Some(0);
+    let neutral = game.backend.calc_stats(&neutral);
+    assert!(cfg.stats[1 + up] > neutral[1 + up] && cfg.stats[1 + down] < neutral[1 + down], "{kind:?}: {:?} vs neutral {:?}", cfg.stats, neutral);
+    let opts = sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() };
+
+    let p = sim::prepare(game, &state, &opts).unwrap();
+    assert_eq!(p.info.me.stats.as_slice(), &cfg.stats[1..], "{kind:?}: the battle's stats follow the new nature");
+    assert_eq!(p.info.me.max_hp, cfg.stats[0], "{kind:?}");
+    let mut m = game.machine(p.machine).unwrap();
+    m.restore(&p.snapshot);
+    let after = game.backend.lead_config(m.as_ref()).unwrap();
+    assert_eq!((after.nature, after.species, after.level), (Some(new), lead.species, lead.level), "{kind:?}: the party holds the new nature");
+
+    let p2 = sim::prepare(game, &p0.snapshot, &opts).unwrap();
+    assert_eq!(p2.info.me.stats.as_slice(), &cfg.stats[1..], "{kind:?}: patched with the new nature");
+}
+
+#[test]
+fn emerald_nature_reaches_the_battle() {
+    change_nature(GameKind::Emerald, WALLACE_MON, "335");
+}
+
+#[test]
+fn firered_nature_reaches_the_battle() {
+    change_nature(GameKind::FireRed, LANCE_MON, "413");
+}

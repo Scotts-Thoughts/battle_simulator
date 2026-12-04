@@ -27,6 +27,8 @@ pub struct FormCtx {
     pub level: u8,
     /// The simulator can pick the move to forget for a new one in this game.
     pub can_forget: bool,
+    /// Saved `when … use` rules, a tile each beside `+ when … use`.
+    pub rule_presets: Vec<crate::presets::RulePreset>,
 }
 
 impl FormCtx {
@@ -51,6 +53,29 @@ impl FormCtx {
     /// each turn).
     pub fn move_options(&self) -> Vec<String> {
         self.my_moves.iter().chain(&self.mimic_moves).cloned().chain(std::iter::once("best".to_string())).collect()
+    }
+
+    /// Whether a step or rule can use `mv`: one of my moves, one Mimic can copy, or `best`.
+    pub fn can_use(&self, mv: &str) -> bool {
+        is_best(mv) || self.my_moves.iter().chain(&self.mimic_moves).any(|m| m.eq_ignore_ascii_case(mv))
+    }
+
+    /// The moves a section's steps, rules and fallback use that my Pokémon can't (each once, in
+    /// the order they come).
+    pub fn missing_moves(&self, section: &Section) -> Vec<String> {
+        let used = section
+            .steps
+            .iter()
+            .flat_map(|s| s.moves())
+            .chain(section.interrupts.iter().map(|i| &i.action))
+            .chain(section.fallback.iter());
+        let mut out: Vec<String> = Vec::new();
+        for m in used {
+            if !self.can_use(&m.name) && !out.iter().any(|o| o.eq_ignore_ascii_case(&m.name)) {
+                out.push(m.name.clone());
+            }
+        }
+        out
     }
 
     fn kind(&self, mv: &MoveRef) -> MoveKind {
@@ -184,14 +209,32 @@ fn stat_toggle(ui: &mut egui::Ui, stat: &mut Stat) -> bool {
     }
 }
 
+/// A move dropdown. A move that isn't one of `options` (one my Pokémon no longer knows, say) is
+/// drawn in red, so the step or rule using it stands out.
 fn move_combo(ui: &mut egui::Ui, id: impl std::hash::Hash, m: &mut MoveRef, options: &[String]) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id).selected_text(m.name.clone()).width(130.0).show_ui(ui, |ui| {
-        for o in options {
-            if ui.selectable_label(m.name.eq_ignore_ascii_case(o), o).clicked() {
-                *m = MoveRef::new(o);
-                changed = true;
+    let missing = !options.iter().any(|o| o.eq_ignore_ascii_case(&m.name));
+    ui.scope(|ui| {
+        let mut text = egui::RichText::new(m.name.clone());
+        if missing {
+            let v = &mut ui.visuals_mut().widgets;
+            for w in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
+                w.bg_fill = theme::BAD_BG;
+                w.weak_bg_fill = theme::BAD_BG;
+                w.bg_stroke = egui::Stroke::new(1.5, theme::BAD);
             }
+            text = text.color(theme::BAD).strong();
+        }
+        let r = egui::ComboBox::from_id_salt(id).selected_text(text).width(130.0).show_ui(ui, |ui| {
+            for o in options {
+                if ui.selectable_label(m.name.eq_ignore_ascii_case(o), o).clicked() {
+                    *m = MoveRef::new(o);
+                    changed = true;
+                }
+            }
+        });
+        if missing {
+            r.response.on_hover_text(format!("Your Pokémon doesn't know {} any more: pick another move", if m.name.is_empty() { "this move".to_string() } else { m.name.clone() }));
         }
     });
     changed
@@ -228,7 +271,8 @@ fn title_case(s: &str) -> String {
 }
 
 pub fn display_name(s: &str) -> String {
-    title_case(s)
+    // "PKMN TRAINER" -> "PKMN Trainer", as the games print it (not "Pkmn").
+    title_case(s).split(' ').map(|w| if w == "Pkmn" { "PKMN" } else { w }).collect::<Vec<_>>().join(" ")
 }
 
 /// One line describing a section's steps, for a collapsed card.
@@ -243,6 +287,8 @@ pub enum Icon {
     Cross,
     /// Two overlapping squares: make a copy.
     Duplicate,
+    /// A floppy disk: save.
+    Save,
 }
 
 /// A small painted icon button (the default fonts lack arrow glyphs): a square button, cut as
@@ -278,6 +324,16 @@ pub fn icon_button_response(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::R
             p.line_segment([at(2.0, -5.0), at(2.0, -2.0)], stroke);
             p.line_segment([at(-5.0, -5.0), at(-5.0, 2.0)], stroke);
             p.line_segment([at(-5.0, 2.0), at(-2.0, 2.0)], stroke);
+        }
+        Icon::Save => {
+            // The disk's outline with its top-right corner cut, the shutter at the top and the
+            // label at the bottom.
+            let stroke = egui::Stroke::new(1.3, color);
+            let at = |x: f32, y: f32| c + egui::vec2(x, y);
+            let outline = vec![at(-5.0, -5.0), at(3.0, -5.0), at(5.0, -3.0), at(5.0, 5.0), at(-5.0, 5.0)];
+            p.add(egui::Shape::closed_line(outline, stroke));
+            p.rect_stroke(egui::Rect::from_min_max(at(-2.5, -5.0), at(2.0, -1.5)), 0.0, stroke, egui::StrokeKind::Middle);
+            p.rect_filled(egui::Rect::from_min_max(at(-3.0, 1.5), at(3.0, 5.0)), 0.0, color);
         }
     }
     resp
@@ -344,7 +400,7 @@ fn rebuild(conn: Conn, leaves: &[(bool, Expr)]) -> Expr {
     })
 }
 
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 20] = [
     "enemy move can KO me",
     "my move can KO enemy",
     "my move always KOs enemy",
@@ -361,6 +417,10 @@ const KINDS: [&str; 16] = [
     "weather turns left",
     "I outspeed enemy",
     "enemy outspeeds me",
+    "enemy out is",
+    "enemy's Pokémon is alive",
+    "enemy just came in",
+    "enemies left",
 ];
 
 fn kind_of(e: &Expr) -> usize {
@@ -381,6 +441,10 @@ fn kind_of(e: &Expr) -> usize {
         Expr::Cmp(Quantity::WeatherTurns, ..) => 13,
         Expr::Outspeeds(Who::Me) => 14,
         Expr::Outspeeds(Who::Foe) => 15,
+        Expr::FoeIs(_) => 16,
+        Expr::FoeAlive(_) => 17,
+        Expr::FoeJustIn => 18,
+        Expr::Cmp(Quantity::FoesLeft, ..) => 19,
         _ => usize::MAX,
     }
 }
@@ -405,8 +469,56 @@ fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String], action: Option
         12 => Expr::Cmp(Quantity::FoePp(MoveRef::new(&foe)), CmpOp::Eq, Quantity::Literal(0)),
         14 => Expr::Outspeeds(Who::Me),
         15 => Expr::Outspeeds(Who::Foe),
+        16 => Expr::FoeIs(first_foe(ctx)),
+        17 => Expr::FoeAlive(first_foe(ctx)),
+        18 => Expr::FoeJustIn,
+        19 => Expr::Cmp(Quantity::FoesLeft, CmpOp::Gt, Quantity::Literal(1)),
         _ => Expr::Cmp(Quantity::WeatherTurns, CmpOp::Eq, Quantity::Literal(1)),
     }
+}
+
+/// The trainer's first Pokémon, for a new "enemy out is" or "is alive" part.
+fn first_foe(ctx: &FormCtx) -> Target {
+    ctx.foes.first().map_or(Target::Slot(1), |(s, _)| Target::Species(s.clone()))
+}
+
+/// One of the trainer's Pokémon: by species, or (for a species the trainer has more than once)
+/// by party slot as well.
+fn foe_combo(ui: &mut egui::Ui, id: egui::Id, t: &mut Target, ctx: &FormCtx) -> bool {
+    let mut options: Vec<Target> = Vec::new();
+    for (s, _) in &ctx.foes {
+        if !options.iter().any(|o| matches!(o, Target::Species(n) if n.eq_ignore_ascii_case(s))) {
+            options.push(Target::Species(s.clone()));
+        }
+    }
+    for (i, (s, _)) in ctx.foes.iter().enumerate() {
+        if ctx.foes.iter().filter(|(x, _)| x.eq_ignore_ascii_case(s)).count() > 1 {
+            options.push(Target::Slot(i as u8 + 1));
+        }
+    }
+    let same = |a: &Target, b: &Target| match (a, b) {
+        (Target::Species(x), Target::Species(y)) => sim::backend::normalize(x) == sim::backend::normalize(y),
+        (a, b) => a == b,
+    };
+    if !options.iter().any(|o| same(o, t)) {
+        options.push(t.clone());
+    }
+    let label = |o: &Target| match o {
+        Target::Slot(n) => match ctx.foes.get(*n as usize - 1) {
+            Some((s, _)) => format!("#{n} {s}"),
+            None => format!("#{n}"),
+        },
+        o => o.to_string(),
+    };
+    let list: Vec<(u16, String)> = options.iter().enumerate().map(|(i, o)| (i as u16, label(o))).collect();
+    let now = options.iter().position(|o| same(o, t)).unwrap_or(0) as u16;
+    let mut value = now;
+    let changed = crate::mon_edit::search_combo(ui, id, &label(&options[now as usize]), &list, &mut value, 130.0, now);
+    if changed && value != now {
+        *t = options[value as usize].clone();
+        return true;
+    }
+    false
 }
 
 fn who_combo(ui: &mut egui::Ui, id: impl std::hash::Hash, w: &mut Who) -> bool {
@@ -549,6 +661,23 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
                 "A speed tie, which the game settles at random, counts for neither side; Quick Claw's chance does not count.",
             );
             ui.label(egui::RichText::new("same-priority moves").color(theme::MUTED)).on_hover_text(tip);
+        }
+        Expr::FoeIs(t) => changed |= foe_combo(ui, id.with("foeis"), t, ctx),
+        Expr::FoeAlive(t) => {
+            changed |= foe_combo(ui, id.with("alive"), t, ctx);
+            ui.label(egui::RichText::new("out or in the party").color(theme::MUTED))
+                .on_hover_text("Has HP left, whether it is out now or still waiting. Pick \"not\" for one that has fainted.");
+        }
+        Expr::FoeJustIn => {
+            ui.label(egui::RichText::new("first move against it").color(theme::MUTED)).on_hover_text(
+                "The enemy Pokémon out has just come in, sent out or dragged out by Roar or Whirlwind: this is the first move chosen against it.",
+            );
+        }
+        Expr::Cmp(Quantity::FoesLeft, op, rhs) => {
+            changed |= op_combo(ui, id.with("op"), op);
+            changed |= literal(ui, rhs, 0..=6, "");
+            ui.label(egui::RichText::new("counting the one out").color(theme::MUTED))
+                .on_hover_text("Enemy Pokémon with HP left, the one out included: above 1, the one out is not their last.");
         }
         other => {
             ui.monospace(other.to_string());
@@ -1117,10 +1246,12 @@ pub fn apply_int_drop(s: &mut Strategy, d: &IntDrop) -> bool {
     if same && !d.copy && (d.at == d.index || d.at == d.index + 1) {
         return false;
     }
-    if d.to.of(s).is_none() {
-        return false;
-    }
     let Some(int) = d.from.of(s).and_then(|l| l.get(d.index)).cloned() else { return false };
+    // A card with no section yet (cleared, or never given one) gets one for the rule.
+    if d.to.of(s).is_none() {
+        let IntList::Section(t) = &d.to else { return false };
+        s.sections.push(placeholder_section(t));
+    }
     let mut at = d.at;
     if !d.copy {
         d.from.of(s).unwrap().remove(d.index);
@@ -1189,8 +1320,8 @@ pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut 
                     changed = true;
                 }
                 // "when <condition> → use <move>", the condition's other parts below; room on the
-                // right for the four buttons.
-                let w = (ui.available_width() - 4.0 * 28.0).max(200.0);
+                // right for the five buttons.
+                let w = (ui.available_width() - 5.0 * 28.0).max(200.0);
                 ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     // Still editable when off, just dimmed.
                     if int.off {
@@ -1217,6 +1348,7 @@ pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut 
                     if icon_button(ui, Icon::Duplicate, "duplicate this (the copy goes just below)") {
                         op = Some((i, RowOp::Duplicate));
                     }
+                    save_rule_button(ui, id.with(("int-save", i)), int, &ctx.rule_presets);
                     ui.add_enabled_ui(i + 1 < n, |ui| {
                         if icon_button(ui, Icon::Down, "move down (checked later)") {
                             op = Some((i, RowOp::Down));
@@ -1248,12 +1380,17 @@ pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut 
         None => {}
     }
     changed |= op.is_some();
-    if ui.add(theme::dashed("+ when … use")).on_hover_text("use a move whenever a condition holds (stat stages, HP, status, weather, ...)").clicked() {
-        let mv = ctx.my_moves.first().cloned().unwrap_or_default();
-        let action = MoveRef::new(&mv);
-        ints.push(Interrupt { cond: default_leaf(0, ctx, foe_moves, Some(&action)), action, off: false, line: 0 });
-        changed = true;
-    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(theme::dashed("+ when … use")).on_hover_text("use a move whenever a condition holds (stat stages, HP, status, weather, ...)").clicked() {
+            ints.push(new_interrupt(ctx, foe_moves));
+            changed = true;
+        }
+        // Saved rules: a click puts one here, last.
+        if let Some(int) = rule_preset_tiles(ui, ctx) {
+            ints.push(int);
+            changed = true;
+        }
+    });
     // A dragged interrupt over this list: it goes between the rows nearest the pointer.
     let zone = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().min.y);
     if egui::DragAndDrop::has_payload_of_type::<IntDrag>(ui.ctx())
@@ -1277,6 +1414,85 @@ pub fn interrupts_ui(ui: &mut egui::Ui, id: egui::Id, list: IntList, ints: &mut 
     changed
 }
 
+/// A section to hold a rule put on a card that has none: a section needs a step, so it gets
+/// `best` (the best attack each turn) until a move is added.
+pub fn placeholder_section(t: &Target) -> Section {
+    let step = Step { action: MoveRef::new("best"), alternate: vec![], repeat: Repeat::UntilKo, retrap: false, line: 0 };
+    Section { target: t.clone(), interrupts: vec![], steps: vec![step], fallback: None, lose: vec![], line: 0 }
+}
+
+/// A new `when … use` rule: my first move, when the enemy can knock me out.
+pub fn new_interrupt(ctx: &FormCtx, foe_moves: &[String]) -> Interrupt {
+    let mv = ctx.my_moves.first().cloned().unwrap_or_default();
+    let action = MoveRef::new(&mv);
+    Interrupt { cond: default_leaf(0, ctx, foe_moves, Some(&action)), action, off: false, line: 0 }
+}
+
+/// The save button on a rule's row: a name, then Save keeps the rule as a preset (a tile beside
+/// `+ when … use` on every card).
+fn save_rule_button(ui: &mut egui::Ui, id: egui::Id, int: &Interrupt, saved: &[crate::presets::RulePreset]) {
+    let r = icon_button_response(ui, Icon::Save, "save this rule as a preset: a tile beside \"+ when … use\" on every card puts it there with one click");
+    theme::menu_under(ui, &r, |ui| {
+        ui.set_min_width(260.0);
+        ui.label(egui::RichText::new("Save this rule as a preset").size(12.0).color(theme::MUTED));
+        let name_id = id.with("name");
+        let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_else(|| display_name(&int.action.name));
+        ui.horizontal(|ui| {
+            let r = ui.add(theme::text_field(&mut name).hint_text("name").desired_width(170.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let exists = saved.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim()));
+            let ok = !name.trim().is_empty();
+            let b = ui.add_enabled(ok, theme::ghost(if exists { "Replace" } else { "Save" })).on_hover_text(if exists { "Replaces the preset with this name" } else { "Keep this rule to put on any card with a click" });
+            if ok && (b.clicked() || enter) {
+                crate::presets::ask_rule_act(ui.ctx(), crate::presets::RuleAct::Save(crate::presets::RulePreset::new(&name, int)));
+                ui.data_mut(|d| d.remove::<String>(name_id));
+                ui.close();
+            } else {
+                ui.data_mut(|d| d.insert_temp(name_id, name.clone()));
+            }
+        });
+        ui.label(egui::RichText::new(int.to_string()).monospace().size(11.5).color(theme::FAINT));
+    });
+}
+
+/// The saved rules, a tile each: a click gives the rule to put on this list; right-click deletes
+/// one. A tile whose move this Pokémon doesn't have is drawn in the warning colour.
+fn rule_preset_tiles(ui: &mut egui::Ui, ctx: &FormCtx) -> Option<Interrupt> {
+    let mut out = None;
+    for p in &ctx.rule_presets {
+        let int = p.interrupt();
+        let missing = match &int {
+            Ok(int) => {
+                let n = display_name(&int.action.name);
+                !(is_best(&n) || ctx.my_moves.iter().chain(&ctx.mimic_moves).any(|m| m.eq_ignore_ascii_case(&n)))
+            }
+            Err(_) => true,
+        };
+        let mut tip = match &int {
+            Ok(_) => p.rule.clone(),
+            Err(e) => format!("{}\n\ncan't be used: {e}", p.rule),
+        };
+        if missing && int.is_ok() {
+            tip = format!("Uses a move this Pokémon doesn't have\n\n{tip}");
+        }
+        tip.push_str("\n\nClick to add it here; right-click to delete the preset");
+        let tile = if missing { theme::tinted(&p.name, theme::WARN, theme::WARN_BG, theme::WARN) } else { theme::ghost(&p.name) };
+        let r = ui.add(tile.small()).on_hover_text(egui::RichText::new(tip).monospace());
+        if r.clicked()
+            && let Ok(int) = int
+        {
+            out = Some(int);
+        }
+        r.context_menu(|ui| {
+            if ui.add(theme::danger("Delete preset").small()).clicked() {
+                crate::presets::ask_rule_act(ui.ctx(), crate::presets::RuleAct::Delete(p.name.clone()));
+                ui.close();
+            }
+        });
+    }
+    out
+}
+
 /// One enemy mon's card. Returns true if anything changed.
 pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bool {
     let id = egui::Id::new(("section", section.target.to_string()));
@@ -1291,7 +1507,9 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
     let snapshot = section.clone();
     for (i, step) in section.steps.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add_sized([20.0, 24.0], egui::Label::new(egui::RichText::new((i + 1).to_string()).monospace().size(12.0).color(theme::FAINT)));
+            // The number in red when the step uses a move my Pokémon doesn't know.
+            let known = step.moves().all(|m| ctx.can_use(&m.name));
+            ui.add_sized([20.0, 24.0], egui::Label::new(egui::RichText::new((i + 1).to_string()).monospace().size(12.0).color(if known { theme::FAINT } else { theme::BAD })));
             // Leave room on the right for the variants, move and remove buttons.
             let w = (ui.available_width() - 134.0).max(200.0);
             ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -1362,7 +1580,11 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
         theme::caption(ui, "Fallback");
         let none = "next usable step";
         let mut picked: Option<Option<String>> = None;
-        egui::ComboBox::from_id_salt(id.with("fallback")).selected_text(section.fallback.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| none.into())).width(130.0).show_ui(ui, |ui| {
+        let mut fb_text = egui::RichText::new(section.fallback.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| none.into()));
+        if section.fallback.as_ref().is_some_and(|m| !ctx.can_use(&m.name)) {
+            fb_text = fb_text.color(theme::BAD).strong();
+        }
+        egui::ComboBox::from_id_salt(id.with("fallback")).selected_text(fb_text).width(130.0).show_ui(ui, |ui| {
             if ui.selectable_label(section.fallback.is_none(), none).clicked() {
                 picked = Some(None);
             }
@@ -1387,6 +1609,24 @@ pub fn section_ui(ui: &mut egui::Ui, section: &mut Section, ctx: &FormCtx) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every kind in the dropdown makes a part that shows as that kind again and survives being
+    /// written out and read back.
+    #[test]
+    fn every_condition_kind_round_trips() {
+        let ctx = FormCtx {
+            my_moves: vec!["Roar".into()],
+            foes: vec![("Pidgeot".into(), vec!["Gust".into()]), ("Mr. Mime".into(), vec![])],
+            ..Default::default()
+        };
+        for kind in 0..KINDS.len() {
+            let leaf = default_leaf(kind, &ctx, &["Gust".into()], None);
+            assert_eq!(kind_of(&leaf), kind, "{}", KINDS[kind]);
+            assert_eq!(strategy::parse::parse_expr(&leaf.to_string(), 1).unwrap(), leaf, "{}", KINDS[kind]);
+        }
+        let mime = Expr::Not(Box::new(Expr::FoeAlive(Target::Species("Mr. Mime".into()))));
+        assert_eq!(strategy::parse::parse_expr(&mime.to_string(), 1).unwrap().to_string(), mime.to_string());
+    }
 
     #[test]
     fn flatten_round_trip() {
@@ -1415,6 +1655,13 @@ mod tests {
         let printed = leaf("Rest").to_string();
         assert_eq!(printed, "my.status == any");
         assert_eq!(strategy::parse::parse_expr(&printed, 0).unwrap(), leaf("Rest"));
+    }
+
+    #[test]
+    fn moves_my_pokemon_lost_are_found() {
+        let ctx = FormCtx { my_moves: vec!["Slash".into(), "Protect".into()], ..Default::default() };
+        let s = strategy::parse("Onix:\n  when in_ko_range(any): Recover\n  Swords Dance / Protect x2, Slash, best\n  fallback: Tackle\n").unwrap();
+        assert_eq!(ctx.missing_moves(&s.sections[0]), ["Swords Dance", "Recover", "Tackle"]);
     }
 
     #[test]
@@ -1524,11 +1771,16 @@ mod tests {
         assert_eq!(names(&s.interrupts), ["when my.hp% < 50: Rest", "when my.hp% < 25: Rest"]);
         assert_eq!(s.sections[0].interrupts.len(), 2);
 
-        // A card with no section takes nothing.
+        // A card with no section gets one for it, with `best` as its step, and the strategy
+        // still parses.
         let mut s = strategy::parse::parse(text).unwrap();
         let ekans = IntList::Section(Target::Species("Ekans".into()));
-        assert!(!apply_int_drop(&mut s, &drop(&koffing, 0, &ekans, 0, false)));
-        assert_eq!(s.sections[0].interrupts.len(), 2);
+        assert!(apply_int_drop(&mut s, &drop(&koffing, 0, &ekans, 0, false)));
+        assert_eq!(s.sections[0].interrupts.len(), 1);
+        let new = s.sections.iter().find(|x| x.target == Target::Species("Ekans".into())).unwrap();
+        assert_eq!(names(&new.interrupts), ["when my.hp% < 50: Rest"]);
+        assert_eq!(new.steps.len(), 1);
+        assert!(strategy::parse::parse(&s.to_string()).is_ok());
     }
 
     /// The level-up moves lay out headless, a row per upcoming move and per other rule, and

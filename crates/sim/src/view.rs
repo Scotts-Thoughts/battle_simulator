@@ -94,6 +94,16 @@ impl strategy::BattleView for View<'_> {
         self.state.foe_party_hp.iter().filter(|&&hp| hp > 0).count() as u8
     }
 
+    fn foe_party(&self) -> Vec<(u16, u16)> {
+        let s = self.state;
+        let hp = |i: usize, hp: u16| if i == s.foe_slot as usize { s.foe.hp } else { hp };
+        s.foe_party_species.iter().zip(&s.foe_party_hp).enumerate().map(|(i, (&species, &h))| (species, hp(i, h))).collect()
+    }
+
+    fn species_named(&self, species: u16, name: &str) -> bool {
+        normalize(self.game.data.species_name(species)) == normalize(name)
+    }
+
     fn foe_can_ko_me(&self, mv: Option<u16>, crit: bool) -> bool {
         let hp = self.state.me.hp as u32;
         let moves: Vec<u16> = match mv {

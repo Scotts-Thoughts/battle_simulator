@@ -14,11 +14,12 @@ pub(crate) enum Graphic {
     Results,
     Variants,
     Levels,
+    Evs,
     Route,
 }
 
 impl Graphic {
-    pub const ALL: [Graphic; 7] = [Graphic::Setup, Graphic::Stats, Graphic::Plan, Graphic::Results, Graphic::Variants, Graphic::Levels, Graphic::Route];
+    pub const ALL: [Graphic; 8] = [Graphic::Setup, Graphic::Stats, Graphic::Plan, Graphic::Results, Graphic::Variants, Graphic::Levels, Graphic::Evs, Graphic::Route];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -28,6 +29,7 @@ impl Graphic {
             Graphic::Results => "Results",
             Graphic::Variants => "Variant comparison",
             Graphic::Levels => "Win rate by level",
+            Graphic::Evs => "Win rate by EVs",
             Graphic::Route => "Route test",
         }
     }
@@ -40,6 +42,7 @@ impl Graphic {
             Graphic::Results => "The last run: the win rate, who beats you and how, the HP left after wins",
             Graphic::Variants => "The last comparison of the battle's variants, ranked",
             Graphic::Levels => "The last test across levels: the win rate at each level, the best in green",
+            Graphic::Evs => "The last test across EVs: the win rate at each EV value of the stat, the best in green",
             Graphic::Route => "The last route test: every battle's win rate, the hardest in red",
         }
     }
@@ -53,6 +56,8 @@ enum Built {
     Results(graphics::Results),
     Variants(graphics::Comparison),
     Levels(graphics::Comparison),
+    /// The chart, the stat ("Atk"), what is counted ("EVs", "stat exp"), in even steps.
+    Evs(graphics::Comparison, String, String, bool),
     Route(graphics::Comparison),
 }
 
@@ -63,8 +68,9 @@ impl Built {
             Built::Stats(s) => graphics::save(path, |ui| graphics::stat_sheet(ui, s)),
             Built::Plan(p) => graphics::save_sized(path, graphics::plan_size(p), |ui| graphics::plan(ui, p)),
             Built::Results(r) => graphics::save(path, |ui| graphics::results(ui, r)),
-            Built::Variants(c) => graphics::save(path, |ui| graphics::ranking(ui, c)),
+            Built::Variants(c) => graphics::save_sized(path, graphics::ranking_size(c), |ui| graphics::ranking(ui, c)),
             Built::Levels(c) => graphics::save(path, |ui| graphics::levels(ui, c)),
+            Built::Evs(c, stat, unit, even) => graphics::save(path, |ui| graphics::evs(ui, c, stat, unit, *even)),
             Built::Route(c) => graphics::save(path, |ui| graphics::route(ui, c)),
         }
     }
@@ -119,6 +125,7 @@ impl App {
             Graphic::Results if self.results.is_none() => Some("run a test first (Ctrl+Enter)"),
             Graphic::Variants if set.and_then(|s| s.comparison.as_ref()).is_none() => Some("compare the battle's variants first (4 Test, Compare variants)"),
             Graphic::Levels if set.and_then(|s| s.levels.as_ref()).is_none() => Some("test across levels first (4 Test, Across levels)"),
+            Graphic::Evs if set.and_then(|s| s.evs.as_ref()).is_none() => Some("test across EVs first (4 Test, Across EVs)"),
             Graphic::Route if self.route_test.as_ref().is_none_or(|t| t.comparison.rows.is_empty()) => Some("test a route first (4 Test, Test route)"),
             _ => None,
         }
@@ -236,6 +243,8 @@ impl App {
             verdict: c.verdict.clone(),
             rows,
             winner: c.winner.and_then(|w| c.rows.iter().position(|r| r.id == w)),
+            target: None,
+            full_axis: self.prefs.graphics_full_axis,
         }
     }
 
@@ -245,14 +254,38 @@ impl App {
         }
         let state = self.state.trim();
         let set = self.variants.as_ref().filter(|s| s.state == state);
-        let battle = || set.map(|s| s.battle.clone()).filter(|b| !b.is_empty()).unwrap_or_else(|| self.battle_label());
+        // The battle as loaded (a set's saved label can be from an older version of the app).
+        let battle = || self.graphic_setup().map(|s| s.battle()).or_else(|| set.map(|s| s.battle.clone()).filter(|b| !b.is_empty())).unwrap_or_else(|| self.battle_label());
         Some(match g {
             Graphic::Setup => Built::Setup(self.graphic_setup()?),
             Graphic::Stats => Built::Stats(self.graphic_setup()?),
             Graphic::Plan => Built::Plan(self.graphic_plan()?),
             Graphic::Results => Built::Results(self.graphic_results()?),
             Graphic::Variants => Built::Variants(self.comparison(set?.comparison.as_ref()?, battle(), |r| r.name.clone(), |_| None)),
-            Graphic::Levels => Built::Levels(self.comparison(set?.levels.as_ref()?, battle(), |r| format!("L{}", r.id), |_| None)),
+            Graphic::Levels => {
+                let mut c = self.comparison(set?.levels.as_ref()?, self.levels_kicker()?, |r| format!("L{}", r.id), |_| None);
+                c.target = Some(self.prefs.levels_target.clamp(1, 100) as f64 / 100.0);
+                Built::Levels(c)
+            }
+            Graphic::Evs => {
+                let e = set?.evs.as_ref()?;
+                let mut c = self.comparison(e, self.evs_kicker()?, |r| r.id.to_string(), |_| None);
+                c.target = Some(self.prefs.levels_target.clamp(1, 100) as f64 / 100.0);
+                let (stat, unit) = ev_unit(e);
+                // In full on the graphic: "Win Rate by Speed EVs".
+                let long = match stat.as_str() {
+                    "Atk" => "Attack",
+                    "Def" => "Defense",
+                    "Spe" => "Speed",
+                    "SpA" => "Sp. Atk",
+                    "SpD" => "Sp. Def",
+                    "Spc" => "Special",
+                    s => s,
+                };
+                let stat = long.to_owned();
+                let even = e.rows.windows(2).all(|w| w[1].id == w[0].id + 4);
+                Built::Evs(c, stat, unit, even)
+            }
             Graphic::Route => {
                 let t = self.route_test.as_ref()?;
                 let route = self.route.as_ref().filter(|r| r.path.display().to_string() == t.route);
@@ -274,9 +307,50 @@ impl App {
         Some(self.build_graphic(g)?.save(path))
     }
 
+    /// A test across levels, over its graphic: "IB, TB, EQ, Sub · Nidoking Lv 60–80 vs Champion
+    /// Wallace" (the strategy tested, your Pokémon and the range, the trainer).
+    fn levels_kicker(&self) -> Option<String> {
+        let state = self.state.trim();
+        let c = self.variants.as_ref().filter(|s| s.state == state)?.levels.as_ref()?;
+        let (lo, hi) = (c.rows.iter().map(|r| r.id).min()?, c.rows.iter().map(|r| r.id).max()?);
+        let range = if lo == hi { format!("Lv {lo}") } else { format!("Lv {lo}–{hi}") };
+        let (species, trainer) = match self.graphic_setup() {
+            Some(s) => (display_name(&s.me.species), s.trainer.clone()),
+            None => {
+                let b = self.variants.as_ref().map(|s| s.battle.clone()).unwrap_or_default();
+                let (me, trainer) = b.split_once(" vs ").unwrap_or((&b, ""));
+                (me.split(' ').next().unwrap_or("").to_owned(), trainer.to_owned())
+            }
+        };
+        let battle = if trainer.is_empty() { format!("{species} {range}") } else { format!("{species} {range} vs {trainer}") };
+        Some(if c.subject.trim().is_empty() { battle } else { format!("{} · {battle}", c.subject.trim()) })
+    }
+
+    /// A test across EVs, over its graphic: "IB, TB, EQ, Sub · Nidoking Atk EVs 0–252 vs Champion
+    /// Wallace".
+    fn evs_kicker(&self) -> Option<String> {
+        let state = self.state.trim();
+        let c = self.variants.as_ref().filter(|s| s.state == state)?.evs.as_ref()?;
+        let (lo, hi) = (c.rows.iter().map(|r| r.id).min()?, c.rows.iter().map(|r| r.id).max()?);
+        let (stat, unit) = ev_unit(c);
+        let range = if lo == hi { format!("{lo} {stat} {unit}") } else { format!("{stat} {unit} {lo}–{hi}") };
+        let (species, trainer) = match self.graphic_setup() {
+            Some(s) => (display_name(&s.me.species), s.trainer.clone()),
+            None => {
+                let b = self.variants.as_ref().map(|s| s.battle.clone()).unwrap_or_default();
+                let (me, trainer) = b.split_once(" vs ").unwrap_or((&b, ""));
+                (me.split(' ').next().unwrap_or("").to_owned(), trainer.to_owned())
+            }
+        };
+        let battle = if trainer.is_empty() { format!("{species} {range}") } else { format!("{species} {range} vs {trainer}") };
+        Some(if c.subject.trim().is_empty() { battle } else { format!("{} · {battle}", c.subject.trim()) })
+    }
+
     /// "Nidoking L65 vs Champion Blue - Battle plan.png"
     fn graphic_file_name(&self, g: Graphic) -> String {
         let who = match g {
+            Graphic::Levels => self.levels_kicker().unwrap_or_else(|| self.battle_label()),
+            Graphic::Evs => self.evs_kicker().unwrap_or_else(|| self.battle_label()),
             Graphic::Route => self.route_test.as_ref().and_then(|t| std::path::Path::new(&t.route).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "route".into()),
             _ => self.graphic_setup().map(|s| s.battle()).unwrap_or_else(|| self.battle_label()),
         };
@@ -373,6 +447,22 @@ impl App {
                     }
                 });
             });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, "Win rate axis");
+                let mut full = self.prefs.graphics_full_axis;
+                ui.selectable_value(&mut full, false, "Zoomed to the data").on_hover_text("The axis stops a little over the highest win rate (0–30% when they are all low)");
+                ui.selectable_value(&mut full, true, "Always 0–100%").on_hover_text("The same scale on every graphic, to put them side by side");
+                ui.add_space(16.0);
+                theme::caption(ui, "Target win rate");
+                let mut target = self.prefs.levels_target;
+                ui.add(egui::DragValue::new(&mut target).range(1..=100).suffix("%")).on_hover_text("Win rate by level (and by EVs): the first level (or EV value) to reach it is picked out in green, and its line drawn there");
+                if full != self.prefs.graphics_full_axis || target != self.prefs.levels_target {
+                    self.prefs.graphics_full_axis = full;
+                    self.prefs.levels_target = target;
+                    self.prefs.save();
+                }
+            });
             ui.add_space(6.0);
             egui::Grid::new("graphics").num_columns(3).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
                 for g in Graphic::ALL {
@@ -393,4 +483,12 @@ impl App {
             self.export_all_graphics();
         }
     }
+}
+
+/// A test across EVs: its stat ("Atk") and what it counted ("EVs", or "stat exp" in Generations 1
+/// and 2), from its rows' names ("252 Atk EVs").
+fn ev_unit(c: &variants::Comparison) -> (String, String) {
+    let stat = c.stat.clone();
+    let unit = c.rows.first().and_then(|r| r.name.strip_prefix(&format!("{} {stat} ", r.id)).map(str::to_owned)).unwrap_or_else(|| "EVs".into());
+    (stat, unit)
 }

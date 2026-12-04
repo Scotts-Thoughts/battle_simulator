@@ -173,8 +173,10 @@ state can be opened; the game is recognized from it.
      between launches and go with a saved or queued test. The limits are the game's: Generation 1
      has no items or abilities, Generation 2 no abilities, and Generation 3 picks between the
      species' own two abilities (it stores which one); Generation 4 takes any ability. The nature
-     is shown, not changed (it comes from the personality value, which also sets gender and
-     ability).
+     (Generations 3 and 4) is picked from a list: it is written as a new personality value with
+     that nature that keeps the gender, shininess and ability. Enter, or picking from a list, moves
+     on to the next field: species, level, item, then the four moves, so a Pokémon can be set up
+     from the keyboard alone (type, Enter, type, Enter, ...).
 3. **Strategy**: the `.strat` text with live validation on the left (Open / Save / Save as, or
    Ctrl+O / Ctrl+S); on the right one collapsible card per enemy Pokémon, with its picture and a
    one-line summary of its steps (a species the trainer has more than once gets a card per party
@@ -571,13 +573,23 @@ the simulator does not drive yet, so there a move offered with every slot full i
 | `foe.pp(Sunny Day) == 0` | PP the enemy mon has left in that move (Generation 2 on; Generation 1 never uses up the enemy's PP, so it is an error there) |
 | `foe.used(Charm)` | The enemy mon used it since it came in |
 | `foe.last_move == Charm` (`"Body Slam"` with quotes for spaces) | Last move used |
-| `turn`, `turns_here`, `foes_left` | Turns you chose a move in this battle / against this mon; enemy mons left |
+| `turn`, `turns_here`, `foes_left` | Turns you chose a move in this battle / against this mon; enemy mons left, the one out included (`foes_left > 1`: the one out is not their last) |
+| `foe.is(Pidgeot)` / `foe.is(#3)` | The enemy mon out now is that species / party slot |
+| `alive(Pidgeot)` / `fainted(Pidgeot)` (`#3` works too) | That enemy mon still has HP left, out or waiting (for a species the trainer has twice, either one) / has fainted (= `not alive(...)`) |
+| `foe.just_in` | The enemy mon out has just come in, sent out or dragged out by Roar/Whirlwind: this is the first move chosen against it |
 | `in_ko_range(Body Slam)` | The enemy's Body Slam can KO me right now (its highest non-crit roll ≥ my HP) |
 | `in_ko_range(Body Slam, crit)` | The same, counting a critical hit |
 | `in_ko_range(any)` | Any of the enemy mon's moves (all four, revealed or not) |
 | `can_ko(Return)` / `always_kos(Return)` | My move can KO (highest roll) / always KOs (lowest roll); add `, crit` to count a crit |
 | `outspeeds` / `foe.outspeeds` | I (the enemy) move first if both sides use moves of the same priority, by the game's own turn-order rule as things stand: Generations 1–2 compare the battle Speed in RAM (stage and paralysis already applied); Generation 3 adds Swift Swim/Chlorophyll, the third badge's boost (yours only) and Macho Brace; Generation 4 adds Simple, Choice Scarf, Iron Ball, Macho Brace and the Power items, Quick Powder, Quick Feet, Slow Start, Unburden, Tailwind, Custap Berry, Lagging Tail/Full Incense, Stall and Trick Room. A speed tie, which the game settles at random, counts for neither side (`not foe.outspeeds` means faster or tied). Quick Claw's random chance is not counted, and neither is the move's priority (Quick Attack, Counter, ...) |
 | `can_ko(Return, 50%)` | My move KOs with at least a 50% chance: the share of its damage rolls that KO (for a multi-hit move, also over the number of hits: 2–5 hits come 3/8, 3/8, 1/8, 1/8). It assumes the move hits; `, crit` works as above |
+
+For example, to phaze with Roar only while it can work, until the enemy's Pidgeot is out
+(before the first section, so it applies whichever enemy is out):
+
+```
+when foes_left > 1 and alive(Pidgeot) and not foe.is(Pidgeot): Roar
+```
 
 Validation runs before anything simulates: every move must exist and be yours (or, in
 `in_ko_range` / `foe.used`, one that enemy actually knows), every section must name a mon the

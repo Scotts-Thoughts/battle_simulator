@@ -172,10 +172,8 @@ struct Player<'g> {
     turn_starts: Vec<u64>,
     /// The whole battle has been simulated.
     done: bool,
-    /// A turn asked for (or the one to open at) that the simulation has not reached yet.
+    /// A turn asked for that the simulation has not reached yet.
     pending_turn: Option<u32>,
-    /// The turn the viewer opened at (0 for the start).
-    open_turn: u32,
     /// The controls have moved the position since the viewer opened.
     navigated: bool,
     pos: u64,
@@ -204,11 +202,12 @@ impl Player<'_> {
         let record = f.record.take();
         drop(f);
         if finished && !self.navigated {
-            // The battle is complete: unless the controls moved it, play it from where the viewer
-            // opened (the start, or the turn asked for), wherever playback had got to meanwhile.
+            // The battle is complete: unless the controls moved it, play it from its first frame,
+            // wherever playback had got to meanwhile (it may have caught up with the simulation
+            // and be waiting at the end of what was ready).
             self.pending_turn = None;
             self.playing = true;
-            self.seek_turn(self.open_turn);
+            self.seek(1);
         }
         let mut s = self.shared.lock().unwrap();
         s.n = self.n();
@@ -342,7 +341,9 @@ impl Player<'_> {
 }
 
 impl Viewer {
-    pub fn start(job: ViewerJob, title: String, ctx: egui::Context, start_at_turn: Option<u32>) -> Viewer {
+    /// Watch a run. It always plays from the first frame; `turn_hint` (an example's key turn,
+    /// often the battle's last) only fills in the Turn box, so Go jumps there.
+    pub fn start(job: ViewerJob, title: String, ctx: egui::Context, turn_hint: Option<u32>) -> Viewer {
         let shared = Arc::new(Mutex::new(Shared { expected: job.expected_frames, ..Default::default() }));
         // 4x by default: a battle is minutes long at the console's own speed.
         let speed = Arc::new(AtomicU32::new(4));
@@ -364,7 +365,7 @@ impl Viewer {
             .filter(|d| d.is_dir())
             .or_else(|| job.state_path.parent().map(|p| p.to_path_buf()))
             .unwrap_or_default();
-        let handle = std::thread::spawn(move || run_thread(job, s2, sp2, st2, rx, ctx, start_at_turn));
+        let handle = std::thread::spawn(move || run_thread(job, s2, sp2, st2, rx, ctx));
         Viewer {
             title,
             shared,
@@ -374,7 +375,7 @@ impl Viewer {
             handle: Some(handle),
             texture: None,
             last_frame_no: u64::MAX,
-            seek_turn: start_at_turn.unwrap_or(1),
+            seek_turn: turn_hint.unwrap_or(1).max(1),
             slider_pos: 1,
             index,
             seed,
@@ -599,7 +600,6 @@ impl Drop for Viewer {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_thread(
     job: ViewerJob,
     shared: Arc<Mutex<Shared>>,
@@ -607,7 +607,6 @@ fn run_thread(
     stop: Arc<AtomicBool>,
     rx: Receiver<Cmd>,
     ctx: egui::Context,
-    start_at_turn: Option<u32>,
 ) {
     let config = RunConfig { keep_log: true, keep_inputs: true, ..job.config.clone() };
     let driver = Driver { game: &job.game, strategy: &job.strategy, snapshot: &job.snapshot, machine: job.machine, config: config.clone(), master_seed: job.seed };
@@ -673,9 +672,8 @@ fn run_thread(
         every,
         turn_starts: vec![0],
         done: false,
-        // Open at the turn asked for, else at the start, as soon as it is there.
-        pending_turn: Some(start_at_turn.unwrap_or(0)),
-        open_turn: start_at_turn.unwrap_or(0),
+        // Open at the first frame as soon as it is there.
+        pending_turn: Some(0),
         navigated: false,
         pos: 0,
         playing: true,
@@ -843,7 +841,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = {
             let (shared, stop, speed) = (shared.clone(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
-            std::thread::spawn(move || run_thread(job, shared, speed, stop, rx, egui::Context::default(), None))
+            std::thread::spawn(move || run_thread(job, shared, speed, stop, rx, egui::Context::default()))
         };
         let wait = |done: &dyn Fn(&Shared) -> bool| {
             let t = Instant::now();
@@ -892,6 +890,70 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// However the viewer is opened (the results' "Watch this run" with no turn, an example chip
+    /// or `--watch --turn` with a turn, which for a loss or a win is the battle's last), once the
+    /// battle has been played again playback must be back at the first frame and playing on from
+    /// there at the viewer's own speed, not at the end (Scott's report, more than once). Goes
+    /// through [`Viewer::start`], as the app does. Skips without the user's Cloyster vs Red state
+    /// or the Crystal ROM.
+    #[test]
+    fn plays_from_the_first_frame_once_loaded() {
+        let Some(appdata) = std::env::var_os("APPDATA") else { return };
+        let state_path = std::path::Path::new(&appdata).join("battlesim/replays/C200-Cloyster-1-12812-8a140875/157 Pkmn Trainer Red (63-1).save_state");
+        let Ok(state) = std::fs::read(&state_path) else {
+            eprintln!("skipping: {} is missing", state_path.display());
+            return;
+        };
+        let Ok(paths) = GamePaths::resolve(None, None, None, None, Some(&state)) else { return };
+        let Ok(game) = Game::load(&paths) else {
+            eprintln!("skipping: no Crystal ROM");
+            return;
+        };
+        let p = sim::prepare(&game, &state, &sim::SetupOptions { fast: true, ..Default::default() }).unwrap();
+        let text = "Snorlax:\n  Curse to atk +6, Rest, Return until KO\n  when my.status == par: Rest\ndefault: Return until KO\n";
+        let (strategy, _) = sim::load_strategy(text, &game, &p.info).unwrap();
+        let game = Arc::new(game);
+        let snapshot = Arc::new(p.snapshot);
+        for start_at_turn in [None, Some(3), Some(u32::MAX)] {
+            let job = ViewerJob {
+                game: game.clone(),
+                strategy: strategy.clone(),
+                snapshot: snapshot.clone(),
+                machine: p.machine,
+                config: RunConfig::default(),
+                seed: 1,
+                index: 0,
+                rom_path: paths.rom.clone(),
+                state_path: state_path.clone(),
+                expected_frames: None,
+            };
+            let viewer = Viewer::start(job, "test".into(), egui::Context::default(), start_at_turn);
+            let t = Instant::now();
+            // Every position published while the battle is still being played again, then the
+            // first one seen once it is complete.
+            let (n, pos, playing) = loop {
+                assert!(t.elapsed() < Duration::from_secs(300), "the viewer never finished loading");
+                let s = viewer.shared.lock().unwrap();
+                if s.phase == Phase::Playing {
+                    break (s.n, s.pos, s.playing);
+                }
+                drop(s);
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            assert!(n > 1000, "a battle of {n} frames is too short for this test");
+            // At 4x, 0.25 s of playback is about 60 frames.
+            assert!(pos <= 60, "opened with {start_at_turn:?}: once loaded, playback is at frame {pos} of {n}, not the start");
+            assert!(playing, "opened with {start_at_turn:?}: once loaded, playback is paused");
+            // And it plays on from there.
+            std::thread::sleep(Duration::from_millis(500));
+            let later = viewer.shared.lock().unwrap().pos;
+            assert!(later > pos && later < n / 2, "opened with {start_at_turn:?}: half a second later playback is at {later} of {n} (was {pos})");
+            // The turn asked for is only filled in, for Go.
+            assert_eq!(viewer.seek_turn, start_at_turn.unwrap_or(1).max(1));
+            drop(viewer);
+        }
+    }
+
     /// A native (parity-mode) Crystal battle: parity feeds the game a host random stream that the
     /// save states do not hold, so a seek must put the stream back with the checkpoint, or the
     /// battle from there is another one (issue: watching a native run showed moves the strategy
@@ -932,7 +994,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = {
             let (shared, stop, speed) = (shared.clone(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
-            std::thread::spawn(move || run_thread(job, shared, speed, stop, rx, egui::Context::default(), None))
+            std::thread::spawn(move || run_thread(job, shared, speed, stop, rx, egui::Context::default()))
         };
         let wait = |done: &dyn Fn(&Shared) -> bool| {
             let t = Instant::now();

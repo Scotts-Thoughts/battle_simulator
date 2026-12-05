@@ -86,9 +86,11 @@ struct RunArgs {
     /// Master seed; any run can be replayed from (seed, run index).
     #[arg(long, default_value_t = 1)]
     seed: u64,
-    /// How randomness is injected (see README).
-    #[arg(long, value_enum, default_value_t = Mode::Authentic)]
-    mode: Mode,
+    /// How randomness is injected (see README). Giving one plays `run` and `replay` on the
+    /// emulator; without one they use the native engine (authentic on the emulator with
+    /// --emulator or --accurate-time).
+    #[arg(long, value_enum)]
+    mode: Option<Mode>,
     /// Per-run frame cap; a run that hits it is reported as stalled.
     #[arg(long, default_value_t = 200_000)]
     max_frames: u64,
@@ -109,11 +111,26 @@ struct RunArgs {
     /// state saved in battle; a state in front of the trainer has it measured.
     #[arg(long)]
     reset_seconds: Option<f64>,
-    /// Red, Blue, Yellow, Crystal (and Generation 4): play battles on the native engine instead of the emulator (much faster; parity
-    /// RNG mode, which is ideal mode's statistics). Battles it does not cover yet are played on
-    /// the emulator, the same battles.
-    #[arg(long)]
+    /// Play battles on the native engine instead of the emulator (much faster; parity RNG mode,
+    /// which is ideal mode's statistics). Battles it does not cover yet are played on the
+    /// emulator, the same battles. The default for `run` and `replay` unless --mode,
+    /// --emulator or --accurate-time is given.
+    #[arg(long, conflicts_with = "emulator")]
     native: bool,
+    /// `run` and `replay`: play on the emulator (authentic mode unless --mode says otherwise)
+    /// instead of the native engine.
+    #[arg(long)]
+    emulator: bool,
+}
+
+impl RunArgs {
+    /// `run` and `replay` play on the native engine unless told otherwise: a mode named, the
+    /// emulator asked for, or accurate time accounting (which times the emulator's frames).
+    fn default_to_native(&mut self) {
+        if self.mode.is_none() && !self.emulator && !self.accurate_time {
+            self.native = true;
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -163,7 +180,8 @@ enum Cmd {
         /// Open a window and watch it (needs battlesim-gui next to this program).
         #[arg(long)]
         watch: bool,
-        /// With --watch: start playback at this turn.
+        /// With --watch: fill in this turn in the window's Turn box (Go jumps there). Playback
+        /// always starts at the battle's first frame.
         #[arg(long)]
         turn: Option<u32>,
         /// Write the battle as a Super Shuckie replay file (authentic RNG, turbo off).
@@ -435,7 +453,7 @@ fn print_battle(game: &Game, info: &BattleInfo) {
 
 fn run_config(r: &RunArgs, keep_log: bool) -> RunConfig {
     RunConfig {
-        rng: match r.mode {
+        rng: match r.mode.unwrap_or(Mode::Authentic) {
             _ if r.native => RngMode::Parity,
             Mode::Authentic => RngMode::Authentic,
             Mode::Ideal => RngMode::Ideal,
@@ -568,10 +586,16 @@ fn print_summary(game: &Game, strat: &strategy::Strategy, records: &[RunRecord],
         }
     }
     if !s.examples.is_empty() {
-        println!("\nExample replays (watch one with the command shown; --turn jumps to the moment that matters):");
+        println!("\nExample replays (watch one with the command shown; with --turn, Go in the window jumps to the moment that matters):");
         let mut base = format!("battlesim replay --state \"{}\" --strategy \"{}\" --seed {}", run.setup.state.display(), run.strategy.display(), run.seed);
-        if matches!(run.mode, Mode::Ideal) {
-            base += " --mode ideal";
+        // Replay plays the native engine's battles by default (the same battles, on the
+        // emulator in parity mode); an emulator run names its mode.
+        if !run.native {
+            base += match run.mode.unwrap_or(Mode::Authentic) {
+                Mode::Authentic => " --mode authentic",
+                Mode::Ideal => " --mode ideal",
+                Mode::Parity => " --mode parity",
+            };
         }
         if run.turbo {
             base += " --turbo";
@@ -750,7 +774,7 @@ fn real_main() -> Result<()> {
         sim::roms::set_current(std::sync::Arc::new(sim::roms::Library::scan(&folders, |_, _, _| {})));
     }
     let mut replay = match &cli.cmd {
-        Cmd::Battles { replay, .. } | Cmd::FromReplay { replay, .. } => Some(sim::from_replay::open(replay)?),
+        Cmd::Battles { replay, .. } | Cmd::FromReplay { replay, .. } => Some(sim::from_replay::open_with_rom(replay, cli.game.rom.as_deref())?),
         _ => None,
     };
     let state_bytes = match (state_of(&cli.cmd), replay.as_mut()) {
@@ -809,7 +833,7 @@ fn real_main() -> Result<()> {
             println!("{}: OK ({} sections)", strategy.display(), s.sections.len());
         }
         Cmd::NativeCheck { mut run, runs, first, threads } => {
-            run.mode = Mode::Parity;
+            run.mode = Some(Mode::Parity);
             let p = load_prepared(&game, &run.setup)?;
             let s = load_strategy(&game, &p.info, &run.strategy)?;
             let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, true), master_seed: run.seed };
@@ -844,6 +868,7 @@ fn real_main() -> Result<()> {
             }
         }
         Cmd::Run { mut run, runs, until_ci, threads, json, csv, logs } => {
+            run.default_to_native();
             // Accurate time accounting plays the opening at the game's own speed too.
             run.setup.no_fast |= run.accurate_time;
             let p = load_prepared(&game, &run.setup)?;
@@ -889,7 +914,8 @@ fn real_main() -> Result<()> {
                 println!("Wrote {}", path.display());
             }
         }
-        Cmd::Replay { run, index, watch, turn, export_shuckie } => {
+        Cmd::Replay { mut run, index, watch, turn, export_shuckie } => {
+            run.default_to_native();
             if let Some(out) = &export_shuckie {
                 let p = load_prepared(&game, &run.setup)?;
                 let s = load_strategy(&game, &p.info, &run.strategy)?;
@@ -918,7 +944,7 @@ fn real_main() -> Result<()> {
                 cmd.args(["--seed", &run.seed.to_string(), "--index", &index.to_string()]);
                 cmd.args([
                     "--mode",
-                    match run.mode {
+                    match run.mode.unwrap_or(Mode::Authentic) {
                         _ if run.native => "parity",
                         Mode::Ideal => "ideal",
                         Mode::Parity => "parity",
@@ -1191,7 +1217,7 @@ Running {runs} battles in {other_label} mode to compare...");
                     setup: setup.clone(),
                     strategy: PathBuf::new(),
                     seed,
-                    mode: Mode::Authentic,
+                    mode: Some(Mode::Authentic),
                     max_frames: 200_000,
                     max_turns: 300,
                     turbo: false,
@@ -1199,6 +1225,7 @@ Running {runs} battles in {other_label} mode to compare...");
                     accurate_time: false,
                     reset_seconds: None,
                     native: false,
+                    emulator: true,
                 };
                 let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, false), master_seed: seed };
                 let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));

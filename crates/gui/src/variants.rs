@@ -114,6 +114,10 @@ pub struct CompareRow {
     pub vs_best: String,
     /// Why it could not run.
     pub error: Option<String>,
+    /// Two setups tested across levels against each other: this level against the other setup at
+    /// the same level, on the same battles ("+3.1 pt, clearly better", "-0.4 pt, within chance").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vs_other: String,
 }
 
 /// Every variant of one battle.
@@ -138,6 +142,11 @@ pub struct VariantSet {
     pub comparison: Option<Comparison>,
     /// The last test across levels (each row's id is its level).
     pub levels: Option<Comparison>,
+    /// When that test ran two setups against each other: the second setup's rows (each row's id
+    /// its level; `levels` holds the first's), its subject the second setup's name, its verdict
+    /// how the two compare level by level. `None` when the last test ran one setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub levels_vs: Option<Comparison>,
     /// The last test across EVs (each row's id is the stat's EVs, or stat experience).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evs: Option<Comparison>,

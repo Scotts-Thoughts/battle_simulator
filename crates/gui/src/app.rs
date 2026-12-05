@@ -461,6 +461,9 @@ pub struct App {
     /// Testing across levels: the lowest and highest level (0: not chosen yet, around your
     /// Pokémon's own level).
     levels: (u8, u8),
+    /// Testing across levels against a second setup: the variant to run against the one being
+    /// edited, at the same levels (`None`: the one being edited on its own).
+    levels_vs: Option<u64>,
     /// Testing across EVs: the lowest and highest EVs (stat experience in Generations 1 and 2)
     /// for the stat (`None`: not chosen yet, the whole range).
     evs: Option<(u16, u16)>,
@@ -576,6 +579,7 @@ impl App {
             others: (None, Vec::new()),
             compare: None,
             levels: (0, 0),
+            levels_vs: None,
             evs: None,
             route: None,
             route_loading: None,
@@ -2052,9 +2056,10 @@ impl App {
     }
 
     /// The engines this battle can use: authentic and ideal always, native for generations 1 to 4.
-    /// A native mode the battle can't use falls back to ideal.
+    /// A native mode the battle can't use falls back to ideal. With no battle loaded yet (the
+    /// first frames, while the last one loads) native stays: it is the default.
     fn mode_items(&mut self) -> Vec<(String, bool)> {
-        let native = self.game.as_ref().is_some_and(|g| sim::native::Native::supports(g));
+        let native = self.game.as_ref().is_none_or(|g| sim::native::Native::supports(g));
         if !native && self.mode == RngMode::Parity {
             self.set_mode(RngMode::Ideal);
         }
@@ -4287,7 +4292,7 @@ impl App {
                             ExampleKind::LevelUp { level } => format!("Level-up to {level}"),
                         };
                         let b = ui.add(theme::tinted(&format!("▶ {short} · run {}", library::group(e.run)), fg, bg, border));
-                        let b = b.on_hover_text(format!("{}\nOpens the viewer at turn {}. Right-click for the turn log.", e.label, e.key_turn));
+                        let b = b.on_hover_text(format!("{}\nWatches it from the start; Go jumps to turn {}. Right-click for the turn log.", e.label, e.key_turn));
                         if b.clicked() {
                             watch = Some((e.run, Some(e.key_turn)));
                         }
@@ -5662,6 +5667,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Native, the default, survives the first frames before the last battle has loaded
+    /// (it used to fall back to ideal there, with its battles cut to 250).
+    #[test]
+    fn native_stays_while_no_battle_is_loaded() {
+        prefs::use_temp_dir();
+        let mut app = App::new(PathOverrides::default());
+        app.mode = RngMode::Parity;
+        app.runs = 10_000;
+        assert!(app.game.is_none());
+        let items = app.mode_items();
+        assert_eq!(items.iter().map(|(s, on)| (s.as_str(), *on)).collect::<Vec<_>>(), [("authentic", false), ("ideal", false), ("native", true)]);
+        assert_eq!((app.mode, app.runs), (RngMode::Parity, 10_000));
+    }
 
     /// Switching engines keeps the place in the presets (issue: a native 10K left on authentic).
     #[test]

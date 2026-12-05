@@ -63,6 +63,7 @@ impl App {
         self.confirm_delete = None;
         self.others.0 = None;
         self.levels = (0, 0);
+        self.levels_vs = None;
         self.evs = None;
         let current = self.variants.as_ref().and_then(|s| s.current().cloned());
         match current {
@@ -438,6 +439,14 @@ impl App {
         self.compare_busy().or(self.levels_base().is_none().then_some("this game cannot change your Pokémon's level"))
     }
 
+    /// The variant to test against the one being edited across the same levels, if one is picked
+    /// (and is still one of the battle's variants, and not the one being edited).
+    fn levels_versus(&self) -> Option<&Variant> {
+        let id = self.levels_vs?;
+        let set = self.variants.as_ref().filter(|s| s.state == self.state.trim())?;
+        set.get(id).filter(|v| self.active_variant().is_none_or(|a| a.id != v.id))
+    }
+
     /// Your Pokémon as tested across levels: as edited (2 Configure), else as the save state has it.
     fn levels_base(&self) -> Option<MonConfig> {
         let lead = self.prepared.as_ref().and_then(|p| p.lead.clone())?;
@@ -466,7 +475,9 @@ impl App {
 
     /// Test the strategy being edited with your Pokémon at each level of the range: its stats
     /// worked out again for the level (moves, IVs, EVs, item and the rest as they are), every
-    /// level on the same battles.
+    /// level on the same battles. With a second setup picked ([`Self::levels_versus`]), that
+    /// variant too (its own strategy and Pokémon) at the same levels on the same battles, so the
+    /// two can be compared level by level.
     fn start_levels(&mut self) {
         if self.levels_not_ready().is_some() {
             return;
@@ -483,18 +494,44 @@ impl App {
         spec.name = who.clone();
         spec.runs = until.most();
         spec.use_ci = false;
-        let entries: Vec<compare::Entry> = (lo..=hi)
+        let versus = self.levels_versus().cloned();
+        // Two setups: each level's name says whose it is ("Brave · Level 45").
+        let named = |who: &str, level: u8| if versus.is_some() { format!("{who} · Level {level}") } else { format!("Level {level}") };
+        let mut entries: Vec<compare::Entry> = (lo..=hi)
             .map(|level| {
                 let mut spec = spec.clone();
                 spec.mon = Some(at_level(&game, &base, level)).filter(|c| Some(c) != lead.as_ref());
-                compare::Entry { id: level as u64, name: format!("Level {level}"), spec, route: None }
+                compare::Entry { id: level as u64, name: named(&who, level), spec, route: None }
             })
             .collect();
-        let n = entries.len();
+        if let Some(v) = &versus {
+            // Its own strategy, and its Pokémon as the variant has it (else as the save state has
+            // it), at each level.
+            let Some(base) = v.mon.clone().or(lead.clone()) else { return };
+            let mut spec = spec.clone();
+            spec.name = v.name.clone();
+            spec.strategy = v.strategy.clone();
+            spec.strategy_path = v.strategy_path.clone();
+            entries.extend((lo..=hi).map(|level| {
+                let mut spec = spec.clone();
+                spec.mon = Some(at_level(&game, &base, level)).filter(|c| Some(c) != lead.as_ref());
+                compare::Entry { id: compare::VS + level as u64, name: named(&v.name, level), spec, route: None }
+            }));
+        }
+        let n = (hi - lo) as usize + 1;
         let mut job = CompareJob::start(Kind::Levels, self.state.trim().to_owned(), entries, until, Some(game));
         job.subject = who.clone();
-        self.compare = Some(job);
-        self.say(format!("Testing {who} at {n} levels ({lo}–{hi}): {}", until.text()));
+        match &versus {
+            Some(v) => {
+                job.versus = v.name.clone();
+                self.compare = Some(job);
+                self.say(format!("Testing {who} against {} at {n} levels ({lo}–{hi}): {}", v.name, until.text()));
+            }
+            None => {
+                self.compare = Some(job);
+                self.say(format!("Testing {who} at {n} levels ({lo}–{hi}): {}", until.text()));
+            }
+        }
     }
 
     /// The game's rules for your Pokémon (EV limits, DVs), once a battle is loaded.
@@ -617,10 +654,12 @@ impl App {
                 self.finish_route_test(f.comparison);
             }
             Ok(f) => {
-                let verdict = f.comparison.verdict.clone();
+                // Two setups: the line on how they compare.
+                let verdict = f.versus.as_ref().map(|b| b.verdict.clone()).unwrap_or_else(|| f.comparison.verdict.clone());
                 let apply = |s: &mut variants::VariantSet| {
                     if kind == Kind::Levels {
                         s.levels = Some(variants::Comparison { subject: subject.clone(), ..f.comparison.clone() });
+                        s.levels_vs = f.versus.clone();
                         return;
                     }
                     if kind == Kind::Evs {
@@ -867,6 +906,7 @@ impl App {
         let live = self.compare.as_ref().filter(|c| c.kind == Kind::Variants).map(|c| (c.live.lock().unwrap().clone(), c.started.elapsed(), c.stopped()));
         let mut until_clear = self.prefs.compare_until_clear;
         let (mut runs, mut cap) = (self.prefs.compare_runs, self.prefs.compare_cap);
+        let presets = super::run_presets(self.mode);
         theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -904,7 +944,7 @@ impl App {
                     ui.add(egui::DragValue::new(&mut cap).range(100..=1_000_000).speed(50));
                     ui.label("battles each");
                 } else {
-                    ui.add(egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
+                    runs_picker(ui, &mut runs, &presets, true);
                     ui.label("battles each");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1024,10 +1064,11 @@ impl App {
         let levels = c.kind != Kind::Variants;
         ui.label(
             egui::RichText::new(match c.kind {
-                Kind::Levels => "Testing levels",
-                Kind::Evs => "Testing EVs",
-                Kind::Route => "Testing the route",
-                Kind::Variants => "Comparing",
+                Kind::Levels if !c.versus.is_empty() => format!("Testing levels: {} vs {}", c.subject, c.versus),
+                Kind::Levels => "Testing levels".to_owned(),
+                Kind::Evs => "Testing EVs".to_owned(),
+                Kind::Route => "Testing the route".to_owned(),
+                Kind::Variants => "Comparing".to_owned(),
             })
             .bold(),
         );
@@ -1053,11 +1094,18 @@ impl App {
         let (mut lo, mut hi) = self.levels_entered();
         let (lo_was, hi_was) = (lo, hi);
         let mut runs = self.prefs.levels_runs;
+        let presets = super::run_presets(self.mode);
         let mut target = self.prefs.levels_target;
         let who = self.levels_who();
         let split = self.game.as_ref().is_none_or(|g| g.backend.edit_rules().split_special);
         let text = self.text.clone();
         let live = self.compare.as_ref().filter(|c| c.kind == Kind::Levels).map(|c| (c.live.lock().unwrap().clone(), c.started.elapsed(), c.stopped()));
+        // A second setup to test against this one: any other variant of the battle.
+        let active_id = self.active_variant().map(|v| v.id);
+        let others: Vec<(u64, String)> = self.variants.as_ref().filter(|s| s.state == state).map(|s| s.variants.iter().filter(|v| Some(v.id) != active_id).map(|v| (v.id, v.name.clone())).collect()).unwrap_or_default();
+        let versus = self.levels_versus().map(|v| v.name.clone());
+        let mut vs_pick = self.levels_versus().map(|v| v.id);
+        let vs_was = vs_pick;
         theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1101,12 +1149,32 @@ impl App {
                 ui.label(egui::RichText::new(format!("(yours is level {})", base.level)).size(12.0).color(theme::FAINT));
                 ui.add_space(12.0);
                 theme::caption(ui, "Battles");
-                ui.add_enabled(live.is_none(), egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
+                runs_picker(ui, &mut runs, &presets, live.is_none());
                 ui.label("at each level");
                 ui.add_space(12.0);
                 theme::caption(ui, "Target");
                 ui.add(egui::DragValue::new(&mut target).range(1..=100).suffix("%"))
                     .on_hover_text("The win rate you are aiming for: the graphic picks out in green the first level that reaches it, and draws its line there");
+                ui.add_space(12.0);
+                theme::caption(ui, "Against");
+                if others.is_empty() {
+                    ui.label(egui::RichText::new("add a second variant to test two setups against each other").size(12.0).color(theme::FAINT));
+                } else {
+                    let shown = vs_pick.and_then(|id| others.iter().find(|(i, _)| *i == id)).map(|(_, n)| n.clone()).unwrap_or_else(|| "nothing (this one alone)".into());
+                    ui.add_enabled_ui(live.is_none(), |ui| {
+                        egui::ComboBox::from_id_salt("levels-versus")
+                            .selected_text(shown)
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut vs_pick, None, "nothing (this one alone)");
+                                for (id, name) in &others {
+                                    ui.selectable_value(&mut vs_pick, Some(*id), name.as_str());
+                                }
+                            })
+                            .response
+                            .on_hover_text("Another variant (its own strategy and Pokémon: a different nature, say) to test at the same levels on the same battles, for a head-to-head at each level");
+                    });
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if live.is_some() {
                         if ui.add(theme::danger("■  Stop").big()).on_hover_text("Esc · the battles so far are kept").clicked() {
@@ -1115,10 +1183,12 @@ impl App {
                     } else {
                         // In order: the two can be the wrong way round while one is typed in.
                         let n = lo.max(hi) - lo.min(hi) + 1;
-                        let b = ui.add_enabled(why.is_none(), theme::run(&format!("▶  Test {n} level{}", if n == 1 { "" } else { "s" })));
+                        let setups: u64 = if vs_pick.is_some() { 2 } else { 1 };
+                        let label = format!("▶  Test {n} level{}{}", if n == 1 { "" } else { "s" }, if setups == 2 { " × 2" } else { "" });
+                        let b = ui.add_enabled(why.is_none(), theme::run(&label));
                         let b = match why {
                             Some(w) => b.on_disabled_hover_text(w),
-                            None => b.on_hover_text(format!("{} battles in all; the RNG, seed, threads and turbo from the run settings above", library::group(n as u64 * runs.max(1)))),
+                            None => b.on_hover_text(format!("{} battles in all; the RNG, seed, threads and turbo from the run settings above", library::group(setups * n as u64 * runs.max(1)))),
                         };
                         if b.clicked() {
                             acts.push(Act::TestLevels);
@@ -1126,20 +1196,22 @@ impl App {
                     }
                 });
             });
-            ui.label(
-                egui::RichText::new(format!(
-                    "Tests {who}: its strategy, and your Pokémon as 2 Configure has it (moves, {}, item and the rest kept), with the stats for each level.",
-                    if split { "IVs, EVs" } else { "DVs, stat exp" }
-                ))
-                .size(12.0)
-                .color(theme::FAINT),
-            );
+            let kept = if split { "IVs, EVs" } else { "DVs, stat exp" };
+            let about = match &versus {
+                Some(other) => format!(
+                    "Tests {who} against {other}: each with its own strategy and Pokémon (nature, moves, {kept}, item and the rest kept), with the stats for each level, both on the same battles."
+                ),
+                None => format!("Tests {who}: its strategy, and your Pokémon as 2 Configure has it (moves, {kept}, item and the rest kept), with the stats for each level."),
+            };
+            ui.label(egui::RichText::new(about).size(12.0).color(theme::FAINT));
             ui.add_space(8.0);
 
             let set = self.variants.as_ref().filter(|s| s.state == state);
             if let Some((live, elapsed, stopping)) = &live {
                 live_view(ui, "levels-live", "Level", live, *elapsed, *stopping);
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
+            } else if let (Some(a), Some(b)) = (set.and_then(|s| s.levels.as_ref()), set.and_then(|s| s.levels_vs.as_ref())) {
+                versus_view(ui, a, b, lead.as_ref(), split, &mut acts);
             } else if let Some(c) = set.and_then(|s| s.levels.as_ref()) {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&c.verdict).bold().color(theme::GOOD));
@@ -1227,6 +1299,9 @@ impl App {
         if (lo, hi) != (lo_was, hi_was) {
             self.levels = (lo, hi);
         }
+        if vs_pick != vs_was {
+            self.levels_vs = vs_pick;
+        }
         if runs != self.prefs.levels_runs || target != self.prefs.levels_target {
             self.prefs.levels_runs = runs;
             self.prefs.levels_target = target;
@@ -1251,6 +1326,7 @@ impl App {
         let mut stat = self.ev_stat();
         let stat_was = stat;
         let mut runs = self.prefs.evs_runs;
+        let presets = super::run_presets(self.mode);
         let mut target = self.prefs.levels_target;
         let who = self.levels_who();
         let split = self.game.as_ref().is_none_or(|g| g.backend.edit_rules().split_special);
@@ -1312,7 +1388,7 @@ impl App {
                 ui.label(egui::RichText::new(format!("(yours: {})", base.evs[stat])).size(12.0).color(theme::FAINT));
                 ui.add_space(12.0);
                 theme::caption(ui, "Battles");
-                ui.add_enabled(live.is_none(), egui::DragValue::new(&mut runs).range(10..=1_000_000).speed(10));
+                runs_picker(ui, &mut runs, &presets, live.is_none());
                 ui.label("at each value");
                 ui.add_space(12.0);
                 theme::caption(ui, "Target");
@@ -1458,6 +1534,77 @@ impl App {
 }
 
 /// A variant's latest win rate for the dropdown: "14.0%", with "*" when it has changed since.
+/// The last test of two setups across levels (4 Test, Across levels): how they compare, and side
+/// by side at each level the two win rates and the second's against the first's.
+fn versus_view(ui: &mut egui::Ui, a: &variants::Comparison, b: &variants::Comparison, lead: Option<&MonConfig>, split: bool, acts: &mut Vec<Act>) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(&b.verdict).bold().color(theme::GOOD));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(theme::ghost("Export graphic…")).on_hover_text("Both setups' win rates at each level, side by side, as a Scott's Thoughts graphic (1920 x 1080 png)").clicked() {
+                acts.push(Act::ExportLevelsGraphic);
+            }
+        });
+    });
+    // "Brave · levels 40–50 · 1,000 battles each · …": the first's, under the second's name too.
+    let settings = a.settings.strip_prefix(&format!("{} · ", a.subject)).unwrap_or(&a.settings);
+    ui.label(egui::RichText::new(format!("{} vs {} · {settings} · {}", a.subject, b.subject, crate::issues::ago(&a.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&a.finished));
+    for c in [a, b] {
+        ui.label(egui::RichText::new(format!("{}: {}", c.subject, c.verdict)).size(12.0).color(theme::MUTED));
+    }
+    ui.add_space(4.0);
+    let stat_names = if split { "HP / Atk / Def / Spe / SpA / SpD" } else { "HP / Atk / Def / Spe / Spc" };
+    let stats = |r: &VariantResult| r.mon.as_ref().or(lead).map(|m| m.stats[..if split { 6 } else { 5 }].iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" / ")).unwrap_or_default();
+    egui::Grid::new("levels-versus-last").striped(true).num_columns(9).spacing([14.0, 5.0]).show(ui, |ui| {
+        let vs = format!("{} vs {}", b.subject, a.subject);
+        for h in ["Level", a.subject.as_str(), "", "", b.subject.as_str(), "", "", vs.as_str(), ""] {
+            let r = ui.label(egui::RichText::new(h).size(12.0).color(theme::MUTED));
+            if h == vs {
+                r.on_hover_text("The difference in win rate at that level, and whether it is beyond chance (95%, from the same battles)");
+            }
+        }
+        ui.end_row();
+        for ra in &a.rows {
+            let rb = b.rows.iter().find(|r| r.id == ra.id);
+            ui.label(egui::RichText::new(ra.id.to_string()).bold());
+            for row in [Some(ra), rb] {
+                match row.and_then(|r| r.result.as_ref()) {
+                    Some(res) => {
+                        ui.label(egui::RichText::new(stats(res)).monospace().size(12.0).color(theme::TEXT2)).on_hover_text(stat_names);
+                        ui.label(egui::RichText::new(format!("{:.1}%", res.win_rate * 100.0)).bold())
+                            .on_hover_text(format!("{} battles · 95% CI {:.1} – {:.1}", library::group(res.battles), res.ci_low * 100.0, res.ci_high * 100.0));
+                        rate_bar(ui, res);
+                    }
+                    None => {
+                        let why = row.and_then(|r| r.error.clone()).unwrap_or_else(|| "no battles".into());
+                        ui.label(egui::RichText::new("could not run").color(theme::BAD)).on_hover_text(why);
+                        ui.label("");
+                        ui.label("");
+                    }
+                }
+            }
+            let line = rb.map(|r| r.vs_other.as_str()).unwrap_or("");
+            let colour = if line.contains("clearly better") {
+                theme::GOOD
+            } else if line.contains("clearly worse") {
+                theme::BAD
+            } else {
+                theme::MUTED
+            };
+            ui.label(egui::RichText::new(line).size(12.5).color(colour));
+            ui.horizontal(|ui| {
+                for (row, who) in [(Some(ra), &a.subject), (rb, &b.subject)] {
+                    if let Some(res) = row.and_then(|r| r.result.as_ref()).filter(|r| !r.dir.as_os_str().is_empty()) {
+                        if ui.add(theme::ghost("Results").small()).on_hover_text(format!("Open {who}'s battles at this level under 5 Results")).clicked() {
+                            acts.push(Act::OpenResult(res.dir.clone()));
+                        }
+                    }
+                }
+            });
+            ui.end_row();
+        }
+    });
+}
+
 fn variant_rate(v: &Variant) -> String {
     let stale = v.last.as_ref().is_some_and(|r| r.strategy != v.strategy || r.mon != v.mon);
     v.last.as_ref().map(|r| format!("{:.1}%{}", r.win_rate * 100.0, if stale { "*" } else { "" })).unwrap_or_default()
@@ -1805,6 +1952,17 @@ pub(super) fn live_view(ui: &mut egui::Ui, id: &str, what: &str, live: &Live, el
     });
 }
 
+/// The number of battles on a test card: the run presets as a toggle, as in the top bar, so a
+/// common number is one click, and beside it the box for any other number. The two follow each
+/// other: a click puts its number in the box, and a typed number that is a preset lights its chip.
+fn runs_picker(ui: &mut egui::Ui, runs: &mut u64, presets: &[u64], enabled: bool) {
+    let items: Vec<(String, bool)> = presets.iter().map(|&n| (library::short_count(n), n == *runs)).collect();
+    if let Some(i) = theme::segmented(ui, &items).filter(|_| enabled) {
+        *runs = presets[i];
+    }
+    ui.add_enabled(enabled, egui::DragValue::new(runs).range(10..=1_000_000).speed(10)).on_hover_text("or type any number of battles");
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{App, PathOverrides, load_game_and_state};
@@ -1988,6 +2146,9 @@ mod tests {
         app.text = "default: Thunderbolt\n".into();
         app.flush_variants();
         app.threads = 2;
+        // On the emulator: the test checks how many frames wins and losses took, which the
+        // native engine (the default) doesn't count.
+        app.mode = sim::driver::RngMode::Authentic;
         app.prefs.levels_runs = 4;
         // Five either side of its own level, kept within 1-100.
         assert_eq!(app.levels_range(), (95, 100));

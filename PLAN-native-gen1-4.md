@@ -598,8 +598,13 @@ below. The boundary streams make half of all `Random()` values one of 50 edges (
 0xFF/0x100, 0x7FFF/0x8000, the `% 100` and `% 16` thresholds and their neighbours), on both sides
 (`emu::gba::parity_state`, the shim's identical arithmetic).
 
-- Handed over: only a division by zero the C does (`Cmd_getexp` when the last knockout also fells
-  the player: no Pokémon earns experience), as in Generation 4.
+- Handed over at the time of the sweeps: only a division by zero the C does (`Cmd_getexp` when the
+  last knockout also fells the player: no Pokémon earns experience), as in Generation 4. Ported
+  2026-12-04: both games' `__divsi3` (every revision) calls `__div0`, a bare return, and gives 0, so
+  `Cmd_getexp` now divides that way and the battle stays native. Found on Mudkip vs Wattson, where
+  Take Down's recoil fainting Mudkip as it knocked Manectric out handed over ~6% of battles (about
+  22 battles/s instead of 2,500). The other `unsupported("division by zero ...")` sites
+  (`div_i32`, `bu_div`, accuracy, crit, AI...) still hand over; none has been seen to fire.
 - Fixed on the way: the accuracy table's 4-byte entries (agbcc's padding), the recorded-battle
   bookkeeping every battle runs (`RecordedBattle_CheckMovesetChanges` in playback mode,
   `RecordedBattle_BufferNewBattlerData`), registry entries the stub generator missed (comments

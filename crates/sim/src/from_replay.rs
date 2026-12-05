@@ -20,13 +20,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use supershuckie_replay_recorder::Packet;
 use supershuckie_replay_recorder::replay_file::playback::ReplayFilePlayer;
 
-/// Open a replay (memory-mapped: they reach several gigabytes).
+/// Open a replay (memory-mapped: they reach several gigabytes), finding the ROM it was recorded
+/// on in the ROM library when its keyframes need it (see [`open_with_rom`]).
 pub fn open(path: &Path) -> Result<ReplayFilePlayer> {
+    open_with_rom(path, None)
+}
+
+/// Open a replay. A Nintendo DS replay from Super Shuckie 0.5.4 on (and a 3DS one) stores its
+/// keyframes as copies of the game's ROM where they hold the same bytes, so reading them needs
+/// that ROM: the one it was recorded on, by its hash, from `rom` (a ROM given by hand) or else
+/// the ROM library.
+pub fn open_with_rom(path: &Path, rom: Option<&Path>) -> Result<ReplayFilePlayer> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     // SAFETY: the file is only read, and Super Shuckie does not write a replay it is not recording.
     let map = unsafe { memmap2::Mmap::map(&file) }.with_context(|| format!("mapping {}", path.display()))?;
     let src: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(map);
-    ReplayFilePlayer::new_shared(src, true).map_err(|e| anyhow!("{} is not a readable Super Shuckie replay ({e:?})", path.display()))
+    let mut player = ReplayFilePlayer::new_shared(src, true).map_err(|e| anyhow!("{} is not a readable Super Shuckie replay ({e:?})", path.display()))?;
+    if player.wants_rom() {
+        let bytes = recorded_rom_bytes(&player, rom)?;
+        player.set_rom(Arc::new(bytes));
+    }
+    Ok(player)
+}
+
+/// The bytes of the ROM a replay was recorded on: `rom` if it is that ROM, else the library's copy.
+fn recorded_rom_bytes(player: &ReplayFilePlayer, rom: Option<&Path>) -> Result<Vec<u8>> {
+    let meta = player.get_replay_metadata();
+    let hash: [u8; 32] = meta.rom_checksum;
+    if let Some(p) = rom {
+        let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+        if *blake3::hash(&bytes).as_bytes() == hash {
+            return Ok(bytes);
+        }
+    }
+    let library = crate::roms::ensure_current();
+    let Some(entry) = library.by_blake3(&hash) else {
+        bail!(
+            "this replay's save states are stored as copies from the ROM it was recorded on ({}), and the ROM folders do not have that ROM: add its folder under ROMs",
+            meta.rom_filename
+        );
+    };
+    let p = &entry.file.path;
+    std::fs::read(p).with_context(|| format!("reading {}", p.display()))
 }
 
 fn keyframes(player: &ReplayFilePlayer) -> Vec<u64> {

@@ -100,8 +100,8 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim inspect --state S` | What the tool sees: your Pokémon (moves, PP, battle stats, experience and how much is left to the next level, the moves it learns next), the trainer and their party. Run this first on a new state. |
 | `battlesim check --state S --strategy F` | Validate a strategy against that battle without running it. |
 | `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `--accurate-time` times the battles as played and prints the expected time to win (see *Expected time to win* below; `--reset-seconds R` gives the reset for a state saved in battle). `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
-| `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer, `--turn T` starts playback at turn *T*. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
-| `battlesim run ... --native` | Red, Blue, Yellow, Crystal (and Generation 4): play the battles on the native engine instead of the emulator, thousands of times faster (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. |
+| `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer (playback starts at the first frame), `--turn T` fills in turn *T* so the viewer's Go jumps there. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
+| `battlesim run ...` / `--emulator` | `run` and `replay` play the battles on the native engine by default (every game here; parity mode), thousands of times faster than the emulator (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. `--mode authentic\|ideal\|parity`, `--emulator` (authentic) or `--accurate-time` plays them on the emulator instead; `--native` asks for the native engine explicitly. |
 | `battlesim native-check --state S --strategy F [--runs N] [--first I] [--threads T]` | Red, Blue, Yellow and Crystal (Generation 4 likewise): play each battle on the emulator (parity mode) and on the native engine from the same random stream, and report the first place any of them part: a `Random` call from a different routine, a byte of battle memory at the top of a turn, or the battle's record. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
 | `battlesim fixture --game G --out F [--sav S \| --base S] [--mon SPEC]... [--trainer T] [--badges] [--model cgb\|dmg\|sgb2]` | Make a test state without playing: continue a battery save (`--sav`), start from an overworld state (`--base`), or play a new game's intro; optionally replace the party (`Jigglypuff:78:Curse,Return,Rest,Attract:Leftovers[:HP[:STATUS]]`, STATUS `psn tox brn par frz slp`) and start a trainer battle. `--badge-count N` gives the first N badges and no others (Crystal, HeartGold, SoulSilver: 9-16 adds Kanto's). Trainers are named (`RED`, `ROXANNE`), or given as `CLASS:ID` (Game Boy) or by number (Game Boy Advance, Nintendo DS); an ambiguous name lists the candidates. `--model` picks the Game Boy for a new game. In Generation 4 the built Pokémon have 31 in every IV, no EVs and a neutral nature, and the game builds the trainer's party itself. |
@@ -294,21 +294,24 @@ issues can be **Reopen**ed. The skill is `.claude/skills/issues/SKILL.md`.
 Every run (CLI and GUI) picks a few battles worth watching: one loss to each enemy Pokémon (the
 most common way to lose to it), one loss to a critical hit, a typical win (HP left closest
 to the median), and one loss and one win where your Pokémon picked up a status during the battle
-(the most common status; it opens at the turn the status shows up, and says how many losses or
+(the most common status; its turn is the one the status shows up, and says how many losses or
 wins had one). When they happen it also picks one loss **out of attacks** (no damaging move had PP
-left, and your Pokémon was knocked out before it ever got to use Struggle; it opens at the first
+left, and your Pokémon was knocked out before it ever got to use Struggle; its turn is the first
 turn without an attack) and one loss and one win **using Struggle** (every move out of PP, so the
-game chose Struggle; it opens at the first Struggle). The crit-on-an-earlier-turn and status picks need the turn logs: the GUI always
+game chose Struggle; its turn is the first Struggle). The crit-on-an-earlier-turn and status picks need the turn logs: the GUI always
 keeps them, the CLI only with `--logs`. The CLI prints them with a ready-to-paste `battlesim replay ... --watch --turn T`
 command and puts them in `summary.examples` of the `--json` output; the GUI lists them above the
-run list, and **watch** opens each one at the turn that matters.
+run list. **Watch** plays each one from its first frame, with the turn that matters filled in
+next to Go so one click jumps there.
 
 ### The viewer
 
 Runs keep only their results, so watching one plays it again: one thread simulates it (about
 1 400 frames a second on one core, with a save state taken every two seconds of game time) while
 the viewer plays those frames back as they come, so playback starts at once; a line under the
-picture says how far the regeneration has got, and jumping ahead of it waits for it. Controls:
+picture says how far the regeneration has got, and jumping ahead of it waits for it. Once the whole
+battle is ready, playback goes back to its first frame and plays on from there, unless you moved
+it yourself meanwhile. Controls:
 play/pause, step a frame or a turn in either direction, a frame slider, a turn box, and clicking a
 row of the turn log jumps there. Speeds are 1x–16x or max; it starts at 4x. Keys: Space plays/pauses, Left/Right step a frame (Shift: 10),
 Up/Down a turn, Home/End jump to the ends, Esc closes. The picture is three times the console's
@@ -784,8 +787,8 @@ battle in the game's own memory layout, starting from the emulator's RAM at the 
 the parties, badge boosts and everything else the game set up come with it; tables are read from
 the ROM. It does not draw, play sound or wait for frames.
 
-- **How to use it:** `run --native` on the command line, or *native* beside *authentic* and
-  *ideal* in the app's run settings (Crystal only). Watching a battle uses the emulator in parity
+- **How to use it:** the default, in the app (*native* beside *authentic* and *ideal* in the run
+  settings; a saved choice of another engine is kept) and for `run` on the command line. Watching a battle uses the emulator in parity
   mode: the same battle, frame by frame.
 - **Speed:** about 13,800 battles a second on one thread for Nidorino vs Red, about 50,000 on four
   (the emulator: 6 a second on all 24 cores).

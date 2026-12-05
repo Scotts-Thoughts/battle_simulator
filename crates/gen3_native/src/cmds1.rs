@@ -2703,13 +2703,14 @@ impl<'e> Battle<'e> {
             let calculated_exp: u16 =
                 (self.get(self.species_info(sp).exp_yield()) as i32 * self.get(self.battle_mons(fb).level()) as i32 / 7) as u16;
 
-            // SAFE_DIV is a plain division in this (non-UBFIX) build.
+            // SAFE_DIV is a plain division in this (non-UBFIX) build: libgcc's `__divsi3`, which
+            // on a zero divisor calls `__div0` (a bare return) and gives 0 (both games, every
+            // revision: `push {lr}; bl __div0; movs r0, #0; pop {pc}`). The divisor is 0 when the
+            // knockout also felled every Pokémon that was sent in (Take Down recoil, Selfdestruct).
+            let div = |x: i32, y: i32| if y == 0 { 0 } else { x / y };
             if via_exp_share != 0 {
                 // at least one mon is getting exp via exp share
-                if via_sent_in == 0 {
-                    self.unsupported("division by zero in Cmd_getexp");
-                }
-                self.set(exp, ((calculated_exp / 2) as i32 / via_sent_in) as u16);
+                self.set(exp, div((calculated_exp / 2) as i32, via_sent_in) as u16);
                 if self.get(exp) == 0 {
                     self.set(exp, 1);
                 }
@@ -2719,10 +2720,7 @@ impl<'e> Battle<'e> {
                     self.set(self.exp_share_exp(), 1);
                 }
             } else {
-                if via_sent_in == 0 {
-                    self.unsupported("division by zero in Cmd_getexp");
-                }
-                self.set(exp, (calculated_exp as i32 / via_sent_in) as u16);
+                self.set(exp, div(calculated_exp as i32, via_sent_in) as u16);
                 if self.get(exp) == 0 {
                     self.set(exp, 1);
                 }

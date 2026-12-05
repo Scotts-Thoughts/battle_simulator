@@ -15,6 +15,7 @@
 //! - [`results`]: a run's win rate, who beats you and how.
 //! - [`ranking`]: a comparison of the battle's variants.
 //! - [`levels`]: one strategy tested across levels (`win_rate_chart` in modern_graphics.py).
+//! - [`levels_versus`]: two setups tested across the same levels, side by side at each level.
 //! - [`route`]: every battle of a route tested.
 //!
 //! Each draws from plain data (built from the app in `app/graphics_ui.rs`), so a test can draw
@@ -104,7 +105,7 @@ impl Move {
         if self.pp > 0 {
             parts.push(format!("{} PP", self.pp));
         }
-        parts.join(" · ")
+        parts.join(" - ")
     }
 }
 
@@ -137,6 +138,8 @@ pub struct Setup {
     pub foes: Vec<Mon>,
     /// Generation 1: one Special stat.
     pub one_special: bool,
+    /// How your Pokémon is built: nature, EVs, item, moves.
+    pub build: Option<Build>,
 }
 
 impl Setup {
@@ -209,6 +212,8 @@ pub struct Results {
     pub hp_left: Vec<(String, u64)>,
     /// "win 0:14 · loss 0:12 at 4x"
     pub length: Option<String>,
+    /// How your Pokémon is built, along the top.
+    pub build: Option<Build>,
 }
 
 /// One row of a comparison.
@@ -227,6 +232,9 @@ pub struct Row {
     pub species: Option<String>,
     /// Why it could not run.
     pub error: Option<String>,
+    /// How your Pokémon is built for this row, when the rows differ in it (variants with their
+    /// own changes to it); shown under the row's name.
+    pub build: Option<Build>,
 }
 
 /// A comparison: the battle's variants, levels, or a route's battles.
@@ -244,6 +252,38 @@ pub struct Comparison {
     pub target: Option<f64>,
     /// The win rate axis always 0-100% (to line graphics up side by side), else zoomed to the data.
     pub full_axis: bool,
+    /// Across levels or EVs: how your Pokémon is built, in a strip over the chart.
+    pub build: Option<Build>,
+}
+
+/// Your Pokémon as it was tested across levels or EVs: its nature, EVs, held item and moves.
+#[derive(Clone, Debug, Default)]
+pub struct Build {
+    /// "Brave"; empty when the game has none (Generations 1 and 2).
+    pub nature: String,
+    /// The stats the nature raises and lowers ("Atk", "Spe"); `None` when it is neutral.
+    pub nature_effect: Option<(String, String)>,
+    /// What the EVs are: "EVs", or "Stat Exp" (Generations 1 and 2).
+    pub ev_unit: String,
+    /// Every stat, in the table's order, two a row: HP, Spe, Atk, SpA, Def, SpD (Generations 1
+    /// and 2: HP, Spe, Atk, Spc, Def).
+    pub evs: Vec<EvStat>,
+    /// The held item; empty for none.
+    pub item: String,
+    pub moves: Vec<Move>,
+}
+
+/// One stat's EVs in a [`Build`].
+#[derive(Clone, Debug, Default)]
+pub struct EvStat {
+    /// "Atk"
+    pub stat: String,
+    /// "252", or the range tested ("0–252").
+    pub value: String,
+    /// At the most it can be.
+    pub maxed: bool,
+    /// The stat the chart tests across.
+    pub tested: bool,
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -260,14 +300,14 @@ pub fn type_colour(kind: &str) -> Color32 {
         "NORMAL" => 0xA8A77A,
         "FIRE" => 0xEE8130,
         "WATER" => 0x6390F0,
-        "ELECTRIC" => 0xF7D02C,
+        "ELECTRIC" | "ELECTR" => 0xF7D02C,
         "GRASS" => 0x7AC74C,
         "ICE" => 0x96D9D6,
-        "FIGHTING" => 0xC22E28,
+        "FIGHTING" | "FIGHT" => 0xC22E28,
         "POISON" => 0xA33EA1,
         "GROUND" => 0xE2BF65,
         "FLYING" | "BIRD" => 0xA98FF3,
-        "PSYCHIC" | "PSYCHICTYPE" => 0xF95587,
+        "PSYCHIC" | "PSYCHICTYPE" | "PSYCHC" => 0xF95587,
         "BUG" => 0xA6B91A,
         "ROCK" => 0xB6A136,
         "GHOST" => 0x735797,
@@ -634,7 +674,15 @@ struct Header<'a> {
 
 /// The card, the header over a rule (STP's `_stp_header`), the footer (`_stp_footer`), and the
 /// room between them for `body`.
-fn page(ui: &mut Ui, h: Header, body: impl FnOnce(&mut Ui)) {
+fn page(ui: &mut Ui, mut h: Header, body: impl FnOnce(&mut Ui)) {
+    // Parts of a line are set apart with a dash on the graphics, not a middle dot (the app's own
+    // text, such as the run settings, uses dots).
+    let dashes = |s: &str| s.replace(" · ", " - ").replace('·', "-").replace(". - ", " - ");
+    h.kicker = dashes(&h.kicker);
+    h.note = dashes(&h.note);
+    if let Some((label, _, _)) = &mut h.headline {
+        *label = dashes(label);
+    }
     let c = ui.max_rect().shrink(MARGIN);
     card(ui, c);
     let (left, right) = (c.left() + PAD, c.right() - PAD);
@@ -679,7 +727,7 @@ fn trim_pct(v: f64) -> String {
 
 /// " · " between the parts that aren't empty.
 fn joined<const N: usize>(parts: [&str; N]) -> String {
-    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" - ")
 }
 
 /// A move chip: a slanted plate tinted with the move's type, a bar of the type's colour on its
@@ -743,6 +791,263 @@ fn tile(ui: &Ui, r: Rect) {
     ui.painter().add(Shape::closed_line(pts, Stroke::new(1.0, Color32::from_white_alpha(16))));
 }
 
+/// A stat's colour, as the games' summary screens and the community's charts colour them.
+fn stat_colour(stat: &str) -> Color32 {
+    match stat {
+        "HP" => Color32::from_rgb(0xFF, 0x59, 0x59),
+        "Atk" => Color32::from_rgb(0xF5, 0xAC, 0x78),
+        "Def" => Color32::from_rgb(0xFA, 0xE0, 0x78),
+        "SpA" | "Spc" => Color32::from_rgb(0x9D, 0xB7, 0xF5),
+        "SpD" => Color32::from_rgb(0xA7, 0xDB, 0x8D),
+        "Spe" => Color32::from_rgb(0xFA, 0x92, 0xB2),
+        _ => theme::MUTED,
+    }
+}
+
+const NATURE_UP: Color32 = Color32::from_rgb(0xB0, 0x14, 0x14);
+const NATURE_DOWN: Color32 = Color32::from_rgb(0x12, 0x4C, 0xB8);
+const BUILD_SLANT: f32 = 7.0;
+
+fn width_of(ui: &Ui, s: &str, font: &FontId) -> f32 {
+    ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), theme::TEXT).size().x)
+}
+
+/// How wide [`nature_plate`] draws.
+fn nature_plate_w(ui: &Ui, size: f32, nature: &str, effect: &Option<(String, String)>) -> f32 {
+    let effect_font = theme::bold(size);
+    let effect_w = match effect {
+        Some((up, down)) => width_of(ui, &format!("+{up}"), &effect_font) + 12.0 + width_of(ui, &format!("−{down}"), &effect_font),
+        None => width_of(ui, "neutral", &reg(size - 1.0)),
+    };
+    width_of(ui, nature, &theme::bold(size + 1.0)) + 30.0 + effect_w + 26.0
+}
+
+/// The nature plate: the nature on a slanted plate in the run colour and, sticking out of it in a
+/// lighter shade, the stat it raises in red and the one it lowers in blue. Its left edge at `x`,
+/// its top at `top`, `h` high; the rect it takes.
+fn nature_plate(ui: &Ui, x: f32, top: f32, h: f32, size: f32, nature: &str, effect: &Option<(String, String)>) -> Rect {
+    let p = ui.painter();
+    let slant = BUILD_SLANT;
+    let name_font = theme::bold(size + 1.0);
+    let effect_font = theme::bold(size);
+    let main = Rect::from_min_size(pos2(x, top), vec2(width_of(ui, nature, &name_font) + 30.0, h));
+    let effect_w = match effect {
+        Some((up, down)) => width_of(ui, &format!("+{up}"), &effect_font) + 12.0 + width_of(ui, &format!("−{down}"), &effect_font),
+        None => width_of(ui, "neutral", &reg(size - 1.0)),
+    };
+    // The lighter part carries on from the plate's slanted end: its own slanted start runs along
+    // that end, tucked a pixel under it so no gap shows at the seam. (Tucked further, the soft top
+    // and bottom edges of the two overlap and show a band of a third shade.)
+    let ext = Rect::from_min_max(pos2(main.right() - slant - 1.0, main.top()), pos2(main.right() + effect_w + 26.0, main.bottom()));
+    let accent = theme::accent();
+    p.add(Shape::convex_polygon(theme::slanted(ext, slant), theme::lighten(accent, 0.6), Stroke::NONE));
+    p.add(Shape::convex_polygon(theme::slanted(main, slant), accent, Stroke::NONE));
+    let cy = main.center().y;
+    p.text(pos2(main.center().x, cy), Align2::CENTER_CENTER, nature, name_font, theme::ink_on(accent));
+    let tx = main.right() + 10.0;
+    match effect {
+        Some((up, down)) => {
+            let u = p.text(pos2(tx, cy), Align2::LEFT_CENTER, format!("+{up}"), effect_font.clone(), NATURE_UP);
+            p.text(pos2(u.right() + 12.0, cy), Align2::LEFT_CENTER, format!("−{down}"), effect_font, NATURE_DOWN);
+        }
+        None => {
+            p.text(pos2(tx, cy), Align2::LEFT_CENTER, "neutral", reg(size - 1.0), theme::INK);
+        }
+    }
+    Rect::from_min_max(main.min, ext.max)
+}
+
+/// One stat's EVs in a cell: the stat on a plate in its colour, the value beside it (dim at 0,
+/// amber with an amber outline when it is the stat tested across), the cell filled brighter when
+/// maxed.
+fn ev_cell(ui: &Ui, rect: Rect, e: &EvStat, label_w: f32, size: f32) {
+    let p = ui.painter();
+    let slant = BUILD_SLANT;
+    let c = stat_colour(&e.stat);
+    let fill = if e.maxed { 0.38 } else { 0.14 };
+    p.add(Shape::convex_polygon(theme::slanted(rect, slant), theme::alpha(c, fill), Stroke::NONE));
+    if e.tested {
+        p.add(Shape::closed_line(theme::slanted(rect, slant), Stroke::new(1.5, theme::WARN)));
+    }
+    let plate = Rect::from_min_size(rect.min, vec2(label_w, rect.height()));
+    p.add(Shape::convex_polygon(theme::slanted(plate, slant), c, Stroke::NONE));
+    p.text(plate.center(), Align2::CENTER_CENTER, &e.stat, theme::bold(size - 2.0), theme::INK);
+    let colour = if e.tested { theme::WARN } else if e.value == "0" { theme::FAINT } else { theme::TEXT };
+    p.text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, &e.value, theme::bold(size), colour);
+}
+
+/// A move as a slanted chip filling `rect`: tinted with its type, a bar of the type's colour on its left.
+fn move_tag(ui: &Ui, rect: Rect, m: &Move, size: f32) {
+    let p = ui.painter();
+    let slant = BUILD_SLANT;
+    let c = m.colour();
+    faded(ui, theme::slanted(rect, slant), rect, c, 0.3, 1.0, 0.45);
+    p.add(Shape::closed_line(theme::slanted(rect, slant), Stroke::new(1.0, theme::alpha(c, 0.4))));
+    p.add(Shape::convex_polygon(theme::slanted(Rect::from_min_size(rect.min, vec2(12.0, rect.height())), slant), c, Stroke::NONE));
+    p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, name(&m.name), theme::bold(size), theme::TEXT);
+}
+
+/// A move chip's width at `size`.
+fn move_tag_w(ui: &Ui, m: &Move, size: f32) -> f32 {
+    width_of(ui, &name(&m.name), &theme::bold(size)) + 30.0
+}
+
+/// The panel over a levels or EVs chart that says how your Pokémon is built. On the left: its
+/// nature (see [`nature_plate`]), its held item, and its moves two by two. On the right: its EVs
+/// in a table, two stats a row (HP and Speed, Attack and Sp. Atk, Defense and Sp. Def), each in
+/// its stat's colour (see [`ev_cell`]). The y under it.
+fn build_strip(ui: &Ui, r: Rect, b: &Build) -> f32 {
+    let p = ui.painter().clone();
+    let row_h = 26.0;
+    let gap = 7.0;
+    let row_y = |k: usize| r.top() + k as f32 * (row_h + gap);
+    let caption_font = theme::bold(11.0);
+    let caption_w = ["NATURE", "ITEM", "MOVES"].iter().map(|s| width_of(ui, s, &caption_font)).fold(0.0, f32::max);
+    let caption = |k: usize, s: &str| {
+        p.text(pos2(r.left() + 2.0, row_y(k) + row_h / 2.0), Align2::LEFT_CENTER, s, caption_font.clone(), theme::FAINT);
+    };
+    let x0 = r.left() + 2.0 + caption_w + 12.0;
+    let mut rows = 0;
+    let mut left_right = x0;
+    if !b.nature.is_empty() {
+        caption(rows, "NATURE");
+        left_right = left_right.max(nature_plate(ui, x0, row_y(rows), row_h, 14.0, &b.nature, &b.nature_effect).right());
+        rows += 1;
+    }
+    caption(rows, "ITEM");
+    let cy = row_y(rows) + row_h / 2.0;
+    let item = if b.item.is_empty() { p.text(pos2(x0, cy), Align2::LEFT_CENTER, "none", reg(14.0), theme::MUTED) } else { p.text(pos2(x0, cy), Align2::LEFT_CENTER, name(&b.item), theme::bold(15.0), theme::TEXT) };
+    left_right = left_right.max(item.right());
+    rows += 1;
+    // Moves, two by two, every chip as wide as the widest.
+    if !b.moves.is_empty() {
+        caption(rows, "MOVES");
+        let chip_w = b.moves.iter().map(|m| move_tag_w(ui, m, 14.0)).fold(0.0, f32::max);
+        for (k, m) in b.moves.iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(x0 + (k % 2) as f32 * (chip_w + 8.0), row_y(rows + k / 2)), vec2(chip_w, row_h));
+            move_tag(ui, rect, m, 14.0);
+            left_right = left_right.max(rect.right());
+        }
+        rows += b.moves.len().div_ceil(2);
+    }
+    // EVs: a caption row, then the table.
+    let ex = left_right + 56.0;
+    let total: u32 = b.evs.iter().filter(|e| !e.tested).filter_map(|e| e.value.parse::<u32>().ok()).sum();
+    let head = p.text(pos2(ex, row_y(0) + row_h / 2.0), Align2::LEFT_CENTER, b.ev_unit.to_uppercase(), caption_font.clone(), theme::FAINT);
+    if b.ev_unit == "EVs" && b.evs.iter().all(|e| !e.tested) {
+        p.text(pos2(head.right() + 10.0, row_y(0) + row_h / 2.0), Align2::LEFT_CENTER, format!("{total} total"), reg(12.0), theme::MUTED);
+    }
+    let value_font = theme::bold(15.0);
+    let label_w = ev_label_w(ui, 13.0);
+    let value_w = b.evs.iter().map(|e| width_of(ui, &e.value, &value_font)).fold(width_of(ui, "0–252", &value_font), f32::max);
+    let cell_w = label_w + value_w + 26.0;
+    for (k, e) in b.evs.iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(ex + (k % 2) as f32 * (cell_w + 10.0), row_y(1 + k / 2)), vec2(cell_w, row_h));
+        ev_cell(ui, rect, e, label_w, 15.0);
+    }
+    let ev_rows = 1 + b.evs.len().div_ceil(2);
+    row_y(rows.max(ev_rows)) - gap
+}
+
+/// The width of an EV cell's stat plate, at a label size.
+fn ev_label_w(ui: &Ui, size: f32) -> f32 {
+    ["HP", "Atk", "Def", "SpA", "SpD", "Spe", "Spc"].iter().map(|s| width_of(ui, s, &theme::bold(size))).fold(0.0, f32::max) + 26.0
+}
+
+/// The font size of a [`build_line`] `h` high.
+fn build_line_size(h: f32) -> f32 {
+    (h * 0.55).round().clamp(11.0, 14.0)
+}
+
+/// How far into a [`build_line`] its EVs start: past the nature plate and the held item.
+fn build_line_evs_x(ui: &Ui, h: f32, b: &Build) -> f32 {
+    let size = build_line_size(h);
+    let nature = if b.nature.is_empty() { 0.0 } else { nature_plate_w(ui, size, &b.nature, &b.nature_effect) + 22.0 };
+    let item = if b.item.is_empty() { width_of(ui, "none", &reg(size)) } else { width_of(ui, &name(&b.item), &theme::bold(size + 1.0)) };
+    nature + width_of(ui, "ITEM", &theme::bold(size - 3.0)) + 8.0 + item + 22.0
+}
+
+/// How your Pokémon is built, on one line `h` high from `x`: the nature plate, the held item, the
+/// EVs of each stat that has any (and the stat tested across) in their colours, in stat order,
+/// starting at `evs_at` if it is further along (to line them up over several lines), then the
+/// moves if `moves` and they fit before `right`. The x where it ends, and whether the moves were
+/// drawn.
+fn build_line(ui: &Ui, x: f32, top: f32, right: f32, h: f32, b: &Build, moves: bool, evs_at: Option<f32>) -> (f32, bool) {
+    let p = ui.painter().clone();
+    let size = build_line_size(h);
+    let cy = top + h / 2.0;
+    let caption_font = theme::bold(size - 3.0);
+    let caption = |x: f32, s: &str| p.text(pos2(x, cy), Align2::LEFT_CENTER, s.to_uppercase(), caption_font.clone(), theme::MUTED).right() + 8.0;
+    let mut x = x;
+    if !b.nature.is_empty() {
+        x = nature_plate(ui, x, top, h, size, &b.nature, &b.nature_effect).right() + 22.0;
+    }
+    x = caption(x, "Item");
+    x = if b.item.is_empty() { p.text(pos2(x, cy), Align2::LEFT_CENTER, "none", reg(size), theme::MUTED).right() } else { p.text(pos2(x, cy), Align2::LEFT_CENTER, name(&b.item), theme::bold(size + 1.0), theme::TEXT).right() } + 22.0;
+    x = x.max(evs_at.unwrap_or(0.0));
+    x = caption(x, &b.ev_unit);
+    const ORDER: [&str; 7] = ["HP", "Atk", "Def", "SpA", "Spc", "SpD", "Spe"];
+    let mut shown: Vec<&EvStat> = b.evs.iter().filter(|e| e.tested || e.value != "0").collect();
+    shown.sort_by_key(|e| ORDER.iter().position(|o| *o == e.stat).unwrap_or(9));
+    if shown.is_empty() {
+        x = p.text(pos2(x, cy), Align2::LEFT_CENTER, "none", reg(size), theme::MUTED).right() + 6.0;
+    }
+    let label_w = ev_label_w(ui, size - 2.0) - 8.0;
+    for e in shown {
+        let w = label_w + width_of(ui, &e.value, &theme::bold(size)) + 22.0;
+        ev_cell(ui, Rect::from_min_size(pos2(x, top), vec2(w, h)), e, label_w, size);
+        x += w + 6.0;
+    }
+    let mut drew = false;
+    if moves && !b.moves.is_empty() {
+        let mx = x + 16.0;
+        let cap_w = width_of(ui, "MOVES", &caption_font) + 8.0;
+        let need = cap_w + b.moves.iter().map(|m| move_tag_w(ui, m, size) + 6.0).sum::<f32>();
+        if mx + need <= right {
+            let mut at = caption(mx, "Moves");
+            for m in &b.moves {
+                let w = move_tag_w(ui, m, size);
+                move_tag(ui, Rect::from_min_size(pos2(at, top), vec2(w, h)), m, size);
+                at += w + 6.0;
+            }
+            x = at;
+            drew = true;
+        }
+    }
+    (x, drew)
+}
+
+/// A [`build_line`]'s height over a graphic, and the room under it.
+const BUILD_LINE_H: f32 = 24.0;
+const BUILD_LINE_GAP: f32 = 16.0;
+
+/// How your Pokémon is built, along the top of a graphic's body (see [`build_line`]); with
+/// `moves_line`, the moves go on a second line when they do not fit on the first. The body left
+/// under it.
+fn build_header(ui: &Ui, room: Rect, b: Option<&Build>, moves_line: bool) -> Rect {
+    build_header_gap(ui, room, b, moves_line, BUILD_LINE_GAP)
+}
+
+/// [`build_header`] with `gap` under it.
+fn build_header_gap(ui: &Ui, room: Rect, b: Option<&Build>, moves_line: bool, gap: f32) -> Rect {
+    let Some(b) = b else { return room };
+    let (_, drew) = build_line(ui, room.left() + 2.0, room.top(), room.right(), BUILD_LINE_H, b, true, None);
+    let mut bottom = room.top() + BUILD_LINE_H;
+    if !drew && moves_line && !b.moves.is_empty() {
+        let top = bottom + 8.0;
+        let size = 13.0;
+        let p = ui.painter();
+        let mut at = p.text(pos2(room.left() + 2.0, top + BUILD_LINE_H / 2.0), Align2::LEFT_CENTER, "MOVES", theme::bold(size - 3.0), theme::MUTED).right() + 8.0;
+        for m in &b.moves {
+            let w = move_tag_w(ui, m, size);
+            move_tag(ui, Rect::from_min_size(pos2(at, top), vec2(w, BUILD_LINE_H)), m, size);
+            at += w + 6.0;
+        }
+        bottom = top + BUILD_LINE_H;
+    }
+    Rect::from_min_max(pos2(room.left(), bottom + gap), room.max)
+}
+
 // -------------------------------------------------------------------------------------------------
 // The graphics
 
@@ -755,7 +1060,7 @@ pub fn setup(ui: &mut Ui, s: &Setup) {
         kicker: joined([&s.battle(), &s.game, &s.badges]),
         headline: Some(("Faster than you".into(), format!("{faster} of {}", s.foes.len()), if faster == 0 { theme::GOOD } else { theme::BAD })),
         hero: None,
-        note: "The enemy team in the order it comes out · speed tags: red moves before you, green after".into(),
+        note: "The enemy team in the order it comes out - speed tags: red moves before you, green after".into(),
     };
     page(ui, header, |ui| {
         let room = ui.max_rect();
@@ -772,20 +1077,51 @@ pub fn setup(ui: &mut Ui, s: &Setup) {
         let n = text(ui, x, left.top() + 66.0, Align::Min, name(&s.me.species), theme::bold(30.0), a);
         let mut line = format!("L{}", s.me.level);
         if !s.me.item.is_empty() && s.me.item != "no item" {
-            line += &format!(" · {}", name(&s.me.item));
+            line += &format!(" - {}", name(&s.me.item));
         }
         let l = text(ui, x, n.bottom() + 16.0, Align::Min, line, reg(16.0), theme::TEXT2);
-        text(ui, x, l.bottom() + 16.0, Align::Min, format!("{}/{} HP", s.me.hp, s.me.max_hp), reg(14.0), theme::MUTED);
-        // Stats: each bar against the highest of that stat in the battle.
+        // Its nature where the game has one, else its HP.
+        match s.build.as_ref().filter(|b| !b.nature.is_empty()) {
+            Some(b) => {
+                nature_plate(ui, x, l.bottom() + 7.0, 22.0, 13.0, &b.nature, &b.nature_effect);
+            }
+            None => {
+                text(ui, x, l.bottom() + 16.0, Align::Min, format!("{}/{} HP", s.me.hp, s.me.max_hp), reg(14.0), theme::MUTED);
+            }
+        }
+        // Stats: each bar against the highest of that stat in the battle; the stat the nature
+        // raises labelled in red, the one it lowers in blue; and each stat's EVs in its colour.
         let mut y = pic.bottom() + 14.0;
+        let effect = s.build.as_ref().and_then(|b| b.nature_effect.clone());
+        let ev_of = |label: &str| {
+            let b = s.build.as_ref()?;
+            b.evs.iter().find(|e| e.stat == label).or_else(|| match label {
+                "SpA" | "SpD" => b.evs.iter().find(|e| e.stat == "Spc"),
+                "Spc" => b.evs.iter().find(|e| e.stat == "SpA"),
+                _ => None,
+            })
+        };
+        let bar_w = if s.build.is_some() { 196.0 } else { 250.0 };
+        if let Some(b) = &s.build {
+            text(ui, left.left() + 64.0 + bar_w + 34.0, y - 1.0, Align::Center, b.ev_unit.to_uppercase(), theme::bold(9.0), theme::MUTED);
+        }
         for (label, i) in stat_labels(s.one_special) {
             let top = std::iter::once(&s.me).chain(&s.foes).map(|m| stat(m, i)).max().unwrap_or(1).max(1);
             let mine = stat(&s.me, i);
             let cy = y + 9.0;
-            text(ui, left.left() + 18.0, cy + 4.5, Align::Min, label.to_uppercase(), theme::bold(12.0), theme::MUTED);
-            let t = Rect::from_min_size(pos2(left.left() + 64.0, cy - 6.0), vec2(250.0, 12.0));
+            let label_colour = match &effect {
+                Some((up, _)) if up == label => Color32::from_rgb(0xFF, 0x6B, 0x6B),
+                Some((_, down)) if down == label => Color32::from_rgb(0x6B, 0xA8, 0xFF),
+                _ => theme::MUTED,
+            };
+            text(ui, left.left() + 18.0, cy + 4.5, Align::Min, label.to_uppercase(), theme::bold(12.0), label_colour);
+            let t = Rect::from_min_size(pos2(left.left() + 64.0, cy - 6.0), vec2(bar_w, 12.0));
             track(ui, t);
             bar(ui, t.left(), t.left() + t.width() * mine as f32 / top as f32, t.top(), t.bottom(), a);
+            if let Some(e) = ev_of(label) {
+                let colour = if e.value == "0" { theme::FAINT } else { stat_colour(label) };
+                text(ui, t.right() + 34.0, cy + 5.0, Align::Center, e.value.as_str(), theme::bold(13.0), colour);
+            }
             text(ui, left.right() - 18.0, cy + 6.0, Align::Max, mine.to_string(), theme::bold(18.0), theme::TEXT);
             y += 24.0;
         }
@@ -818,7 +1154,7 @@ pub fn setup(ui: &mut Ui, s: &Setup) {
             let x = cell.left() + side + 24.0;
             let n = text(ui, x, cell.top() + 28.0, Align::Min, name(&f.species), theme::bold(20.0), theme::TEXT);
             text(ui, n.right() + 8.0, cell.top() + 28.0, Align::Min, format!("#{}", f.slot), reg(12.0), theme::FAINT);
-            let info = text(ui, x, n.bottom() + 15.0, Align::Min, format!("L{} · {} HP", f.level, f.max_hp), reg(14.0), theme::TEXT2);
+            let info = text(ui, x, n.bottom() + 15.0, Align::Min, format!("L{} - {} HP", f.level, f.max_hp), reg(14.0), theme::TEXT2);
             let sp = f.stats[2];
             tag_at(ui, pos2(info.right() + 10.0, info.center().y), &format!("Spe {sp}"), 12.5, speed_colour(s.me.stats[2], sp));
             // Its moves, small, two by two.
@@ -846,10 +1182,10 @@ pub fn stat_sheet(ui: &mut Ui, s: &Setup) {
         kicker: joined([&s.battle(), &s.game]),
         headline: Some(("Your speed".into(), s.me.stats[2].to_string(), theme::accent())),
         hero: Some(s.me.species.clone()),
-        note: "Enemy stats bright where they beat yours · speed gap: red moves before you, green after".into(),
+        note: "Enemy stats bright where they beat yours - speed gap: red moves before you, green after".into(),
     };
     page(ui, header, |ui| {
-        let room = ui.max_rect();
+        let room = build_header(ui, ui.max_rect(), s.build.as_ref(), true);
         let stats = stat_labels(s.one_special);
         // Columns: picture, name, level, the stats, the speed gap.
         let name_w = 250.0;
@@ -933,7 +1269,8 @@ const LANE_GAP: f32 = 8.0;
 pub fn plan_size(plan: &Plan) -> egui::Vec2 {
     let n = plan.lanes.len().max(1) as f32;
     let strip = if plan.every.is_empty() && plan.lose.is_empty() && plan.learn.is_empty() { 0.0 } else { PLAN_STRIP_H };
-    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + strip + n * LANE_H + (n - 1.0) * LANE_GAP;
+    let build = if plan.setup.build.is_some() { BUILD_LINE_H + 8.0 } else { 0.0 };
+    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + strip + build + n * LANE_H + (n - 1.0) * LANE_GAP;
     vec2(SIZE.x, snap(h.min(SIZE.y)))
 }
 
@@ -947,10 +1284,13 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
         kicker: s.battle(),
         headline: Some(("Your Pokémon".into(), name(&s.me.species), theme::accent())),
         hero: Some(s.me.species.clone()),
-        note: "What happens against each enemy, in the order they come out · on the right, what breaks in".into(),
+        note: "What happens against each enemy, in the order they come out - on the right, what breaks in".into(),
     };
     page(ui, header, |ui| {
-        let room = ui.max_rect();
+        // With a build line too, a long plan keeps its lanes tall: less room under the line and
+        // between lanes.
+        let built = plan.setup.build.is_some();
+        let room = build_header_gap(ui, ui.max_rect(), plan.setup.build.as_ref(), false, if built { 8.0 } else { BUILD_LINE_GAP });
         let p = ui.painter().clone();
         let a = theme::accent();
         let mut top = room.top();
@@ -984,11 +1324,11 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
                 }
                 x = r.right() + 10.0;
             }
-            top += PLAN_STRIP_H;
+            top += if built { PLAN_STRIP_H - 6.0 } else { PLAN_STRIP_H };
         }
         // One lane per enemy.
         let n = plan.lanes.len().max(1);
-        let gap = LANE_GAP;
+        let gap = if built && n >= 5 { 4.0 } else { LANE_GAP };
         let lh = ((room.bottom() - top - gap * (n as f32 - 1.0)) / n as f32).min(LANE_H);
         let flow_right = room.left() + room.width() * 0.64;
         for (k, lane) in plan.lanes.iter().enumerate() {
@@ -1003,7 +1343,7 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
             let nm = text(ui, nx, r.center().y - 4.0, Align::Min, name(&lane.foe.species), theme::bold(19.0), theme::TEXT);
             let mut sub = format!("L{}", lane.foe.level);
             if lane.from_default {
-                sub += " · default plan";
+                sub += " - default plan";
             }
             text(ui, nx, nm.bottom() + 14.0, Align::Min, sub, reg(13.0), theme::MUTED);
             // The moves, left to right, joined by arrows; each step's length under it.
@@ -1032,7 +1372,7 @@ pub fn plan(ui: &mut Ui, plan: &Plan) {
                     break;
                 }
                 let lasts = if step.lasts.is_empty() && si + 1 == steps.len() { "until KO".to_string() } else { step.lasts.clone() };
-                let lasts = if step.moves.len() > 1 && !lasts.is_empty() { format!("in turn · {lasts}") } else if step.moves.len() > 1 { "in turn".into() } else { lasts };
+                let lasts = if step.moves.len() > 1 && !lasts.is_empty() { format!("in turn - {lasts}") } else if step.moves.len() > 1 { "in turn".into() } else { lasts };
                 if !lasts.is_empty() {
                     // The step is as wide as its label, so the next one starts after it.
                     let mut job = tracked(&lasts, 10.5, a);
@@ -1142,7 +1482,7 @@ pub fn results(ui: &mut Ui, r: &Results) {
         note: joined([&r.settings, "the interval is 95%"]),
     };
     page(ui, header, |ui| {
-        let room = ui.max_rect();
+        let room = build_header(ui, ui.max_rect(), r.build.as_ref(), false);
         let half = (room.width() - 40.0) / 2.0;
         let left = Rect::from_min_size(room.min, vec2(half, 200.0));
         // Wins, losses, stalled as tiles.
@@ -1156,7 +1496,7 @@ pub fn results(ui: &mut Ui, r: &Results) {
         }
         // The interval on a 0-100 axis, as the win rate chart draws it: grid, even odds, whisker.
         let y = left.top() + 112.0;
-        tracked_at(ui, left.left(), y, Align::Min, &format!("95% interval · {} decided battles", crate::library::group(r.decided)), 12.0, theme::MUTED, left.width());
+        tracked_at(ui, left.left(), y, Align::Min, &format!("95% interval - {} decided battles", crate::library::group(r.decided)), 12.0, theme::MUTED, left.width());
         let axis = Rect::from_min_max(pos2(left.left() + 4.0, y + 14.0), pos2(left.right() - 24.0, y + 44.0));
         let x = |v: f64| axis.left() + axis.width() * v as f32;
         for q in 0..=5 {
@@ -1239,7 +1579,8 @@ const RANK_AXIS_H: f32 = 36.0;
 /// The ranking graphic's size: as tall as its rows need, up to the full 1080.
 pub fn ranking_size(c: &Comparison) -> egui::Vec2 {
     let n = c.rows.len().max(1) as f32;
-    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + RANK_AXIS_H + n * RANK_ROW_H;
+    let build = if c.build.is_some() { BUILD_LINE_H + BUILD_LINE_GAP } else { 0.0 };
+    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + RANK_AXIS_H + build + n * RANK_ROW_H;
     vec2(SIZE.x, snap(h.min(SIZE.y)))
 }
 
@@ -1261,8 +1602,8 @@ pub fn ranking(ui: &mut Ui, c: &Comparison) {
     order.sort_by(|&a, &b| c.rows[b].error.is_none().cmp(&c.rows[a].error.is_none()).then(c.rows[b].win_rate.total_cmp(&c.rows[a].win_rate)));
     let top = order.first().map(|&i| &c.rows[i]).filter(|r| r.error.is_none());
     let headline = match (c.winner.and_then(|w| c.rows.get(w)), top) {
-        (Some(w), _) => Some((format!("Clear winner · {}", w.name), pct(w.win_rate), theme::GOOD)),
-        (None, Some(t)) => Some((format!("Highest · {} · within chance", t.name), pct(t.win_rate), theme::accent())),
+        (Some(w), _) => Some((format!("Clear winner - {}", w.name), pct(w.win_rate), theme::GOOD)),
+        (None, Some(t)) => Some((format!("Highest - {} - within chance", t.name), pct(t.win_rate), theme::accent())),
         _ => None,
     };
     let header = Header {
@@ -1273,12 +1614,17 @@ pub fn ranking(ui: &mut Ui, c: &Comparison) {
         note: joined([&c.verdict, &c.settings, "lines show the 95% confidence interval"]),
     };
     page(ui, header, |ui| {
-        let room = ui.max_rect();
+        let room = build_header(ui, ui.max_rect(), c.build.as_ref(), false);
         let p = ui.painter().clone();
         let axis_h = RANK_AXIS_H;
         let n = order.len().max(1);
         let rh = ((room.height() - axis_h) / n as f32).min(RANK_ROW_H);
-        let name_w = 330.0;
+        // Rows built differently (variants with their own changes to your Pokémon) show how
+        // under their names, so the names get more room.
+        let row_builds = c.rows.iter().any(|r| r.build.is_some());
+        let name_w = if row_builds { 660.0 } else { 330.0 };
+        // Their EVs lined up, after the widest nature and item.
+        let evs_at = c.rows.iter().filter_map(|r| r.build.as_ref()).map(|b| build_line_evs_x(ui, 18.0, b)).fold(0.0, f32::max);
         let note_w = 170.0;
         let track_l = room.left() + 54.0 + name_w;
         let track_r = room.right() - note_w - 76.0;
@@ -1316,15 +1662,25 @@ pub fn ranking(ui: &mut Ui, c: &Comparison) {
                 nx += side + 8.0;
             }
             let has_detail = !row.detail.is_empty() || row.error.is_some();
-            let base = if has_detail { r.center().y - 2.0 } else { r.center().y + 7.0 };
+            let base = match (&row.build, has_detail) {
+                (Some(_), true) => r.center().y - 16.0,
+                (Some(_), false) => r.center().y - 6.0,
+                (None, true) => r.center().y - 2.0,
+                (None, false) => r.center().y + 7.0,
+            };
             let g = fit(ui, &row.name, theme::bold(20.0), theme::TEXT, track_l - nx - 16.0);
             put(ui, nx, base, Align::Min, g, 0.0);
+            let mut under = base + 19.0;
+            if let Some(b) = &row.build {
+                build_line(ui, nx, base + 7.0, track_l - 16.0, 18.0, b, false, Some(nx + evs_at));
+                under = base + 7.0 + 18.0 + 16.0;
+            }
             if let Some(e) = &row.error {
-                put(ui, nx, base + 19.0, Align::Min, fit(ui, e, reg(13.0), theme::BAD, track_r - nx), 0.0);
+                put(ui, nx, under, Align::Min, fit(ui, e, reg(13.0), theme::BAD, track_r - nx), 0.0);
                 continue;
             }
             if !row.detail.is_empty() {
-                put(ui, nx, base + 19.0, Align::Min, fit(ui, &format!("loses most to {}", row.detail), reg(13.0), theme::MUTED, track_l - nx - 16.0), 0.0);
+                put(ui, nx, under, Align::Min, fit(ui, &format!("loses most to {}", row.detail), reg(13.0), theme::MUTED, track_l - nx - 16.0), 0.0);
             }
             let cy = r.center().y;
             let thick = (rh * 0.34).clamp(12.0, 26.0);
@@ -1354,6 +1710,163 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
     let all_levels = labels.iter().all(|l| l.starts_with("Lv "));
     let axis = Axis { title: "Win Rate by Level", prefix: "Lv ", suffix: "", each: if all_levels { "at each level" } else { "each" }, short: all_levels, by_value: true };
     columns_by(ui, c, labels, &axis);
+}
+
+/// Two setups across the same levels: [`levels`]'s chart with a pair of columns at each level, the
+/// first setup's in the run colour and the second's in a colour set apart from it, a key naming
+/// them, each column's 95% interval as a whisker. With a target, each setup's first level to reach
+/// it has its number in green, and the headline is whichever reaches it at the lower level. Both
+/// comparisons hold a row for each level, in the same order (rows named "L45").
+pub fn levels_versus(ui: &mut Ui, a: &Comparison, a_name: &str, b: &Comparison, b_name: &str) {
+    let ok = |r: &Row| r.error.is_none() && r.battles > 0;
+    let level = |r: &Row| r.name.strip_prefix('L').unwrap_or(&r.name).to_string();
+    let m = a.rows.len().max(b.rows.len()).max(1);
+    let colour_a = theme::accent();
+    // Set apart from the run colour: blue, or gold when the run colour is blue already.
+    let near = |x: Color32, y: Color32| (x.r() as i32 - y.r() as i32).abs() + (x.g() as i32 - y.g() as i32).abs() + (x.b() as i32 - y.b() as i32).abs() < 160;
+    let colour_b = if near(colour_a, theme::BLUE) { theme::GOLD } else { theme::BLUE };
+    let target = a.target.or(b.target);
+    let line = target.unwrap_or(0.5) * 100.0;
+    let line_label = format!("{}%", trim_pct(line));
+    // Each setup's first level at the target (with one), else its best.
+    let first_at = |c: &Comparison| match target {
+        Some(t) => c.rows.iter().position(|r| ok(r) && r.win_rate >= t - 1e-9),
+        None => None,
+    };
+    let best_of = |c: &Comparison| c.rows.iter().enumerate().filter(|(_, r)| ok(r)).max_by(|(ia, x), (ib, y)| x.win_rate.total_cmp(&y.win_rate).then(ib.cmp(ia))).map(|(i, _)| i);
+    let (fa, fb) = (first_at(a), first_at(b));
+    let lv = |c: &Comparison, i: usize| format!("Lv {}", level(&c.rows[i]));
+    let headline = match (target, fa, fb) {
+        (Some(_), Some(i), Some(j)) if level(&b.rows[j]).parse::<u32>().unwrap_or(0) < level(&a.rows[i]).parse::<u32>().unwrap_or(0) => {
+            Some((format!("Target Win Rate: {line_label} - First reached by {b_name}"), lv(b, j), colour_b))
+        }
+        (Some(_), Some(i), _) => Some((format!("Target Win Rate: {line_label} - First reached by {a_name}"), lv(a, i), colour_a)),
+        (Some(_), None, Some(j)) => Some((format!("Target Win Rate: {line_label} - First reached by {b_name}"), lv(b, j), colour_b)),
+        _ => {
+            // No target, or neither reached it: the best win rate of either.
+            let ba = best_of(a).map(|i| (a.rows[i].win_rate, a_name, lv(a, i), colour_a));
+            let bb = best_of(b).map(|i| (b.rows[i].win_rate, b_name, lv(b, i), colour_b));
+            let best = match (ba, bb) {
+                (Some(x), Some(y)) => Some(if y.0 > x.0 { y } else { x }),
+                (x, y) => x.or(y),
+            };
+            best.map(|(rate, who, at, _)| {
+                let label = if target.is_some() { format!("Target Win Rate: {line_label} - Not reached, best {who} {}", at.replace("Lv ", "Lv")) } else { format!("Best win rate - {who} {at}") };
+                (label, format!("{:.0}%", rate * 100.0), if target.is_some() { theme::BAD } else { theme::GOOD })
+            })
+        }
+    };
+    let mut counts: Vec<u64> = a.rows.iter().chain(&b.rows).filter(|r| ok(r)).map(|r| r.battles).collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let each = match counts[..] {
+        [] => String::new(),
+        [n] => format!("{} battles per setup at each level", crate::library::group(n)),
+        [lo, .., hi] => format!("{}–{} battles per setup at each level", crate::library::group(lo), crate::library::group(hi)),
+    };
+    // The target is in the headline, so the footer leaves it out.
+    let note = joined([&each, "both on the same battles", "lines show the 95% confidence interval"]);
+    let header = Header { title: "Win Rate by Level", kicker: a.battle.clone(), headline, hero: a.species.clone(), note };
+    page(ui, header, |ui| {
+        let body = ui.max_rect();
+        let p = ui.painter().clone();
+        // The key, over the chart: a swatch and the name of each setup.
+        let key_font = theme::bold(pt(12.0));
+        let key_h = ui.fonts_mut(|f| f.row_height(&key_font));
+        let body = if a.build.is_some() || b.build.is_some() {
+            // Each setup on a line of its own: its swatch and name, then how it is built.
+            let name_w = [a_name, b_name].iter().map(|n| width_of(ui, n, &key_font)).fold(0.0, f32::max);
+            let evs_at = [&a.build, &b.build].iter().filter_map(|x| x.as_ref()).map(|bd| build_line_evs_x(ui, BUILD_LINE_H, bd)).fold(0.0, f32::max);
+            let mut top = body.top();
+            for (name, colour, build) in [(a_name, colour_a, &a.build), (b_name, colour_b, &b.build)] {
+                let cy = top + BUILD_LINE_H / 2.0;
+                let sw = Rect::from_center_size(pos2(body.left() + pt(4.0) + pt(5.0), cy), vec2(pt(10.0), pt(10.0)));
+                p.rect_filled(sw, pt(2.0), colour);
+                p.text(pos2(sw.right() + pt(6.0), cy), Align2::LEFT_CENTER, name, key_font.clone(), theme::TEXT);
+                if let Some(bd) = build {
+                    let x = sw.right() + pt(6.0) + name_w + 22.0;
+                    build_line(ui, x, top, body.right(), BUILD_LINE_H, bd, true, Some(x + evs_at));
+                }
+                top += BUILD_LINE_H + 8.0;
+            }
+            Rect::from_min_max(pos2(body.left(), top - 8.0 + BUILD_LINE_GAP), body.max)
+        } else {
+            let mut kx = body.left() + pt(4.0);
+            for (name, colour) in [(a_name, colour_a), (b_name, colour_b)] {
+                let sw = Rect::from_min_size(pos2(kx, body.top() + (key_h - pt(10.0)) / 2.0), vec2(pt(10.0), pt(10.0)));
+                p.rect_filled(sw, pt(2.0), colour);
+                let r = p.text(pos2(sw.right() + pt(6.0), body.top() + key_h / 2.0), Align2::LEFT_CENTER, name, key_font.clone(), theme::TEXT);
+                kx = r.right() + pt(22.0);
+            }
+            Rect::from_min_max(pos2(body.left(), body.top() + key_h + pt(10.0)), body.max)
+        };
+        let top = a.rows.iter().chain(&b.rows).filter(|r| ok(r)).map(|r| r.ci_high.max(r.win_rate) * 100.0).fold(10.0, f64::max).max(line);
+        let full = a.full_axis || b.full_axis;
+        let hi = if full { 100.0 } else { (((top * 1.08) / 10.0).ceil() * 10.0).min(100.0) };
+        let step = if hi > 60.0 { 20 } else { 10 };
+        let tick = reg(pt(12.0));
+        let tick_w = ui.fonts_mut(|f| f.layout_no_wrap("100%".into(), tick.clone(), theme::MUTED).size().x);
+        let tick_h = ui.fonts_mut(|f| f.row_height(&tick));
+        let line_w = if hi >= line { ui.fonts_mut(|f| f.layout_no_wrap(line_label.clone(), theme::bold(pt(11.0)), theme::MUTED).size().x) + pt(8.0) } else { 0.0 };
+        let lead = pt(3.4);
+        let plot = Rect::from_min_max(pos2(body.left() + tick_w + pt(8.0), body.top() + tick_h / 2.0), pos2(body.right() - line_w, body.bottom() - tick_h - pt(8.0) + lead));
+        let y = |v: f64| plot.bottom() - plot.height() * (v / hi) as f32;
+        let pitch = plot.width() / (m as f32 + 0.2);
+        let x = |j: usize| plot.left() + pitch * (j as f32 + 0.6);
+        let grid = Stroke::new(pt(0.9), Color32::from_white_alpha((GRID * 255.0) as u8));
+        let mut v = 0;
+        while v as f64 <= hi + 1e-9 {
+            p.line_segment([pos2(plot.left(), y(v as f64)), pos2(plot.right(), y(v as f64))], grid);
+            p.text(pos2(plot.left() - pt(8.0), y(v as f64)), Align2::RIGHT_CENTER, format!("{v}%"), tick.clone(), theme::MUTED);
+            v += step;
+        }
+        if hi >= line {
+            dashed(ui, pos2(plot.left(), y(line)), pos2(plot.right(), y(line)));
+            p.text(pos2(plot.right() + pt(8.0), y(line)), Align2::LEFT_CENTER, line_label.clone(), theme::bold(pt(11.0)), theme::MUTED);
+        }
+        // A pair of columns at each level, a little apart.
+        let width = pitch * 0.36;
+        let gap = pitch * 0.04;
+        // The win rates over the columns, whole and without the % when they crowd; left off when
+        // even that does not fit over a column.
+        let fits = |s: &str, size: f32| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), theme::bold(pt(size)), theme::TEXT).size().x) <= width + gap;
+        let ran: Vec<&Row> = a.rows.iter().chain(&b.rows).filter(|r| ok(r)).collect();
+        let style = [(0u8, 11.0f32), (0, 10.0), (1, 10.0), (1, 9.0)].into_iter().find(|&(st, sz)| ran.iter().all(|r| fits(&if st == 0 { format!("{:.0}%", r.win_rate * 100.0) } else { format!("{:.0}", r.win_rate * 100.0) }, sz)));
+        // Under them, every level while the numbers fit, else every 2nd, 5th or 10th; each
+        // setup's first level at the target always.
+        let level_font = reg(pt(if m > 14 { 11.0 } else { 12.0 }));
+        let names: Vec<String> = (0..m).map(|j| a.rows.get(j).or(b.rows.get(j)).map(|r| if m > 14 { level(r) } else { format!("Lv {}", level(r)) }).unwrap_or_default()).collect();
+        let widest = names.iter().map(|n| ui.fonts_mut(|f| f.layout_no_wrap(n.clone(), level_font.clone(), theme::MUTED).size().x)).fold(0.0, f32::max);
+        let every = [1usize, 2, 5, 10, 20].into_iter().find(|&k| widest + pt(2.0) <= pitch * k as f32).unwrap_or(50);
+        let marked = |j: usize| Some(j) == fa || Some(j) == fb;
+        for j in 0..m {
+            let cx = x(j);
+            let number: usize = names[j].trim_start_matches("Lv ").parse().unwrap_or(j);
+            if number % every == 0 || marked(j) {
+                let colour = if marked(j) { theme::GOOD } else { theme::MUTED };
+                p.text(pos2(cx, plot.bottom() + pt(8.0) - lead), Align2::CENTER_TOP, names[j].clone(), level_font.clone(), colour);
+            }
+            for (k, (c, colour, first)) in [(a, colour_a, fa), (b, colour_b, fb)].into_iter().enumerate() {
+                let Some(row) = c.rows.get(j) else { continue };
+                let mid = if k == 0 { cx - gap / 2.0 - width / 2.0 } else { cx + gap / 2.0 + width / 2.0 };
+                if !ok(row) {
+                    p.text(pos2(mid, plot.bottom() - pt(7.0)), Align2::CENTER_BOTTOM, "–", theme::bold(pt(11.0)), theme::FAINT);
+                    continue;
+                }
+                let rate = row.win_rate * 100.0;
+                if rate > 0.0 {
+                    column(ui, mid - width / 2.0, mid + width / 2.0, y(rate), plot.bottom(), colour);
+                }
+                whisker(ui, pos2(mid, y(row.ci_high * 100.0)), pos2(mid, y(row.ci_low * 100.0)), width * 0.5);
+                if let Some((st, sz)) = style {
+                    let s = if st == 0 { format!("{:.0}%", rate) } else { format!("{:.0}", rate) };
+                    let at = y(rate.max(row.ci_high * 100.0)) - pt(5.0);
+                    p.text(pos2(mid, at), Align2::CENTER_BOTTOM, s, theme::bold(pt(sz)), if first == Some(j) { theme::GOOD } else { theme::TEXT });
+                }
+            }
+        }
+        p.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(pt(1.0), Color32::from_white_alpha((0.22 * 255.0) as u8)));
+    });
 }
 
 /// One strategy across one stat's EVs: [`levels`]'s chart, a column for each EV value. Each row's
@@ -1408,13 +1921,13 @@ fn columns_by(ui: &mut Ui, c: &Comparison, labels: Vec<String>, axis: &Axis) {
         [n] => crate::library::group(n),
         [lo, .., hi] => format!("{}–{}", crate::library::group(lo), crate::library::group(hi)),
     };
-    let target_note = c.target.map(|_| format!("Target win rate: {line_label}")).unwrap_or_default();
     let each_note = if each.is_empty() { String::new() } else { format!("{each} battles {}", axis.each) };
-    let note = joined([&target_note, &each_note, "lines show the 95% confidence interval"]);
+    // The target is in the headline, so the footer leaves it out.
+    let note = joined([&each_note, "lines show the 95% confidence interval"]);
     let headline = match (c.target, best, highest) {
-        (Some(_), Some(i), _) => Some((format!("Target {line_label} reached at {}{}", labels[i], axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
-        (Some(_), None, Some(h)) => Some((format!("Target {line_label} not reached · best {}{}", labels[h], axis.suffix), format!("{:.0}%", c.rows[h].win_rate * 100.0), theme::BAD)),
-        (None, Some(i), _) => Some((format!("Best win rate · {}{}", labels[i], axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        (Some(_), Some(i), _) => Some((format!("Target Win Rate: {line_label} - Reached at {}{}", labels[i].replace("Lv ", "Lv"), axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        (Some(_), None, Some(h)) => Some((format!("Target Win Rate: {line_label} - Not reached, best {}{}", labels[h].replace("Lv ", "Lv"), axis.suffix), format!("{:.0}%", c.rows[h].win_rate * 100.0), theme::BAD)),
+        (None, Some(i), _) => Some((format!("Best win rate - {}{}", labels[i], axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
         _ => None,
     };
     let header = Header {
@@ -1425,7 +1938,11 @@ fn columns_by(ui: &mut Ui, c: &Comparison, labels: Vec<String>, axis: &Axis) {
         note,
     };
     page(ui, header, |ui| {
-        let body = ui.max_rect();
+        let mut body = ui.max_rect();
+        if let Some(b) = &c.build {
+            let under = build_strip(ui, body, b);
+            body = Rect::from_min_max(pos2(body.left(), under + 18.0), body.max);
+        }
         let p = ui.painter().clone();
         let m = c.rows.len().max(1);
         // The axis: to the next 10% over the highest interval (with room for the labels), at
@@ -1555,7 +2072,7 @@ pub fn route(ui: &mut Ui, c: &Comparison) {
     let header = Header {
         title: "Route Test",
         kicker: c.battle.clone(),
-        headline: hardest.map(|i| (format!("Hardest · {}", c.rows[i].name), pct(c.rows[i].win_rate), theme::BAD)),
+        headline: hardest.map(|i| (format!("Hardest - {}", c.rows[i].name), pct(c.rows[i].win_rate), theme::BAD)),
         hero: hardest.and_then(|i| c.rows[i].species.clone()),
         note: joined([&format!("{} battles", c.rows.len()), &c.verdict, &c.settings]),
     };
@@ -1742,7 +2259,7 @@ pub fn lasts(step: &strategy::ast::Step) -> String {
         Repeat::ToStage(st, n) => format!("to {n:+}{}", st.map(|s| format!(" {}", stat_word(s))).unwrap_or_default()),
     };
     if step.retrap {
-        s += if s.is_empty() { "retrap" } else { " · retrap" };
+        s += if s.is_empty() { "retrap" } else { " - retrap" };
     }
     s
 }
@@ -1750,6 +2267,22 @@ pub fn lasts(step: &strategy::ast::Step) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_colour_knows_every_games_type_names() {
+        let unknown = type_colour("???");
+        // Gen 3 shortens names to six letters; Gen 4 uses mixed case; Gen 1 calls Flying "BIRD".
+        for (short, full) in [("ELECTR", "ELECTRIC"), ("PSYCHC", "PSYCHIC"), ("FIGHT", "FIGHTING"), ("Electric", "ELECTRIC"), ("BIRD", "FLYING")] {
+            assert_eq!(type_colour(short), type_colour(full), "{short}");
+            assert_ne!(type_colour(short), unknown, "{short}");
+        }
+        // Every type name Gen 1 to 4 returns, except the mystery "???" type, has its own colour.
+        let all = ["NORMAL", "FIGHTING", "FLYING", "POISON", "GROUND", "ROCK", "BIRD", "BUG", "GHOST", "STEEL", "FIRE", "WATER", "GRASS", "ELECTRIC", "PSYCHIC", "ICE", "DRAGON", "DARK"];
+        let gen3 = ["NORMAL", "FIGHT", "FLYING", "POISON", "GROUND", "ROCK", "BUG", "GHOST", "STEEL", "FIRE", "WATER", "GRASS", "ELECTR", "PSYCHC", "ICE", "DRAGON", "DARK"];
+        for k in all.iter().chain(&gen3) {
+            assert_ne!(type_colour(k), unknown, "{k}");
+        }
+    }
 
     #[test]
     fn conditions_read_as_words() {
@@ -1785,7 +2318,21 @@ mod tests {
             mon("Exeggutor", 63, [185, 170, 115, 225, 225], &[("Barrage", "NORMAL", 15), ("Hypnosis", "PSYCHIC", 0), ("Stomp", "NORMAL", 65)], 5),
             mon("Blastoise", 65, [180, 205, 170, 185, 185], &[("Bite", "NORMAL", 60), ("Withdraw", "WATER", 0), ("Blizzard", "ICE", 120), ("Hydro Pump", "WATER", 120)], 6),
         ];
-        Setup { game: "Red".into(), badges: "8 badges".into(), me, trainer: "Champion Blue".into(), foes, one_special: true }
+        Setup { game: "Red".into(), badges: "8 badges".into(), me, trainer: "Champion Blue".into(), foes, one_special: true, build: Some(sample_build()) }
+    }
+
+    /// A Generation 3 style build, for the panels and lines that show one.
+    fn sample_build() -> Build {
+        let ev = |stat: &str, value: &str, maxed: bool| EvStat { stat: stat.into(), value: value.into(), maxed, tested: false };
+        let mv = |n: &str, k: &str| Move { name: n.into(), kind: k.into(), power: 90, accuracy: 100, pp: 10, best: false };
+        Build {
+            nature: "Brave".into(),
+            nature_effect: Some(("Atk".into(), "Spe".into())),
+            ev_unit: "EVs".into(),
+            evs: vec![ev("HP", "0", false), ev("Spe", "104", false), ev("Atk", "252", true), ev("SpA", "116", false), ev("Def", "36", false), ev("SpD", "0", false)],
+            item: "LEFTOVERS".into(),
+            moves: vec![mv("Earthquake", "GROUND"), mv("Ice Beam", "ICE"), mv("Thunderbolt", "ELECTR"), mv("Substitute", "NORMAL")],
+        }
     }
 
     fn sample_comparison(names: &[(&str, f64)]) -> Comparison {
@@ -1802,9 +2349,10 @@ mod tests {
                 detail: "Alakazam (40% of losses)".into(),
                 species: None,
                 error: None,
+                build: None,
             })
             .collect();
-        Comparison { battle: "Nidoking L65 vs Champion Blue".into(), species: Some("Nidoking".into()), settings: "1,000 battles each · native · seed 1".into(), verdict: "Earthquake first is better than every other beyond chance.".into(), rows, winner: Some(0), target: None, full_axis: false }
+        Comparison { battle: "Nidoking L65 vs Champion Blue".into(), species: Some("Nidoking".into()), settings: "1,000 battles each - native - seed 1".into(), verdict: "Earthquake first is better than every other beyond chance.".into(), rows, winner: Some(0), target: None, full_axis: false, build: None }
     }
 
     /// Every graphic, drawn from sample data, as PNGs in `SNAPSHOT_DIR`: run with
@@ -1846,7 +2394,7 @@ mod tests {
         let r = Results {
             species: "Nidoking".into(),
             battle: s.battle(),
-            settings: "1,000 battles · native · seed 1".into(),
+            settings: "1,000 battles - native - seed 1".into(),
             win_rate: 0.873,
             ci_low: 0.852,
             ci_high: 0.892,
@@ -1859,14 +2407,30 @@ mod tests {
             by_cause: vec![("Alakazam's Psychic".into(), 41), ("Blastoise's Hydro Pump".into(), 26), ("Arcanine's Take Down".into(), 18), ("Psychic (crit)".into(), 7)],
             hp_left: (0..10).map(|i| (format!("{}–{}%", i * 10, i * 10 + 9), [8, 14, 22, 35, 52, 70, 100, 88, 61, 30][i])).collect(),
             length: Some("An average win takes 0:14 at 4x, a loss 0:12".into()),
+            build: Some(sample_build()),
         };
         save(&out.join("g4-results.png"), |ui| results(ui, &r)).unwrap();
         let c = sample_comparison(&[("Earthquake first", 0.912), ("Thunderbolt lead", 0.873), ("Ice Beam spam", 0.841), ("Body Slam para", 0.802)]);
         save_sized(&out.join("g5-variants.png"), ranking_size(&c), |ui| ranking(ui, &c)).unwrap();
+        // Every variant built the same: how, along the top.
+        let mut same = c.clone();
+        same.build = Some(sample_build());
+        save_sized(&out.join("g5-variants-build.png"), ranking_size(&same), |ui| ranking(ui, &same)).unwrap();
+        // Variants built differently: each one's build under its name.
+        let mut differ = c.clone();
+        for (k, row) in differ.rows.iter_mut().enumerate() {
+            let mut b = sample_build();
+            if k % 2 == 1 {
+                (b.nature, b.nature_effect) = ("Quiet".into(), Some(("SpA".into(), "Spe".into())));
+                b.item = "MAGNET".into();
+            }
+            row.build = Some(b);
+        }
+        save_sized(&out.join("g5-variants-differ.png"), ranking_size(&differ), |ui| ranking(ui, &differ)).unwrap();
         // Two variants, low win rates, a long footer: a short graphic, a zoomed axis, the note fits.
         let mut two = sample_comparison(&[("IB, TB, EQ, Sub", 0.35), ("Roar", 0.199)]);
         two.verdict = "IB, TB, EQ, Sub is the best: clearly better than every other variant (95%).".into();
-        two.settings = "10,000 battles each · native · seed 1".into();
+        two.settings = "10,000 battles each - native - seed 1".into();
         save_sized(&out.join("g5-variants-two.png"), ranking_size(&two), |ui| ranking(ui, &two)).unwrap();
         two.full_axis = true;
         save_sized(&out.join("g5-variants-two-full.png"), ranking_size(&two), |ui| ranking(ui, &two)).unwrap();
@@ -1875,10 +2439,29 @@ mod tests {
         save(&out.join("g6-levels.png"), |ui| levels(ui, &l)).unwrap();
         // A target: the first level to reach it in green, the line at it.
         l.target = Some(0.85);
-        l.battle = "IB, TB, EQ, Sub · Nidoking Lv 60–70 vs Champion Blue".into();
+        l.battle = "IB, TB, EQ, Sub - Nidoking Lv 60–70 vs Champion Blue".into();
         save(&out.join("g6-levels-target.png"), |ui| levels(ui, &l)).unwrap();
         l.target = Some(0.95);
         save(&out.join("g6-levels-target-missed.png"), |ui| levels(ui, &l)).unwrap();
+        // How your Pokémon is built, over the chart.
+        let ev = |stat: &str, value: &str, maxed: bool, tested: bool| EvStat { stat: stat.into(), value: value.into(), maxed, tested };
+        l.target = Some(0.85);
+        l.battle = "Nidoking Lv 60–70 vs Champion Blue".into();
+        l.build = Some(Build {
+            nature: "Brave".into(),
+            nature_effect: Some(("Atk".into(), "Spe".into())),
+            ev_unit: "EVs".into(),
+            evs: vec![ev("HP", "0", false, false), ev("Spe", "104", false, false), ev("Atk", "252", true, false), ev("SpA", "116", false, false), ev("Def", "36", false, false), ev("SpD", "0", false, false)],
+            item: "LEFTOVERS".into(),
+            moves: vec![mv("Earthquake", "GROUND"), mv("Ice Beam", "ICE"), mv("Thunderbolt", "ELECTRIC"), mv("Substitute", "NORMAL")],
+        });
+        save(&out.join("g6-levels-build.png"), |ui| levels(ui, &l)).unwrap();
+        let names: Vec<String> = (0..=63).map(|k| (k * 4).to_string()).collect();
+        let mut e = sample_comparison(&names.iter().map(String::as_str).zip((0..=63).map(|k| 0.6 + k as f64 * 0.005)).collect::<Vec<_>>());
+        e.winner = None;
+        e.battle = "Nidoking Atk EVs 0–252 vs Champion Blue".into();
+        e.build = Some(Build { evs: vec![ev("HP", "4", false, false), ev("Spe", "252", true, false), ev("Atk", "0–252", false, true), ev("SpA", "0", false, false), ev("Def", "0", false, false), ev("SpD", "0", false, false)], ..l.build.clone().unwrap() });
+        save(&out.join("g6-evs-build.png"), |ui| evs(ui, &e, "Atk", "EVs", true)).unwrap();
         let mut low = sample_comparison(&[("L70", 0.05), ("L71", 0.09), ("L72", 0.14), ("L73", 0.22), ("L74", 0.28)]);
         (low.winner, low.target) = (None, Some(0.25));
         save(&out.join("g6-levels-low.png"), |ui| levels(ui, &low)).unwrap();
@@ -1894,6 +2477,16 @@ mod tests {
         let mut most = sample_comparison(&names.iter().map(String::as_str).zip((0..81).map(|i| (i as f64 / 60.0).min(0.97))).collect::<Vec<_>>());
         most.winner = None;
         save(&out.join("g6-levels-most.png"), |ui| levels(ui, &most)).unwrap();
+        // Two setups across the same levels, side by side.
+        let mut brave = sample_comparison(&[("L60", 0.42), ("L61", 0.51), ("L62", 0.58), ("L63", 0.66), ("L64", 0.71), ("L65", 0.87), ("L66", 0.89), ("L67", 0.89), ("L68", 0.92), ("L69", 0.91), ("L70", 0.93)]);
+        let mut quiet = sample_comparison(&[("L60", 0.38), ("L61", 0.47), ("L62", 0.61), ("L63", 0.72), ("L64", 0.79), ("L65", 0.84), ("L66", 0.9), ("L67", 0.93), ("L68", 0.94), ("L69", 0.95), ("L70", 0.95)]);
+        (brave.winner, quiet.winner) = (None, None);
+        brave.battle = "Nidoking Lv 60–70 vs Champion Blue".into();
+        brave.build = Some(sample_build());
+        quiet.build = Some(Build { nature: "Quiet".into(), nature_effect: Some(("SpA".into(), "Spe".into())), ..sample_build() });
+        save(&out.join("g6-levels-versus.png"), |ui| levels_versus(ui, &brave, "Brave", &quiet, "Quiet")).unwrap();
+        (brave.target, quiet.target) = (Some(0.85), Some(0.85));
+        save(&out.join("g6-levels-versus-target.png"), |ui| levels_versus(ui, &brave, "Brave", &quiet, "Quiet")).unwrap();
         let mut rt = sample_comparison(&[("1. Rival1 Squirtle", 0.99), ("2. Bug Catcher Rick", 1.0), ("3. Leader Brock", 0.83), ("4. Rival2", 0.95), ("5. Leader Misty", 0.71), ("6. Rocket", 0.97), ("7. Leader Lt. Surge", 0.96), ("8. Leader Erika", 0.99), ("9. Leader Koga", 0.92), ("10. Leader Sabrina", 0.88), ("11. Leader Blaine", 0.94), ("12. Leader Giovanni", 0.9), ("13. Lorelei", 0.86), ("14. Bruno", 0.97), ("15. Agatha", 0.78), ("16. Lance", 0.8), ("17. Champion Blue", 0.87)]);
         for (row, sp) in rt.rows.iter_mut().zip(["Squirtle", "Weedle", "Onix", "Pidgeotto", "Starmie", "Raticate", "Raichu", "Vileplume", "Weezing", "Alakazam", "Arcanine", "Rhydon", "Lapras", "Machamp", "Gengar", "Dragonite", "Blastoise"]) {
             row.species = Some(sp.into());

@@ -6,6 +6,9 @@
 //!
 //! Testing across levels (also 4 Test) runs on the same machinery: one strategy, with your Pokémon
 //! at each level of a range (its stats worked out again for each), every level on the same battles.
+//! Two setups can be tested across the same levels against each other (each a strategy and your
+//! Pokémon as it has it: a Brave and a Quiet Nidoqueen, say): the second's entries carry ids from
+//! [`VS`] up, every level of both on the same battles, so each level is a fair head-to-head.
 //! So does testing across EVs: one strategy, with one of your Pokémon's EVs (stat experience in
 //! Generations 1 and 2) at each value of a range.
 //! So does testing a route: each battle of a replay that is in an XP router route, with your Pokémon
@@ -64,6 +67,10 @@ pub enum Kind {
     Route,
 }
 
+/// A test of two setups across levels: the second setup's entries are numbered from here (its
+/// level plus `VS`), the first's by their level.
+pub const VS: u64 = 1_000;
+
 /// Battles per variant per round: small enough that a clear winner stops it early, large enough
 /// that the threads stay busy.
 pub fn round_size(threads: usize) -> u64 {
@@ -108,6 +115,8 @@ pub struct Finished {
     pub comparison: Comparison,
     /// Each variant's latest numbers, by id.
     pub results: Vec<(u64, VariantResult)>,
+    /// Two setups across levels: the second's rows (by level), its verdict how the two compare.
+    pub versus: Option<Comparison>,
 }
 
 pub struct CompareJob {
@@ -122,6 +131,8 @@ pub struct CompareJob {
     pub subject: String,
     /// A test across EVs: the stat ("Atk").
     pub stat: String,
+    /// A test of two setups across levels: the second setup (variant) being tested.
+    pub versus: String,
 }
 
 impl CompareJob {
@@ -131,7 +142,7 @@ impl CompareJob {
         let cancel = Arc::new(AtomicBool::new(false));
         let (l, c) = (live.clone(), cancel.clone());
         let handle = std::thread::spawn(move || work(kind, entries, until, game, &l, &c));
-        CompareJob { live, cancel, handle: Some(handle), started: Instant::now(), state, kind, subject: String::new(), stat: String::new() }
+        CompareJob { live, cancel, handle: Some(handle), started: Instant::now(), state, kind, subject: String::new(), stat: String::new(), versus: String::new() }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -352,8 +363,9 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         let (Some(r), false) = (&ready[i], records[i].is_empty()) else { return None };
         let mut spec = r.spec.clone();
         if matches!(kind, Kind::Levels | Kind::Evs) {
-            // "Variant 1 · Level 45" (or "Variant 1 · 252 Atk EVs") under History.
-            spec.name = format!("{} · {}", spec.name, entries[i].name);
+            // "Variant 1 · Level 45" (or "Variant 1 · 252 Atk EVs") under History; two setups'
+            // entries are named that way already.
+            spec.name = if entries[i].name.starts_with(&format!("{} · ", spec.name)) { entries[i].name.clone() } else { format!("{} · {}", spec.name, entries[i].name) };
         }
         spec.runs = records[i].len() as u64;
         spec.use_ci = false;
@@ -381,7 +393,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         if let Some(res) = &result {
             results.push((e.id, res.clone()));
         }
-        rows.push(CompareRow { id: e.id, name: e.name.clone(), vs_best: lines[i].clone(), error, result });
+        rows.push(CompareRow { id: e.id, name: e.name.clone(), vs_best: lines[i].clone(), error, result, vs_other: String::new() });
     }
     if rows.iter().all(|r| r.result.is_none()) {
         anyhow::bail!("stopped before any battle finished");
@@ -396,7 +408,11 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
         let settings = format!("{} · {} · seed {}", until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
         let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict, ..Default::default() };
-        return Ok(Finished { comparison, results: Vec::new() });
+        return Ok(Finished { comparison, results: Vec::new(), versus: None });
+    }
+    if kind == Kind::Levels && entries.iter().any(|e| e.id >= VS) {
+        let (a, b) = levels_versus(&entries, &records, rows, until, stopped);
+        return Ok(Finished { comparison: a, results: Vec::new(), versus: Some(b) });
     }
     if matches!(kind, Kind::Levels | Kind::Evs) {
         // A row by its id: "level 45", or by its name: "252 Atk EVs".
@@ -408,7 +424,7 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         let range = if kind == Kind::Levels { format!("levels {first}–{last}") } else { format!("{} {first}–{last}", entries.first().map(|e| e.name.split_once(' ').map(|(_, unit)| unit).unwrap_or("")).unwrap_or("")) };
         let settings = format!("{} · {range} · {} · {} · seed {}", spec0.name, until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
         let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict, ..Default::default() };
-        return Ok(Finished { comparison, results: Vec::new() });
+        return Ok(Finished { comparison, results: Vec::new(), versus: None });
     }
     let verdict = match (winner, best) {
         (Some(w), _) if clear_early => format!("{} is the best: clearly better than every other variant (99%), after {} battles each.", name(w), library::group(each)),
@@ -427,7 +443,102 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
     let settings = format!("{} · {} · seed {}", until.text(), crate::library::mode_name(spec0.mode()), spec0.seed);
     let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: winner.map(|w| entries[w].id), verdict, ..Default::default() };
-    Ok(Finished { comparison, results })
+    Ok(Finished { comparison, results, versus: None })
+}
+
+/// Two setups tested across the same levels: each setup's rows as a test across levels of its own
+/// (ids back to levels, each against its own best level, its own verdict), and each level against
+/// the other setup's at the same level (`vs_other`, from the same battles: McNemar's test, as the
+/// variants are compared). Returns (the first setup's, the second's); the second's verdict says
+/// how the two compare.
+fn levels_versus(entries: &[Entry], records: &[Vec<RunRecord>], rows: Vec<CompareRow>, until: Until, stopped: bool) -> (Comparison, Comparison) {
+    let table = table(entries, records);
+    let groups: [Vec<usize>; 2] = [(0..entries.len()).filter(|&i| entries[i].id < VS).collect(), (0..entries.len()).filter(|&i| entries[i].id >= VS).collect()];
+    let at = |id: u64| format!("level {id}");
+    let finished = crate::issues::now();
+    let mut out: Vec<(Comparison, Vec<usize>)> = Vec::new();
+    for g in groups {
+        let sub: Vec<(&str, &[RunRecord], f64)> = g.iter().map(|&i| table[i]).collect();
+        let (_, lines, best) = variants::standings(&sub, variants::Z_ONCE);
+        let own: Vec<CompareRow> = g.iter().zip(lines).map(|(&i, line)| CompareRow { id: entries[i].id % VS, vs_best: line, ..rows[i].clone() }).collect();
+        let verdict = levels_verdict(&own, best.map(|b| entries[g[b]].id % VS), at);
+        let spec = &entries[g.first().copied().unwrap_or(0)].spec;
+        let (first, last) = (own.first().map(|r| r.id).unwrap_or(0), own.last().map(|r| r.id).unwrap_or(0));
+        let settings = format!("{} · levels {first}–{last} · {} · {} · seed {}", spec.name, until.text(), crate::library::mode_name(spec.mode()), spec.seed);
+        out.push((Comparison { finished: finished.clone(), settings, rows: own, winner: None, verdict, subject: spec.name.clone(), ..Default::default() }, g));
+    }
+    let (mut b, gb) = out.pop().unwrap_or_default();
+    let (mut a, ga) = out.pop().unwrap_or_default();
+    // Level by level, the second against the first, on the same battles.
+    let (mut a_better, mut b_better, mut even, mut diffs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (ra, &ia) in a.rows.iter_mut().zip(&ga) {
+        let Some(k) = b.rows.iter().position(|r| r.id == ra.id) else { continue };
+        let ib = gb[k];
+        let rb = &mut b.rows[k];
+        let (Some(xa), Some(xb)) = (&ra.result, &rb.result) else { continue };
+        let d = (xb.win_rate - xa.win_rate) * 100.0;
+        let (z, _) = variants::paired_z(&records[ib], &records[ia]);
+        diffs.push(d);
+        let (word_b, word_a) = if z >= variants::Z_ONCE {
+            b_better.push(ra.id);
+            ("clearly better", "clearly worse")
+        } else if z <= -variants::Z_ONCE {
+            a_better.push(ra.id);
+            ("clearly worse", "clearly better")
+        } else {
+            even.push(ra.id);
+            ("within chance", "within chance")
+        };
+        rb.vs_other = format!("{d:+.1} pt, {word_b}");
+        ra.vs_other = format!("{:+.1} pt, {word_a}", -d);
+    }
+    b.verdict = versus_verdict(&a.subject, &b.subject, &a_better, &b_better, &even, &diffs);
+    if stopped {
+        a.verdict = format!("Stopped early. {}", a.verdict);
+        b.verdict = format!("Stopped early. {}", b.verdict);
+    }
+    (a, b)
+}
+
+/// One line on two setups across levels: at which levels each is better beyond chance, and by how
+/// much one wins more often on average.
+fn versus_verdict(a: &str, b: &str, a_better: &[u64], b_better: &[u64], even: &[u64], diffs: &[f64]) -> String {
+    if diffs.is_empty() {
+        return "Nothing to compare: no level ran for both.".into();
+    }
+    let mean = diffs.iter().sum::<f64>() / diffs.len() as f64;
+    let (lead, behind, ahead) = if mean >= 0.0 { (b, a, mean) } else { (a, b, -mean) };
+    let average = format!("on average {lead} wins {ahead:.1} pt more often than {behind}");
+    let at = |l: &[u64]| format!("{} ({})", if l.len() == 1 { "1 level".to_string() } else { format!("{} levels", l.len()) }, level_list(l));
+    let mut parts = Vec::new();
+    if !b_better.is_empty() {
+        parts.push(format!("{b} is clearly better at {}", at(b_better)));
+    }
+    if !a_better.is_empty() {
+        parts.push(format!("{a} is clearly better at {}", at(a_better)));
+    }
+    if parts.is_empty() {
+        return format!("{a} and {b} are within chance of each other at every level; {average}.");
+    }
+    if !even.is_empty() {
+        parts.push(format!("within chance at {}", at(even)));
+    }
+    format!("{}; {average}.", parts.join(", "))
+}
+
+/// "45–48, 50": levels, runs of them as ranges.
+fn level_list(levels: &[u64]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < levels.len() {
+        let mut j = i;
+        while j + 1 < levels.len() && levels[j + 1] == levels[j] + 1 {
+            j += 1;
+        }
+        out.push(if j > i { format!("{}–{}", levels[i], levels[j]) } else { levels[i].to_string() });
+        i = j + 1;
+    }
+    out.join(", ")
 }
 
 /// One line on a test across levels (or EVs): the win rate at the lowest and highest level, the

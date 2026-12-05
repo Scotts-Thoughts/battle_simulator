@@ -13,7 +13,8 @@ pub struct Prefs {
     pub use_ci: bool,
     pub ci: f64,
     pub ideal: bool,
-    /// Crystal battles on the native engine.
+    /// Battles on the native engine: the default, so a fresh install starts on it; a saved
+    /// choice of authentic or ideal is kept.
     pub native: bool,
     pub turbo: bool,
     pub fast: bool,
@@ -66,11 +67,12 @@ impl Default for Prefs {
             strategy: String::new(),
             recent_states: vec![],
             recent_strategies: vec![],
-            runs: 1000,
+            // Native's 10K, as long as authentic's 250 (see `app::run_presets`).
+            runs: 10_000,
             use_ci: false,
             ci: 1.0,
             ideal: false,
-            native: false,
+            native: true,
             turbo: false,
             fast: true,
             accurate_time: false,
@@ -256,6 +258,20 @@ pub fn short_dir(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh install starts on the native engine; a saved authentic or ideal choice is kept.
+    #[test]
+    fn native_is_the_default_engine() {
+        let p = Prefs::default();
+        assert!(p.native && !p.ideal);
+        assert_eq!(Prefs::parse("").runs, 10_000);
+        let authentic = Prefs { native: false, runs: 250, ..Prefs::default() };
+        let back = Prefs::parse(&authentic.text());
+        assert!(!back.native && !back.ideal);
+        assert_eq!(back.runs, 250);
+        let ideal = Prefs::parse(&Prefs { native: false, ideal: true, ..Prefs::default() }.text());
+        assert!(!ideal.native && ideal.ideal);
+    }
 
     /// The replay comes back with the prefs while its file is there, and one that was closed
     /// stays apart from prefs that never kept one.

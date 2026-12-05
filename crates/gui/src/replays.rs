@@ -362,7 +362,7 @@ fn work(path: &Path, paths: Paths, game: Option<Arc<Game>>, shared: &Mutex<Share
             return Ok(());
         }
     }
-    let mut player = from_replay::open(path)?;
+    let mut player = from_replay::open_with_rom(path, paths.rom.as_deref())?;
     let first = from_replay::first_state(&mut player)?;
     let resolved = from_replay::replay_paths(&player, &first, paths.rom, paths.sym, paths.boot_rom)?;
     let game = match game.filter(|g| g.paths.rom == resolved.rom && g.paths.sym == resolved.sym && g.paths.boot_rom == resolved.boot_rom) {

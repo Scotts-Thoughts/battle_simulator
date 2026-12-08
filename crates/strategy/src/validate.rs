@@ -17,6 +17,8 @@ pub trait GameInfo {
     fn species_name(&self, id: u16) -> String;
     /// The stat a move raises, for `Move to +N`.
     fn raised_stat(&self, move_id: u16) -> Option<Stat>;
+    /// The enemy's stat a move lowers (always or by chance), for `Move to -N`.
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat>;
     /// Whether the damage calculator can predict this move (Err explains why not).
     fn damage_supported(&self, move_id: u16) -> Result<(), String>;
     /// My mon's moves.
@@ -246,13 +248,16 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
                     warning: true,
                 });
             }
-            if let Repeat::ToStage(stat @ None, _) = &mut step.repeat {
-                match (step.action.id != BEST).then(|| info.raised_stat(step.action.id)).flatten() {
+            if let Repeat::ToStage(who, stat @ None, _) = &mut step.repeat {
+                let id = step.action.id;
+                let (known, example) = match who {
+                    _ if id == BEST => (None, "atk +2"),
+                    Who::Me => (info.raised_stat(id), "atk +2"),
+                    Who::Foe => (info.lowered_stat(id), "foe.acc -6"),
+                };
+                match known {
                     Some(s) => *stat = Some(s),
-                    None => error(
-                        step.line,
-                        format!("say which stat `{} to` counts, e.g. `{} to atk +2`", step.action.name, step.action.name),
-                    ),
+                    None => error(step.line, format!("say which stat `{} to` counts, e.g. `{} to {example}`", step.action.name, step.action.name)),
                 }
             }
             if let Repeat::Until(cond) = &mut step.repeat {
@@ -378,6 +383,9 @@ mod tests {
             "RATTATA".into()
         }
         fn raised_stat(&self, _: u16) -> Option<Stat> {
+            None
+        }
+        fn lowered_stat(&self, _: u16) -> Option<Stat> {
             None
         }
         fn damage_supported(&self, _: u16) -> Result<(), String> {

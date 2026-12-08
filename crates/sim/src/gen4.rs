@@ -40,6 +40,7 @@ mod condition {
 mod volatile {
     pub const CONFUSION: u32 = 0x7;
     pub const FLINCH: u32 = 1 << 3;
+    pub const MOVE_LOCKED: u32 = 1 << 12;
     pub const BIND: u32 = 0x7 << 13;
     pub const ATTRACT: u32 = 0xF << 16;
     pub const FOCUS_ENERGY: u32 = 1 << 20;
@@ -59,6 +60,8 @@ mod move_effect {
     pub const AQUA_RING: u32 = 1 << 24;
     pub const PERISH_SONG: u32 = 1 << 5;
     pub const IMPRISON: u32 = 1 << 13;
+    /// Fly (and Bounce), Dig, Dive and Shadow Force.
+    pub const SEMI_INVULNERABLE: u32 = (1 << 6) | (1 << 7) | (1 << 18) | (1 << 29);
 }
 
 /// `SIDE_CONDITION_*`.
@@ -461,6 +464,9 @@ impl Gen4 {
             (Flag::Trapped, v & (volatile::BIND | volatile::MEAN_LOOK) != 0),
             // Held by the other side's Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb or Magma Storm.
             (Flag::Bound, v & volatile::BIND != 0),
+            // Locked into the second turn of a two-turn move.
+            (Flag::Charging, v & volatile::MOVE_LOCKED != 0 && TWO_TURN_MOVES.contains(&(st.locked_moves[b] as u16))),
+            (Flag::SemiInvulnerable, m.effects_mask & move_effect::SEMI_INVULNERABLE != 0),
         ] {
             out.set(f, on);
         }
@@ -999,6 +1005,7 @@ impl Backend for Gen4 {
         let Some(p) = self.ptrs(n) else {
             return FrameInfo {
                 turn_counter: 0,
+                my_slot: 0,
                 my_hp: 0,
                 foe_hp: 0,
                 foe_slot: 0,
@@ -1028,6 +1035,7 @@ impl Backend for Gen4 {
         FrameInfo {
             // The game counts finished turns; during turn n it holds n - 1.
             turn_counter: n.read_u32(p.ctx + CTX_TOTAL_TURNS) + 1,
+            my_slot: 0,
             my_hp: hp(0),
             foe_hp,
             foe_slot,
@@ -1104,6 +1112,11 @@ impl Backend for Gen4 {
     fn raised_stat(&self, move_id: u16) -> Option<Stat> {
         let effect = self.data.moves.get(move_id as usize)?.effect;
         self.data.effects.raises.iter().find(|&&(e, _)| e == effect).map(|&(_, i)| Stat::ALL[i])
+    }
+
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat> {
+        let effect = self.data.moves.get(move_id as usize)?.effect;
+        self.data.effects.lowers.iter().find(|&&(e, _)| e == effect).map(|&(_, i)| Stat::ALL[i])
     }
 
     fn damage_supported(&self, move_id: u16) -> Result<(), String> {

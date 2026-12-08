@@ -44,3 +44,14 @@ fn platinum_native_battles_match_the_emulator() {
     check(&game, &native, &base, "STARAPTOR:20:WING ATTACK,QUICK ATTACK,DOUBLE TEAM,ENDEAVOR:SITRUS BERRY", 4, "default: best", 3);
     check(&game, &native, &base, "MONFERNO:16:EMBER,MACH PUNCH,TAUNT,FURY SWIPES:ORAN BERRY", 246, "default: best", 3);
 }
+
+/// Recoil from the last knockout fells the player's only Pokémon: no one is left to gain experience, and
+/// `BtlCmd_CalcExpGain` divides by zero. The native engine plays it as the game does.
+#[test]
+fn platinum_native_double_knockout_matches_the_emulator() {
+    let Some(game) = game() else { return };
+    let native = Native::load(&game).unwrap();
+    let base = game.backend.new_game(game.default_machine_kind()).unwrap();
+    let one = native.gen4.data.trainers.iter().find(|t| t.party.len() == 1 && !t.double && t.party[0].level < 20).expect("a trainer with one Pokémon");
+    check(&game, &native, &base, "SHEDINJA:60:DOUBLE-EDGE,SCRATCH,HARDEN,LEER:LEFTOVERS", one.id, "default: Double-Edge", 2);
+}

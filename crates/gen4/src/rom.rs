@@ -183,6 +183,8 @@ pub struct Effects {
     pub hit: u16,
     /// Stat-raising effects: (effect, stat index 0-6 as in the strategy: atk def spe spa spd acc eva).
     pub raises: Vec<(u16, usize)>,
+    /// Effects that lower a stat of the target, always or by chance: (effect, stat index as in `raises`).
+    pub lowers: Vec<(u16, usize)>,
     pub halve_defense: u16,
     pub remove_screens: u16,
     pub false_swipe: u16,
@@ -559,6 +561,33 @@ impl RomData {
                 raises.push((eff, stat));
             }
         }
+        let mut lowers = Vec::new();
+        for (m, stat) in [
+            ("GROWL", 0),
+            ("CHARM", 0),
+            ("AURORA BEAM", 0),
+            ("TICKLE", 0),
+            ("LEER", 1),
+            ("SCREECH", 1),
+            ("CRUNCH", 1),
+            ("STRING SHOT", 2),
+            ("SCARY FACE", 2),
+            ("ICY WIND", 2),
+            ("MIST BALL", 3),
+            ("CAPTIVATE", 3),
+            ("FAKE TEARS", 4),
+            ("PSYCHIC", 4),
+            ("SEED FLARE", 4),
+            ("SAND-ATTACK", 5),
+            ("MUD-SLAP", 5),
+            ("SWEET SCENT", 6),
+        ] {
+            if let Ok(eff) = e(m)
+                && !lowers.iter().any(|&(x, _)| x == eff)
+            {
+                lowers.push((eff, stat));
+            }
+        }
         let all = |names: &[&str]| -> Vec<u16> {
             let mut v: Vec<u16> = names.iter().filter_map(|n| e(n).ok()).collect();
             v.sort();
@@ -568,6 +597,7 @@ impl RomData {
         Ok(Effects {
             hit: e("POUND")?,
             raises,
+            lowers,
             halve_defense: e("EXPLOSION")?,
             remove_screens: e("BRICK BREAK")?,
             false_swipe: e("FALSE SWIPE")?,

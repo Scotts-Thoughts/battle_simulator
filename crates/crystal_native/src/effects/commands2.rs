@@ -1625,25 +1625,4 @@ impl Battle<'_> {
     pub(crate) fn print_nothing_happened(&mut self) {}
 
     pub(crate) fn print_paralyze(&mut self) {}
-
-    // --- stubs of routines owned by other modules (removed at merge) ---
-
-
-
-
-
-
-
-
-
-
-
-
-    /// `SwitchPlayerMon` (core.asm).
-    pub(crate) fn switch_player_mon(&mut self) {
-        self.unsupported("SwitchPlayerMon");
-    }
-
-
-
 }

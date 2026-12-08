@@ -21,6 +21,7 @@ mod prefs;
 mod presets;
 mod replays;
 mod reset_times;
+mod router_link;
 mod report;
 mod sprites;
 mod theme;
@@ -28,6 +29,7 @@ mod trainer_art;
 mod updater;
 mod updates_screen;
 mod variants;
+mod video;
 mod viewer;
 
 use sim::driver::RngMode;
@@ -121,6 +123,7 @@ fn launch(args: &[String], renderer: eframe::Renderer, backends: wgpu::Backends)
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
             let mut app = app::App::with_files(paths, state, strategy);
+            app.listen_for_router(&cc.egui_ctx);
             if let Some(p) = open {
                 app.open_file(p);
             }

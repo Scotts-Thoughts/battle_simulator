@@ -17,6 +17,9 @@ pub struct FormCtx {
     /// With Mimic: the enemies' moves it can copy (not already mine), and what each does.
     pub mimic_moves: Vec<String>,
     pub mimic_kinds: Vec<MoveKind>,
+    /// The moves of mine (or Mimic's) that change a stat, attacks like Mud-Slap included: whose
+    /// stat, and which. What "until stat stage" starts from.
+    pub stat_moves: Vec<(String, Who, Stat)>,
     /// Generation 1, where the player picks the move Mimic copies (`Mimic(Leer)`).
     pub mimic_picks: bool,
     /// My moves as the battle starts (`my_moves` also has the moves `learn` rules add).
@@ -103,9 +106,20 @@ impl FormCtx {
     fn repeat_before_more(&self, mv: &MoveRef) -> Repeat {
         match self.kind(mv) {
             MoveKind::Damaging | MoveKind::Heals | MoveKind::Other => Repeat::Once,
-            MoveKind::Raises(stat) => Repeat::ToStage(Some(stat), 6),
-            MoveKind::Lowers(stat) => Repeat::Until(Expr::Cmp(Quantity::Stage(Who::Foe, stat), CmpOp::Le, Quantity::Literal(-6))),
+            MoveKind::Raises(stat) => Repeat::ToStage(Who::Me, Some(stat), 6),
+            MoveKind::Lowers(stat) => Repeat::ToStage(Who::Foe, Some(stat), -6),
             MoveKind::Inflicts(cond) => Repeat::Until(cond),
+        }
+    }
+
+    /// What "until stat stage" starts as for a step: the enemy's stat at -6 for a move that lowers
+    /// one (Growl, Mud-Slap), my stat at +2 for one that raises it, my Attack otherwise.
+    fn stage_default(&self, step: &Step) -> Repeat {
+        let known = step.moves().find_map(|m| self.stat_moves.iter().find(|(n, ..)| n.eq_ignore_ascii_case(&m.name)));
+        match known {
+            Some(&(_, Who::Foe, stat)) => Repeat::ToStage(Who::Foe, Some(stat), -6),
+            Some(&(_, Who::Me, stat)) => Repeat::ToStage(Who::Me, Some(stat), 2),
+            None => Repeat::ToStage(Who::Me, Some(Stat::Atk), 2),
         }
     }
 
@@ -135,25 +149,22 @@ pub enum MoveKind {
     Other,
 }
 
-/// Classify one of my moves. `raises` is the game's own answer for stat-raising moves; moves
-/// that lower the enemy's stats or inflict a condition are known by name (Gen 1 to 3).
-pub fn classify(name: &str, damaging: bool, raises: Option<Stat>) -> MoveKind {
+/// Classify one of my moves. `raises` and `lowers` are the game's own answers for the stat of mine
+/// it raises or of the enemy's it lowers; moves that inflict a condition are known by name.
+pub fn classify(name: &str, damaging: bool, raises: Option<Stat>, lowers: Option<Stat>) -> MoveKind {
     if damaging {
         return MoveKind::Damaging;
     }
     if let Some(stat) = raises {
         return MoveKind::Raises(stat);
     }
+    if let Some(stat) = lowers {
+        return MoveKind::Lowers(stat);
+    }
     let key: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
     let status = |k| MoveKind::Inflicts(Expr::StatusIs(Who::Foe, k));
     let flag = |f| MoveKind::Inflicts(Expr::Flag(Who::Foe, f));
     match key.as_str() {
-        "growl" | "charm" | "featherdance" | "tickle" => MoveKind::Lowers(Stat::Atk),
-        "leer" | "tailwhip" | "screech" => MoveKind::Lowers(Stat::Def),
-        "stringshot" | "scaryface" | "cottonspore" => MoveKind::Lowers(Stat::Spe),
-        "faketears" | "metalsound" => MoveKind::Lowers(Stat::Spd),
-        "sandattack" | "smokescreen" | "kinesis" | "flash" => MoveKind::Lowers(Stat::Acc),
-        "sweetscent" => MoveKind::Lowers(Stat::Eva),
         "hypnosis" | "sleeppowder" | "sing" | "lovelykiss" | "spore" | "grasswhistle" => status(StatusKind::Slp),
         "thunderwave" | "stunspore" | "glare" => status(StatusKind::Par),
         "poisonpowder" | "poisongas" | "toxic" => status(StatusKind::Psn),
@@ -195,6 +206,17 @@ pub fn add_step(section: &mut Section, ctx: &FormCtx, mv: &str) {
     let prev = section.steps.len().checked_sub(1);
     section.steps.push(ctx.new_step(mv));
     settle_last(&mut section.steps, ctx, prev);
+}
+
+/// A one-click toggle for whose stat it is.
+fn who_toggle(ui: &mut egui::Ui, who: &mut Who) -> bool {
+    match theme::segmented(ui, &[("my".to_string(), *who == Who::Me), ("enemy's".to_string(), *who == Who::Foe)]) {
+        Some(i) if (i == 0) != (*who == Who::Me) => {
+            *who = if i == 0 { Who::Me } else { Who::Foe };
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A one-click toggle over the stats.
@@ -400,7 +422,7 @@ fn rebuild(conn: Conn, leaves: &[(bool, Expr)]) -> Expr {
     })
 }
 
-const KINDS: [&str; 20] = [
+const KINDS: [&str; 21] = [
     "enemy move can KO me",
     "my move can KO enemy",
     "my move always KOs enemy",
@@ -421,6 +443,7 @@ const KINDS: [&str; 20] = [
     "enemy's Pokémon is alive",
     "enemy just came in",
     "enemies left",
+    "enemy is charging a move",
 ];
 
 fn kind_of(e: &Expr) -> usize {
@@ -431,6 +454,7 @@ fn kind_of(e: &Expr) -> usize {
         Expr::Cmp(Quantity::HpPercent(_), ..) => 3,
         Expr::Cmp(Quantity::Stage(..), ..) => 4,
         Expr::StatusIs(..) => 5,
+        Expr::Flag(Who::Foe, Flag::Charging) => 20,
         Expr::Flag(..) => 6,
         Expr::Used(..) => 7,
         Expr::LastMoveIs(..) => 8,
@@ -473,6 +497,7 @@ fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String], action: Option
         17 => Expr::FoeAlive(first_foe(ctx)),
         18 => Expr::FoeJustIn,
         19 => Expr::Cmp(Quantity::FoesLeft, CmpOp::Gt, Quantity::Literal(1)),
+        20 => Expr::Flag(Who::Foe, Flag::Charging),
         _ => Expr::Cmp(Quantity::WeatherTurns, CmpOp::Eq, Quantity::Literal(1)),
     }
 }
@@ -614,6 +639,13 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
                     changed |= r.changed();
                 }
             });
+        }
+        Expr::Flag(Who::Foe, Flag::Charging) => {
+            ui.label(egui::RichText::new("hits next turn").color(theme::MUTED)).on_hover_text(concat!(
+                "The enemy Pokémon spent this turn charging a two-turn move (Solar Beam, Razor Wind, Skull Bash, Sky Attack, ",
+                "Fly, Dig, Dive, Bounce, Shadow Force) and lets it loose next turn: the turn to use Protect or Detect. ",
+                "Fly, Dig, Dive, Bounce and Shadow Force also hide it: \"has / is\" semi_invulnerable for just those.",
+            ));
         }
         Expr::Flag(w, f) => {
             changed |= who_combo(ui, id.with("who"), w);
@@ -993,7 +1025,7 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
                         0 => Repeat::Once,
                         1 => Repeat::Times(2),
                         2 => Repeat::UntilKo,
-                        3 => Repeat::ToStage(Some(Stat::Atk), 2),
+                        3 => ctx.stage_default(step),
                         _ => Repeat::Until(default_leaf(6, ctx, foe_moves, None)),
                     };
                     changed = true;
@@ -1008,13 +1040,18 @@ fn step_ui(ui: &mut egui::Ui, id: egui::Id, step: &mut Step, ctx: &FormCtx, foe_
                     changed = true;
                 }
             }
-            Repeat::ToStage(stat, n) => {
+            Repeat::ToStage(who, stat, n) => {
+                if who_toggle(ui, who) {
+                    // Mine is raised and the enemy's lowered, to start with.
+                    *n = if *who == Who::Foe { -n.abs() } else { n.abs() };
+                    changed = true;
+                }
                 let mut s = stat.unwrap_or(Stat::Atk);
                 changed |= stat_toggle(ui, &mut s);
                 *stat = Some(s);
                 ui.label(egui::RichText::new("to").color(theme::MUTED));
                 let mut v = *n as i64;
-                if theme::stage_toggle(ui, &mut v, 1..=6) {
+                if theme::stage_toggle(ui, &mut v, (-6..=6).filter(|&v| v != 0)) {
                     *n = v as i8;
                     changed = true;
                 }
@@ -1060,7 +1097,7 @@ enum SweepAct {
     CopyStep,
 }
 
-/// What a step's variants change: how many times it is used, or the stage it raises a stat to.
+/// What a step's variants change: how many times it is used, or the stage it takes a stat to.
 #[derive(Clone, Copy, PartialEq)]
 enum SweepBy {
     Times,
@@ -1068,13 +1105,18 @@ enum SweepBy {
 }
 
 /// The sections for each value from `lo` to `hi`: step `i` used that many times (`SweepBy::Times`)
-/// or until that stage (`SweepBy::Stage`); 0 leaves the step out (not when it is the only one).
+/// or until that stage (`SweepBy::Stage`: below 0 if the step's is); 0 leaves the step out (not when it is the only one).
 /// The value the step has now gets one too, so every value in the range has its own variant.
 fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) -> Vec<(String, Section)> {
     let Some(step) = section.steps.get(i) else { return vec![] };
     let name = display_name(&step.action.name);
     let name = step.alternate.iter().fold(name, |n, m| format!("{n}/{}", display_name(&m.name)));
     let (lo, hi) = (lo.min(hi), lo.max(hi));
+    let (who, stat, down) = match &step.repeat {
+        Repeat::ToStage(w, s, n) => (*w, *s, *n < 0),
+        _ => (Who::Me, None, false),
+    };
+    let sign = if down { "-" } else { "+" };
     (lo..=hi)
         .filter_map(|v| {
             let mut sec = section.clone();
@@ -1086,17 +1128,15 @@ fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) ->
             }
             let label = match by {
                 SweepBy::Times => format!("{name} x{v}"),
-                SweepBy::Stage => format!("{name} to +{v}"),
+                SweepBy::Stage if v == 0 => format!("{name} to 0"),
+                SweepBy::Stage => format!("{name} to {sign}{v}"),
             };
             if v == 0 {
                 return Some((label, sec));
             }
             let repeat = match by {
                 SweepBy::Times => Repeat::Times(v as u32),
-                SweepBy::Stage => Repeat::ToStage(match &step.repeat {
-                    Repeat::ToStage(s, _) => *s,
-                    _ => None,
-                }, v as i8),
+                SweepBy::Stage => Repeat::ToStage(who, stat, if down { -v as i8 } else { v as i8 }),
             };
             sec.steps[i].repeat = repeat;
             Some((label, sec))
@@ -1104,7 +1144,7 @@ fn sweep_sections(section: &Section, i: usize, by: SweepBy, lo: i64, hi: i64) ->
         .collect()
 }
 
-/// A step's variants menu: a range of how many times to use it (or of the stage to raise a stat
+/// A step's variants menu: a range of how many times to use it (or of the stage to take a stat
 /// to), a variant of the strategy for each; or a copy of the step.
 fn sweep_menu(ui: &mut egui::Ui, id: egui::Id, section: &Section, i: usize) -> Option<SweepAct> {
     let step = section.steps.get(i)?;
@@ -1119,22 +1159,23 @@ fn sweep_menu(ui: &mut egui::Ui, id: egui::Id, section: &Section, i: usize) -> O
             by = if k == 0 { SweepBy::Stage } else { SweepBy::Times };
         }
     }
-    // Where the range starts out: 0 up to two more than now (x4: 0 to 6; to +2: +1 to +6).
+    // Where the range starts out: 0 up to two more than now (x4: 0 to 6; a stage: 0 to 6).
     let (now, max) = match (&step.repeat, by) {
         (Repeat::Times(n), SweepBy::Times) => (*n as i64, 64),
-        (Repeat::ToStage(_, n), SweepBy::Stage) => (*n as i64, 6),
+        (Repeat::ToStage(_, _, n), SweepBy::Stage) => (n.abs() as i64, 6),
         (_, SweepBy::Stage) => (2, 6),
         _ => (1, 64),
     };
     let range_key = id.with(("range", by == SweepBy::Stage));
     let default = match by {
         SweepBy::Times => (0, (now + 2).max(6).min(max)),
-        SweepBy::Stage => (1, 6),
+        SweepBy::Stage => (0, 6),
     };
     let (mut lo, mut hi): (i64, i64) = ui.data(|d| d.get_temp(range_key)).unwrap_or(default);
     ui.horizontal(|ui| {
         match by {
             SweepBy::Times => ui.label(format!("{name} used")),
+            SweepBy::Stage if matches!(step.repeat, Repeat::ToStage(_, _, n) if n < 0) => ui.label(format!("{name} down to stage -")),
             SweepBy::Stage => ui.label(format!("{name} up to stage +")),
         };
         theme::stepper(ui, &mut lo, 0..=max, "", "");
@@ -1643,7 +1684,7 @@ mod tests {
     fn status_conditions_start_from_the_move() {
         let ctx = FormCtx {
             my_moves: ["Thunder Wave", "Rest", "Slash"].iter().map(|s| s.to_string()).collect(),
-            my_kinds: vec![classify("THUNDER WAVE", false, None), classify("REST", false, None), classify("SLASH", true, None)],
+            my_kinds: vec![classify("THUNDER WAVE", false, None, None), classify("REST", false, None, None), classify("SLASH", true, None, None)],
             foes: vec![],
             ..Default::default()
         };
@@ -1668,7 +1709,7 @@ mod tests {
     fn add_step_settles_the_step_before() {
         let ctx = FormCtx {
             my_moves: ["Swords Dance", "Slash"].iter().map(|s| s.to_string()).collect(),
-            my_kinds: vec![classify("SWORDS DANCE", false, Some(Stat::Atk)), classify("SLASH", true, None)],
+            my_kinds: vec![classify("SWORDS DANCE", false, Some(Stat::Atk), None), classify("SLASH", true, None, None)],
             foes: vec![],
             ..Default::default()
         };
@@ -1676,7 +1717,7 @@ mod tests {
         add_step(&mut section, &ctx, "Swords Dance");
         add_step(&mut section, &ctx, "Slash");
         let repeats: Vec<_> = section.steps.iter().map(|s| s.repeat.clone()).collect();
-        assert_eq!(repeats, [Repeat::ToStage(Some(Stat::Atk), 6), Repeat::UntilKo]);
+        assert_eq!(repeats, [Repeat::ToStage(Who::Me, Some(Stat::Atk), 6), Repeat::UntilKo]);
     }
 
     #[test]
@@ -1693,9 +1734,15 @@ mod tests {
         // The other steps are untouched, and the range can be given either way round.
         assert_eq!(made[6].1.steps[1..], sec.steps[1..]);
         assert_eq!(sweep_sections(sec, 0, SweepBy::Times, 6, 0).len(), 7);
-        // Stages: +1 to +3.
-        let staged: Vec<String> = sweep_sections(sec, 1, SweepBy::Stage, 1, 3).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(staged, ["Swords Dance to +1", "Swords Dance to +2", "Swords Dance to +3"]);
+        // Stages: 0 to +3; 0 leaves the step out.
+        let made = sweep_sections(sec, 1, SweepBy::Stage, 0, 3);
+        let staged: Vec<&str> = made.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(staged, ["Swords Dance to 0", "Swords Dance to +1", "Swords Dance to +2", "Swords Dance to +3"]);
+        assert_eq!(made[0].1.steps, [sec.steps[0].clone(), sec.steps[2].clone()]);
+        // Stages of the enemy's go down.
+        let s = strategy::parse::parse("Snorlax:\n  Mud-Slap to foe.acc -6, Return\n").unwrap();
+        let lowered: Vec<String> = sweep_sections(&s.sections[0], 0, SweepBy::Stage, 0, 2).into_iter().map(|(n, s)| format!("{n}: {}", s.steps[0])).collect();
+        assert_eq!(lowered, ["Mud-Slap to 0: Return", "Mud-Slap to -1: Mud-Slap to foe.acc -1", "Mud-Slap to -2: Mud-Slap to foe.acc -2"]);
         // A lone step is never left out.
         let lone = strategy::parse::parse("Snorlax: Curse x2\n").unwrap();
         assert_eq!(sweep_sections(&lone.sections[0], 0, SweepBy::Times, 0, 1).len(), 1);
@@ -1706,10 +1753,10 @@ mod tests {
         let ctx = FormCtx {
             my_moves: ["Slash", "Swords Dance", "Hypnosis", "Growl"].iter().map(|s| s.to_string()).collect(),
             my_kinds: vec![
-                classify("SLASH", true, None),
-                classify("SWORDS DANCE", false, Some(Stat::Atk)),
-                classify("HYPNOSIS", false, None),
-                classify("GROWL", false, None),
+                classify("SLASH", true, None, None),
+                classify("SWORDS DANCE", false, Some(Stat::Atk), None),
+                classify("HYPNOSIS", false, None, None),
+                classify("GROWL", false, None, Some(Stat::Atk)),
             ],
             foes: vec![],
             ..Default::default()
@@ -1726,9 +1773,9 @@ mod tests {
             repeats,
             [
                 Repeat::Once,
-                Repeat::ToStage(Some(Stat::Atk), 6),
+                Repeat::ToStage(Who::Me, Some(Stat::Atk), 6),
                 Repeat::Until(Expr::StatusIs(Who::Foe, StatusKind::Slp)),
-                Repeat::Until(Expr::Cmp(Quantity::Stage(Who::Foe, Stat::Atk), CmpOp::Le, Quantity::Literal(-6))),
+                Repeat::ToStage(Who::Foe, Some(Stat::Atk), -6),
                 Repeat::UntilKo,
             ]
         );
@@ -1741,7 +1788,43 @@ mod tests {
         steps.swap(3, 4);
         settle_last(&mut steps, &ctx, Some(3));
         assert_eq!(steps[3].repeat, Repeat::Once);
-        assert!(matches!(steps[4].repeat, Repeat::Until(_)));
+        assert_eq!(steps[4].repeat, Repeat::ToStage(Who::Foe, Some(Stat::Atk), -6));
+    }
+
+    /// "until stat stage" starts from what the move does, an attack like Mud-Slap included.
+    #[test]
+    fn stat_stage_starts_from_the_move() {
+        let ctx = FormCtx {
+            stat_moves: vec![("Mud-Slap".into(), Who::Foe, Stat::Acc), ("Agility".into(), Who::Me, Stat::Spe)],
+            ..Default::default()
+        };
+        let text = |mv: &str| {
+            let step = ctx.new_step(mv);
+            Step { repeat: ctx.stage_default(&step), ..step }.to_string()
+        };
+        assert_eq!(text("Mud-Slap"), "Mud-Slap to foe.acc -6");
+        assert_eq!(text("Agility"), "Agility to spe +2");
+        assert_eq!(text("Slash"), "Slash to atk +2");
+    }
+
+    /// The stat stage row (whose, which stat, -6 to +6) wraps inside the card.
+    #[test]
+    fn stat_stage_steps_wrap_inside_the_card() {
+        let fctx = FormCtx { my_moves: vec!["Mud-Slap".into(), "Return".into()], ..Default::default() };
+        let mut s = strategy::parse::parse("Pikachu:\n  Mud-Slap to foe.acc -6\n  Return until KO\n").unwrap();
+        for width in [700.0, 1000.0] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let room = ui.max_rect();
+                    section_ui(ui, &mut s.sections[0], &fctx);
+                    assert!(ui.min_rect().right() <= room.right() + 0.5, "width {width}: the rows reach {} past {}", ui.min_rect().right(), room.right());
+                });
+            });
+            assert_eq!(s.sections[0].steps[0].to_string(), "Mud-Slap to foe.acc -6", "drawing it changes nothing");
+        }
     }
 
     #[test]

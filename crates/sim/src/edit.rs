@@ -72,6 +72,13 @@ pub struct EditRules {
 }
 
 impl EditRules {
+    /// The most PP a move whose own PP are `pp` can have: with three PP Ups, a fifth of it each (at
+    /// most 7 each in Generations 1 and 2, which keep PP in six bits).
+    pub fn pp_max(&self, pp: u8) -> u8 {
+        let ups = if self.uses_dvs() { (pp / 5).min(7) * 3 } else { (pp as u16 * 60 / 100) as u8 };
+        pp.saturating_add(ups)
+    }
+
     pub fn for_generation(generation: u8) -> EditRules {
         match generation {
             1 => EditRules { generation, iv_max: 15, ev_max: u16::MAX, ev_total: None, items: false, abilities: false, any_ability: false, split_special: false },
@@ -87,6 +94,46 @@ impl EditRules {
     }
 }
 
+/// A Pokémon's gender, as the game works it out.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Gender {
+    Male,
+    Female,
+    Genderless,
+}
+
+impl Gender {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Gender::Male => "♂",
+            Gender::Female => "♀",
+            Gender::Genderless => "—",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Gender::Male => "Male",
+            Gender::Female => "Female",
+            Gender::Genderless => "Genderless",
+        }
+    }
+}
+
+/// Generation 2's `GetGender`: the Attack DV (high nibble) and Speed DV (low nibble) against the
+/// species' gender ratio byte, female when they are at most the ratio. Every ratio is a multiple
+/// of 16 less one, so in effect only the Attack DV decides: female at 1 or less for 87.5% male
+/// (31), 3 or less for 75% (63), 7 or less for 50% (127), 11 or less for 25% (191). 0 is always
+/// male, 254 always female, 255 genderless.
+pub fn gen2_gender(ratio: u8, atk_dv: u8, spe_dv: u8) -> Gender {
+    match ratio {
+        255 => Gender::Genderless,
+        0 => Gender::Male,
+        254 => Gender::Female,
+        _ if ((atk_dv & 15) << 4 | (spe_dv & 15)) <= ratio => Gender::Female,
+        _ => Gender::Male,
+    }
+}
+
 /// The HP DV of Generations 1 and 2: the low bit of Attack, Defense, Speed and Special.
 pub fn hp_dv(atk: u8, def: u8, spe: u8, spc: u8) -> u8 {
     ((atk & 1) << 3) | ((def & 1) << 2) | ((spe & 1) << 1) | (spc & 1)
@@ -94,7 +141,8 @@ pub fn hp_dv(atk: u8, def: u8, spe: u8, spc: u8) -> u8 {
 
 impl MonConfig {
     /// Keep the values within what the game stores: level 1-100, the IV and EV limits, Generation
-    /// 1 and 2's shared Special DV and stat experience and derived HP DV, and PP within 0-63.
+    /// 1 and 2's shared Special DV and stat experience and derived HP DV, and PP within what is
+    /// stored (63 in Generations 1 and 2; 64 after, a 40 PP move with three PP Ups).
     pub fn normalize(&mut self, rules: &EditRules) {
         self.level = self.level.clamp(1, 100);
         for v in self.ivs.iter_mut() {
@@ -117,8 +165,9 @@ impl MonConfig {
         if let Some(h) = self.hp.as_mut() {
             *h = (*h).max(1);
         }
+        let pp_max = if rules.uses_dvs() { 63 } else { 64 };
         for (k, p) in self.pp.iter_mut().enumerate() {
-            *p = if self.moves[k] == 0 { 0 } else { (*p).min(63) };
+            *p = if self.moves[k] == 0 { 0 } else { (*p).min(pp_max) };
         }
         if !rules.items {
             self.item = 0;
@@ -526,5 +575,26 @@ mod tests {
         assert_eq!(NATURES[3], "Adamant");
         assert_eq!(nature_effect(3), Some((0, 3)));
         assert_eq!(nature_effect(12), None);
+    }
+}
+
+#[cfg(test)]
+mod gender_tests {
+    use super::{Gender, gen2_gender};
+
+    #[test]
+    fn gen2_gender_follows_the_attack_dv() {
+        // (ratio, highest female Attack DV)
+        for (ratio, last_female) in [(31u8, 1u8), (63, 3), (127, 7), (191, 11)] {
+            for atk in 0..16 {
+                for spe in [0, 15] {
+                    let want = if atk <= last_female { Gender::Female } else { Gender::Male };
+                    assert_eq!(gen2_gender(ratio, atk, spe), want, "ratio {ratio} atk {atk} spe {spe}");
+                }
+            }
+        }
+        assert_eq!(gen2_gender(0, 0, 0), Gender::Male);
+        assert_eq!(gen2_gender(254, 15, 15), Gender::Female);
+        assert_eq!(gen2_gender(255, 0, 0), Gender::Genderless);
     }
 }

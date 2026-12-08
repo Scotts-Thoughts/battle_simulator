@@ -52,6 +52,8 @@ platinum-v6.syms arm9 2dcb6cf70736725e
 platinum-v6.syms overlay:16 8de112709c03cc87
 heartgold-v6.syms arm9 bf394265c384f3d1
 heartgold-v6.syms overlay:12 57252b7acc7981d1
+heartgold-v5.syms arm9 d2755e6671e48032
+heartgold-v5.syms overlay:12 3c6bcb5095ee4b9e
 soulsilver.syms arm9 7a2b970508720d15
 soulsilver.syms overlay:12 8088d388998f0910
 platinum.syms arm9 0984a81a0de05b19

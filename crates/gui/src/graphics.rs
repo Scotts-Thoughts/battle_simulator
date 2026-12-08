@@ -1708,7 +1708,7 @@ pub fn levels(ui: &mut Ui, c: &Comparison) {
     // "L65" -> "Lv 65", as the reference labels its levels.
     let labels: Vec<String> = c.rows.iter().map(|r| r.name.strip_prefix('L').filter(|n| !n.is_empty() && n.chars().all(|ch| ch.is_ascii_digit())).map(|n| format!("Lv {n}")).unwrap_or_else(|| r.name.clone())).collect();
     let all_levels = labels.iter().all(|l| l.starts_with("Lv "));
-    let axis = Axis { title: "Win Rate by Level", prefix: "Lv ", suffix: "", each: if all_levels { "at each level" } else { "each" }, short: all_levels, by_value: true };
+    let axis = Axis { title: "Win Rate by Level", prefix: "Lv ", suffix: "", each: if all_levels { "at each level" } else { "each" }, short: all_levels, by_value: true, fewer: false };
     columns_by(ui, c, labels, &axis);
 }
 
@@ -1877,8 +1877,28 @@ pub fn evs(ui: &mut Ui, c: &Comparison, stat: &str, unit: &str, even_steps: bool
     let labels: Vec<String> = c.rows.iter().map(|r| r.name.clone()).collect();
     let title = format!("Win Rate by {stat} {}", if unit == "EVs" { "EVs".to_string() } else { title_case(unit) });
     let suffix = format!(" {stat} {unit}");
-    let axis = Axis { title: &title, prefix: "", suffix: &suffix, each: "at each value", short: true, by_value: even_steps };
+    let axis = Axis { title: &title, prefix: "", suffix: &suffix, each: "at each value", short: true, by_value: even_steps, fewer: false };
     columns_by(ui, c, labels, &axis);
+}
+
+/// One strategy across a move's starting PP: [`levels`]'s chart, a column for each PP. Each row's
+/// name is its PP ("12"); `mv` names the move ("Harden"). When fewer PP win more (Struggle comes
+/// sooner), the column picked out is the most PP that still reaches the target.
+pub fn pps(ui: &mut Ui, c: &Comparison, mv: &str) {
+    let labels: Vec<String> = c.rows.iter().map(|r| r.name.clone()).collect();
+    let title = format!("Win Rate by {mv} PP");
+    // The title names the move.
+    let axis = Axis { title: &title, prefix: "", suffix: " PP", each: "at each PP", short: true, by_value: true, fewer: true };
+    columns_by(ui, c, labels, &axis);
+}
+
+/// When the win rate falls along the rows: the last row up to which every one reaches `target`
+/// ("5 PP or fewer"). `None` when it does not fall, or all or none of them reach it.
+fn reached_up_to(rows: &[Row], target: f64) -> Option<usize> {
+    let ok = |r: &&Row| r.error.is_none() && r.battles > 0;
+    let (first, last) = (rows.iter().find(ok)?, rows.iter().rfind(ok)?);
+    let n = rows.iter().take_while(|r| ok(r) && r.win_rate >= target - 1e-9).count();
+    (first.win_rate > last.win_rate && n > 0 && n < rows.len()).then(|| n - 1)
 }
 
 /// "stat exp" -> "Stat Exp"
@@ -1886,7 +1906,7 @@ fn title_case(s: &str) -> String {
     s.split(' ').map(|w| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>()).collect::<Vec<_>>().join(" ")
 }
 
-/// What a column chart's columns are: levels, or a stat's EVs.
+/// What a column chart's columns are: levels, a stat's EVs, or a move's PP.
 struct Axis<'a> {
     title: &'a str,
     /// On each label, before its number: "Lv ", or nothing.
@@ -1899,6 +1919,8 @@ struct Axis<'a> {
     short: bool,
     /// Every k-th label by its number (else by its place).
     by_value: bool,
+    /// Fewer can be better: see [`reached_up_to`].
+    fewer: bool,
 }
 
 fn columns_by(ui: &mut Ui, c: &Comparison, labels: Vec<String>, axis: &Axis) {
@@ -1906,10 +1928,12 @@ fn columns_by(ui: &mut Ui, c: &Comparison, labels: Vec<String>, axis: &Axis) {
     let highest = c.rows.iter().enumerate().filter(|(_, r)| ok(r)).max_by(|(ia, a), (ib, b)| a.win_rate.total_cmp(&b.win_rate).then(ib.cmp(ia))).map(|(i, _)| i);
     // With a target, the first level to reach it is the one picked out (none if none does);
     // without, the highest.
+    let up_to = c.target.filter(|_| axis.fewer).and_then(|t| reached_up_to(&c.rows, t));
     let best = match c.target {
-        Some(t) => c.rows.iter().position(|r| ok(r) && r.win_rate >= t - 1e-9),
+        Some(t) => up_to.or_else(|| c.rows.iter().position(|r| ok(r) && r.win_rate >= t - 1e-9)),
         None => highest,
     };
+    let or_fewer = if up_to.is_some_and(|i| i > 0) { " or fewer" } else { "" };
     // Where the dashed line goes: the target, else even odds.
     let line = c.target.unwrap_or(0.5) * 100.0;
     let line_label = format!("{}%", trim_pct(line));
@@ -1925,7 +1949,7 @@ fn columns_by(ui: &mut Ui, c: &Comparison, labels: Vec<String>, axis: &Axis) {
     // The target is in the headline, so the footer leaves it out.
     let note = joined([&each_note, "lines show the 95% confidence interval"]);
     let headline = match (c.target, best, highest) {
-        (Some(_), Some(i), _) => Some((format!("Target Win Rate: {line_label} - Reached at {}{}", labels[i].replace("Lv ", "Lv"), axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
+        (Some(_), Some(i), _) => Some((format!("Target Win Rate: {line_label} - Reached at {}{}{or_fewer}", labels[i].replace("Lv ", "Lv"), axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
         (Some(_), None, Some(h)) => Some((format!("Target Win Rate: {line_label} - Not reached, best {}{}", labels[h].replace("Lv ", "Lv"), axis.suffix), format!("{:.0}%", c.rows[h].win_rate * 100.0), theme::BAD)),
         (None, Some(i), _) => Some((format!("Best win rate - {}{}", labels[i], axis.suffix), format!("{:.0}%", c.rows[i].win_rate * 100.0), theme::GOOD)),
         _ => None,
@@ -2219,7 +2243,9 @@ pub fn words(e: &Expr) -> String {
         Expr::Flag(w, f) => {
             let n = f.name().replace('_', " ");
             let who = if *w == Who::Me { "I" } else { "foe" };
-            if n.ends_with("ed") || n.ends_with("ing") || n == "bound" {
+            if *f == strategy::ast::Flag::Charging {
+                format!("{} charging a move", if *w == Who::Me { "I'm" } else { "foe is" })
+            } else if n.ends_with("ed") || n.ends_with("ing") || n == "bound" || n == "semi invulnerable" {
                 format!("{} {n}", if *w == Who::Me { "I'm" } else { "foe is" })
             } else {
                 format!("{who} {} {n}", if *w == Who::Me { "have" } else { "has" })
@@ -2256,7 +2282,10 @@ pub fn lasts(step: &strategy::ast::Step) -> String {
         Repeat::Times(n) => format!("× {n}"),
         Repeat::Until(e) => format!("until {}", words(e)),
         Repeat::UntilKo => "until KO".into(),
-        Repeat::ToStage(st, n) => format!("to {n:+}{}", st.map(|s| format!(" {}", stat_word(s))).unwrap_or_default()),
+        Repeat::ToStage(who, st, n) => {
+            let foe = if *who == Who::Foe { " foe" } else { "" };
+            format!("to {n:+}{foe}{}", st.map(|s| format!(" {}", stat_word(s))).unwrap_or_default())
+        }
     };
     if step.retrap {
         s += if s.is_empty() { "retrap" } else { " - retrap" };
@@ -2333,6 +2362,18 @@ mod tests {
             item: "LEFTOVERS".into(),
             moves: vec![mv("Earthquake", "GROUND"), mv("Ice Beam", "ICE"), mv("Thunderbolt", "ELECTR"), mv("Substitute", "NORMAL")],
         }
+    }
+
+    /// Fewer PP winning more: the most PP with every one below it at the target too.
+    #[test]
+    fn the_target_is_reached_up_to_a_pp() {
+        let at = |v: &[f64]| sample_comparison(&v.iter().map(|w| ("5", *w)).collect::<Vec<_>>()).rows;
+        assert_eq!(reached_up_to(&at(&[0.9, 0.8, 0.6, 0.3]), 0.6), Some(2));
+        assert_eq!(reached_up_to(&at(&[0.9, 0.4, 0.6, 0.3]), 0.5), Some(0));
+        // More is better, all reach it, or none does: the first to reach it, as for levels.
+        assert_eq!(reached_up_to(&at(&[0.3, 0.6, 0.9]), 0.5), None);
+        assert_eq!(reached_up_to(&at(&[0.9, 0.8]), 0.5), None);
+        assert_eq!(reached_up_to(&at(&[0.4, 0.3]), 0.5), None);
     }
 
     fn sample_comparison(names: &[(&str, f64)]) -> Comparison {
@@ -2462,6 +2503,15 @@ mod tests {
         e.battle = "Nidoking Atk EVs 0–252 vs Champion Blue".into();
         e.build = Some(Build { evs: vec![ev("HP", "4", false, false), ev("Spe", "252", true, false), ev("Atk", "0–252", false, true), ev("SpA", "0", false, false), ev("Def", "0", false, false), ev("SpD", "0", false, false)], ..l.build.clone().unwrap() });
         save(&out.join("g6-evs-build.png"), |ui| evs(ui, &e, "Atk", "EVs", true)).unwrap();
+        // A move's starting PP: more better, then fewer better (Struggle sooner).
+        let names: Vec<String> = (0..=30).map(|k| k.to_string()).collect();
+        let by_pp = |rate: &dyn Fn(f64) -> f64| sample_comparison(&names.iter().map(String::as_str).zip((0..=30).map(|k| rate(k as f64))).collect::<Vec<_>>());
+        for (file, mut pp) in [("g6-pps.png", by_pp(&|k| 0.2 + k * 0.02)), ("g6-pps-fewer.png", by_pp(&|k| 0.8 - k * 0.02))] {
+            (pp.winner, pp.target) = (None, Some(0.5));
+            pp.battle = "Metapod Harden PP 0–30 vs Leader Brock".into();
+            pp.build = l.build.clone();
+            save(&out.join(file), |ui| pps(ui, &pp, "Harden")).unwrap();
+        }
         let mut low = sample_comparison(&[("L70", 0.05), ("L71", 0.09), ("L72", 0.14), ("L73", 0.22), ("L74", 0.28)]);
         (low.winner, low.target) = (None, Some(0.25));
         save(&out.join("g6-levels-low.png"), |ui| levels(ui, &low)).unwrap();

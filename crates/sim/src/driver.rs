@@ -361,12 +361,12 @@ impl Driver<'_> {
         let mut menu_visits = 0u32;
         // Frames the drawn cursor and the game's cursor variables have disagreed in a row.
         let mut disagree = 0u32;
-        let mut prev_my_hp: Option<u16> = None;
+        let mut prev_me: Option<(u8, u16)> = None;
         // HP as the last frame read it, and the reading taken as true: one that held for two frames
         // in a row. The Game Boy games write HP a byte at a time, so a heal across 256 (Leftovers
         // taking 240 HP to 256) can read as 0 for one frame, between the two writes.
-        let mut raw_hp: Option<(u16, u8, u16, u8)> = None;
-        let mut steady_hp: Option<(u16, u8, u16, u8)> = None;
+        let mut raw_hp: Option<(u8, u16, u8, u16, u8)> = None;
+        let mut steady_hp: Option<(u8, u16, u8, u16, u8)> = None;
         let mut prev_foe: Option<(u8, u16)> = None;
         let mut last_hit_on_me: Option<crate::driver::Hit> = None;
         // My status and confusion when that hit landed.
@@ -441,17 +441,18 @@ impl Driver<'_> {
                 l.foe_move = mv;
             }
 
-            let now = (fi.my_hp, fi.foe_slot, fi.foe_hp, fi.foes_left);
+            let now = (fi.my_slot, fi.my_hp, fi.foe_slot, fi.foe_hp, fi.foes_left);
             let steady = raw_hp.is_none_or(|r| r == now);
             raw_hp = Some(now);
             if steady {
                 steady_hp = Some(now);
             }
-            let (my_hp, foe_slot, foe_hp, left) = steady_hp.unwrap_or(now);
+            let (my_slot, my_hp, foe_slot, foe_hp, left) = steady_hp.unwrap_or(now);
 
             // Damage watch: who lost HP this frame and to what.
             let at = fi.attack;
-            if let Some(prev) = prev_my_hp
+            if let Some((pslot, prev)) = prev_me
+                && pslot == my_slot
                 && my_hp < prev
             {
                 let dmg = prev - my_hp;
@@ -489,7 +490,7 @@ impl Driver<'_> {
                     });
                 }
             }
-            prev_my_hp = Some(my_hp);
+            prev_me = Some((my_slot, my_hp));
             prev_foe = Some((foe_slot, foe_hp));
 
             // Outcome.

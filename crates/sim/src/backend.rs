@@ -7,7 +7,7 @@
 
 use crate::calibrate::{DamageCheck, RngGate};
 use crate::driver::{Driver, Outcome, RngMode, RunRecord};
-use crate::edit::{EditRules, MonConfig};
+use crate::edit::{EditRules, Gender, MonConfig};
 use crate::rng::Rng;
 use anyhow::{Result, bail};
 use emu::{Buttons, Machine};
@@ -235,6 +235,12 @@ fn ser_status<S: serde::Serializer>(s: &StatusKind, ser: S) -> Result<S::Ok, S::
     ser.serialize_str(s.name())
 }
 
+/// Moves that charge for a turn before they hit (their ids are the same in every generation):
+/// Razor Wind, Fly, Solar Beam, Dig, Skull Bash, Sky Attack, Dive, Bounce, Shadow Force. What a
+/// side locked into one of these is doing is charging (rampages, Uproar, Bide and Rollout lock a
+/// side in too).
+pub const TWO_TURN_MOVES: [u16; 9] = [13, 19, 76, 91, 130, 143, 291, 340, 467];
+
 /// The bit of `flag` in [`SideState::flags`].
 pub fn flag_bit(flag: Flag) -> u64 {
     1 << (flag as u32)
@@ -433,6 +439,9 @@ pub struct AttackInfo {
 pub struct FrameInfo {
     /// A counter that goes up by one every battle turn (see [`TurnCounting`]).
     pub turn_counter: u32,
+    /// Which of my party is out, so another one's HP is not taken for damage: Crystal, where Roar
+    /// and Whirlwind drag one out. 0 in the other games (not read).
+    pub my_slot: u8,
     pub my_hp: u16,
     pub foe_hp: u16,
     pub foe_slot: u8,
@@ -622,6 +631,9 @@ pub trait Backend: Send + Sync {
 
     /// The stat a move raises, for `Move to +N`.
     fn raised_stat(&self, move_id: u16) -> Option<Stat>;
+    /// The enemy's stat a move lowers (always, like Growl, or by chance, like Aurora Beam), for
+    /// `Move to -N`.
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat>;
     /// Whether the damage calculator can predict this move.
     fn damage_supported(&self, move_id: u16) -> Result<(), String>;
     /// The damage `move_id` can do from `attacker` to the other side, as things stand.
@@ -692,6 +704,11 @@ pub trait Backend: Send + Sync {
     /// ([`Screen::LearnAsk`] and [`Screen::ForgetMenu`]); without it every such move is declined.
     fn can_forget_moves(&self) -> bool {
         false
+    }
+    /// The gender `cfg` has, where it follows from what [`MonConfig`] holds (Generation 2: the
+    /// Attack DV and the species' gender ratio); `None` where it does not.
+    fn gender(&self, _cfg: &MonConfig) -> Option<Gender> {
+        None
     }
     /// The species' own abilities (ids; Generation 3 can only pick between these).
     fn species_abilities(&self, _species: u16) -> Vec<u16> {

@@ -263,7 +263,7 @@ impl<'s> Executor<'s> {
                 Repeat::Times(n) => p.uses >= n * round,
                 Repeat::Until(c) => self.eval(c, view),
                 Repeat::UntilKo => false,
-                Repeat::ToStage(stat, n) => view.stage(Who::Me, stat.unwrap_or(Stat::Atk)) >= *n,
+                Repeat::ToStage(who, stat, n) => stage_reached(view.stage(*who, stat.unwrap_or(Stat::Atk)), *n),
             };
             if !done {
                 break;
@@ -588,7 +588,7 @@ mod tests {
                 for m in &mut st.alternate {
                     m.id = ids(&m.name);
                 }
-                if let Repeat::ToStage(stat @ None, _) = &mut st.repeat {
+                if let Repeat::ToStage(_, stat @ None, _) = &mut st.repeat {
                     *stat = Some(Stat::Atk);
                 }
                 if let Repeat::Until(c) = &mut st.repeat {
@@ -610,6 +610,23 @@ mod tests {
             int.action.id = ids(&int.action.name);
             int.cond.moves_mut(&mut |m, _| m.id = ids(&m.name));
         }
+    }
+
+    /// `Move to foe.acc -6` watches the enemy's stage going down, not mine.
+    #[test]
+    fn steps_to_an_enemy_stage() {
+        let mut s = parse("default: Charm to foe.atk -6, Return").unwrap();
+        resolve(&mut s);
+        let atk = Stat::Atk.index();
+        let mut e = Executor::new(&s);
+        let mut v = Mock { moves: [RETURN, CHARM, REST, ATTRACT], ..mock() };
+        for (mine, foe, slot) in [(0, 0, 1), (-6, -2, 1), (6, -5, 1), (0, -6, 0)] {
+            v.stages[0][atk] = mine;
+            v.stages[1][atk] = foe;
+            assert_eq!(e.decide(&v, 0).slot, slot, "my Attack {mine:+}, the enemy's {foe:+}");
+        }
+        // Positive goals still mean "at least".
+        assert!(stage_reached(3, 2) && !stage_reached(1, 2) && !stage_reached(-1, 0));
     }
 
     fn mock() -> Mock {
@@ -732,6 +749,26 @@ mod tests {
         assert_eq!(pick(&mut ex, &v).move_id, CURSE);
         assert_eq!(pick(&mut ex, &v).move_id, RETURN);
         assert_eq!(pick(&mut ex, &v).move_id, RETURN);
+    }
+
+    #[test]
+    fn protect_while_the_enemy_charges() {
+        // (Curse standing in for Protect, which the mock does not know.)
+        let mut s = parse("Snorlax:\n  when foe.charging: Curse\n  Return\n").unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        let mut pick = |v: &Mock| {
+            ex.observe(v);
+            ex.decide(v, 0)
+        };
+        assert_eq!(pick(&v).move_id, RETURN);
+        // The enemy spent the turn charging Solar Beam: it hits next turn.
+        v.flags.insert((Who::Foe, Flag::Charging));
+        let d = pick(&v);
+        assert_eq!((d.move_id, d.reason), (CURSE, Reason::Interrupt(0)));
+        v.flags.clear();
+        assert_eq!(pick(&v).move_id, RETURN);
     }
 
     #[test]

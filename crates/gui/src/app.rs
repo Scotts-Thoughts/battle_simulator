@@ -82,6 +82,7 @@ fn scaled_runs(runs: u64, from: RngMode, to: RngMode) -> u64 {
 mod graphics_ui;
 mod roms_ui;
 mod route_ui;
+mod sent_ui;
 mod variant_ui;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -395,6 +396,9 @@ pub struct App {
     save_run: u64,
     /// A replay export in progress; set to its result message when done.
     export: Option<Arc<Mutex<Option<String>>>>,
+    /// The "Export video" window, and the folder videos were last saved to.
+    video: Option<crate::video::VideoWindow>,
+    video_dir: Option<PathBuf>,
     /// An issue being reported; it takes over the window once the capture arrives.
     reporter: Option<Reporter>,
     issues: IssuesScreen,
@@ -451,6 +455,8 @@ pub struct App {
     variants_changed: Option<Instant>,
     /// A variant being renamed: its id and the name typed so far.
     renaming: Option<(u64, String)>,
+    /// The list of variants to compare (4 Test): its open groups, and a rename there.
+    picker: variant_ui::Picker,
     /// A variant to delete once confirmed.
     confirm_delete: Option<u64>,
     /// Every save state with variants (for the replay's list), and when it was read.
@@ -467,6 +473,10 @@ pub struct App {
     /// Testing across EVs: the lowest and highest EVs (stat experience in Generations 1 and 2)
     /// for the stat (`None`: not chosen yet, the whole range).
     evs: Option<(u16, u16)>,
+    /// Testing across PP: the move's slot, and its lowest and highest starting PP (`None`: not
+    /// chosen yet, 0 to its full PP).
+    pp_slot: usize,
+    pps: Option<(u8, u8)>,
     /// The XP router route opened on 1 Load (`route_ui`), one being read, and why one could not be.
     route: Option<Arc<route::Route>>,
     route_loading: Option<route_ui::RouteLoading>,
@@ -474,6 +484,8 @@ pub struct App {
     /// The last route test (4 Test), or the one running.
     route_test: Option<route_ui::RouteTest>,
     route_matches: route_ui::MatchCache,
+    /// Your Pokémon sent from the running XP router (`sent_ui`).
+    router_link: sent_ui::RouterLink,
     /// The ROM library and the hack wizard (`roms_ui`).
     roms: roms_ui::RomsState,
 }
@@ -544,6 +556,8 @@ impl App {
             message: None,
             save_run: 0,
             export: None,
+            video: None,
+            video_dir: None,
             reporter: None,
             issues: IssuesScreen::new(),
             updater: Updater::new(),
@@ -574,6 +588,7 @@ impl App {
             detached: false,
             variants_changed: None,
             renaming: None,
+            picker: Default::default(),
             confirm_delete: None,
             briefs: (None, Default::default()),
             others: (None, Vec::new()),
@@ -581,11 +596,14 @@ impl App {
             levels: (0, 0),
             levels_vs: None,
             evs: None,
+            pp_slot: 0,
+            pps: None,
             route: None,
             route_loading: None,
             route_error: None,
             route_test: route_ui::load_last_test(),
             route_matches: Default::default(),
+            router_link: Default::default(),
             roms: roms_ui::RomsState::start(),
             prefs,
         }
@@ -932,7 +950,7 @@ impl App {
         let name = |id: u16| display_name(game.data.move_name(id));
         let kind = |m: u16| {
             let damaging = game.data.moves.get(m as usize).is_some_and(|i| i.power > 0 || i.variable_power);
-            crate::form::classify(game.data.move_name(m), damaging, game.backend.raised_stat(m))
+            crate::form::classify(game.data.move_name(m), damaging, game.backend.raised_stat(m), game.backend.lowered_stat(m))
         };
         let start: Vec<u16> = p.info.me.moves.iter().copied().filter(|&m| m != 0).collect();
         // Moves the strategy's `learn` rules add at a level-up can be used once learned.
@@ -954,7 +972,17 @@ impl App {
         };
         copyable.sort_by_key(|&m| name(m));
         copyable.dedup();
+        let stat_moves = mine
+            .iter()
+            .chain(&copyable)
+            .filter_map(|&m| {
+                let raised = game.backend.raised_stat(m).map(|s| (strategy::ast::Who::Me, s));
+                let (who, stat) = raised.or_else(|| game.backend.lowered_stat(m).map(|s| (strategy::ast::Who::Foe, s)))?;
+                Some((name(m), who, stat))
+            })
+            .collect();
         Some(FormCtx {
+            stat_moves,
             my_moves: mine.iter().map(|&m| name(m)).collect(),
             my_kinds: mine.iter().map(|&m| kind(m)).collect(),
             mimic_moves: copyable.iter().map(|&m| name(m)).collect(),
@@ -1248,7 +1276,7 @@ impl App {
         if self.job.is_some() {
             Some("a run is in progress")
         } else if self.compare.is_some() {
-            Some(if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Levels) { "levels are being tested (4 Test)" } else if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Evs) { "EVs are being tested (4 Test)" } else { "the variants are being compared (4 Test)" })
+            Some(if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Levels) { "levels are being tested (4 Test)" } else if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Evs) { "EVs are being tested (4 Test)" } else if self.compare.as_ref().is_some_and(|c| c.kind == crate::compare::Kind::Pps) { "PP values are being tested (4 Test)" } else { "the variants are being compared (4 Test)" })
         } else if self.queue_running || self.queue_job.is_some() {
             Some("the queue is running (Queue)")
         } else if self.loading.is_some() {
@@ -1532,12 +1560,18 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn open_viewer(&mut self, strategy: Strategy, seed: u64, mode: RngMode, turbo: bool, index: u64, start_at_turn: Option<u32>, ctx: &egui::Context) {
-        let (Some(game), Some(p)) = (self.game.clone(), self.prepared.clone()) else { return };
+        let Some(job) = self.viewer_job(strategy, seed, mode, turbo, index) else { return };
         if let Some(mut v) = self.viewer.take() {
             v.stop();
         }
+        self.viewer = Some(Viewer::start(job, format!("Run {index} (seed {seed}, {mode:?})"), ctx.clone(), start_at_turn));
+    }
+
+    /// What playing run `index` again takes.
+    fn viewer_job(&self, strategy: Strategy, seed: u64, mode: RngMode, turbo: bool, index: u64) -> Option<ViewerJob> {
+        let (game, p) = (self.game.clone()?, self.prepared.clone()?);
         let turbo = turbo && game.backend.turbo_supported();
-        let job = ViewerJob {
+        Some(ViewerJob {
             game,
             strategy,
             snapshot: Arc::new(p.snapshot.clone()),
@@ -1548,8 +1582,28 @@ impl App {
             rom_path: self.rom_path(),
             state_path: self.state.trim().into(),
             expected_frames: self.results.as_ref().and_then(|r| r.records.iter().find(|x| x.run == index)).map(|x| x.frames),
-        };
-        self.viewer = Some(Viewer::start(job, format!("Run {index} (seed {seed}, {mode:?})"), ctx.clone(), start_at_turn));
+        })
+    }
+
+    /// Open the "Export video" window for run `index` of the current results.
+    fn export_video(&mut self, index: u64) {
+        let Some(r) = &self.results else { return };
+        let turns = r.records.iter().find(|x| x.run == index).map(|x| x.turns);
+        if let Some(job) = self.viewer_job(r.strategy.clone(), r.seed, r.mode, r.turbo, index) {
+            self.open_video(job, turns, None);
+        }
+    }
+
+    /// Open the window in front, over `over` (the watcher) or the middle of the app.
+    fn open_video(&mut self, job: ViewerJob, turns: Option<u32>, over: Option<egui::Rect>) {
+        if let Some(v) = self.video.as_mut().filter(|v| v.running()) {
+            v.raise(over);
+            self.say("A video is already being written: wait for it, or cancel it.".to_string());
+            return;
+        }
+        let mut window = crate::video::VideoWindow::new(job, turns);
+        window.raise(over);
+        self.video = Some(window);
     }
 
     /// Write run `index` of the current results as a Super Shuckie replay, on a thread.
@@ -2734,6 +2788,7 @@ impl App {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(4.0);
+            self.waiting_card(ui);
             self.variant_bar(ui);
             ui.add_space(4.0);
             ui.columns(2, |cols| {
@@ -2874,6 +2929,10 @@ impl App {
                         ui.vertical(|ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(egui::RichText::new(format!("{} ({})", info.my_nickname, display_name(&me.species_name))).bold().size(16.0));
+                                // Generation 2: the gender follows from the Attack DV.
+                                if let Some(g) = p.mon.as_ref().or(p.lead.as_ref()).and_then(|c| game.backend.gender(c)) {
+                                    ui.label(egui::RichText::new(g.symbol()).size(15.0).color(theme::MUTED)).on_hover_text(g.name());
+                                }
                                 ui.label(egui::RichText::new(format!("L{} · {} · party of {}", me.level, display_name(game.data.item_name(me.item)), info.my_party_size)).color(theme::MUTED));
                                 if p.mon.is_some() || self.mon.is_some() {
                                     theme::pill(ui, "edited", theme::accent(), theme::WARN_BG);
@@ -2946,6 +3005,7 @@ impl App {
         let mut save_test = false;
         let mut queue = false;
         let mut export_run: Option<u64> = None;
+        let mut video_run: Option<u64> = None;
         let mut export_json = false;
         let mut copy = false;
         let mut save_bundle: Option<bool> = None;
@@ -3128,28 +3188,32 @@ impl App {
                 // ------------------------------------------------------------------ Replays
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    section(ui, "Replays", "Any run of the last results as a Super Shuckie .replay, to play in Super Shuckie (Replays > Play replay).");
+                    section(ui, "Replays and videos", "Any run of the last results as a Super Shuckie .replay, to play in Super Shuckie (Replays > Play replay), or as an MP4.");
                     let Some(r) = &self.results else {
                         ui.label(egui::RichText::new("No results yet (4 Test).").color(theme::FAINT));
                         return;
                     };
-                    if let Some(why) = sim::replay::export_problem(r.mode, r.turbo) {
-                        ui.label(egui::RichText::new(format!("Not for these results: {why}.")).size(12.5).color(theme::WARN));
-                        return;
+                    let problem = sim::replay::export_problem(r.mode, r.turbo);
+                    if let Some(why) = problem {
+                        ui.label(egui::RichText::new(format!("No replays of these results, only videos: {why}.")).size(12.5).color(theme::WARN));
                     }
+                    let mut buttons = |ui: &mut egui::Ui, run: u64| {
+                        if problem.is_none() && ui.add(theme::ghost("Replay…")).clicked() {
+                            export_run = Some(run);
+                        }
+                        if ui.add(theme::ghost("Video…")).clicked() {
+                            video_run = Some(run);
+                        }
+                    };
                     for e in &r.summary.examples {
                         ui.horizontal(|ui| {
-                            if ui.add(theme::ghost("Save…")).clicked() {
-                                export_run = Some(e.run);
-                            }
-                            ui.label(egui::RichText::new(format!("run {}: {}", e.run, e.label)).size(12.5).color(theme::TEXT2));
+                            buttons(ui, e.run);
+                            ui.add(egui::Label::new(egui::RichText::new(format!("run {}: {}", e.run, e.label)).size(12.5).color(theme::TEXT2)).truncate());
                         });
                     }
                     if let Some(sel) = self.selected {
                         ui.horizontal(|ui| {
-                            if ui.add(theme::ghost("Save…")).clicked() {
-                                export_run = Some(sel);
-                            }
+                            buttons(ui, sel);
                             ui.label(egui::RichText::new(format!("run {sel} (picked on Results)")).size(12.5).color(theme::TEXT2));
                         });
                     }
@@ -3157,9 +3221,7 @@ impl App {
                         let last = r.records.iter().map(|x| x.run).max().unwrap_or(0);
                         ui.label(egui::RichText::new("Run").size(12.5).color(theme::MUTED));
                         ui.add(egui::DragValue::new(&mut self.save_run).range(0..=last));
-                        if ui.add(theme::ghost("Save…")).clicked() {
-                            export_run = Some(self.save_run);
-                        }
+                        buttons(ui, self.save_run);
                     });
                     if let Some(msg) = self.export.as_ref().and_then(|e| e.lock().unwrap().clone()) {
                         ui.label(egui::RichText::new(msg).size(12.0).color(theme::MUTED));
@@ -3180,6 +3242,9 @@ impl App {
         }
         if let Some(i) = export_run {
             self.export_replay(i);
+        }
+        if let Some(i) = video_run {
+            self.export_video(i);
         }
         if export_json {
             self.export_json();
@@ -3327,7 +3392,7 @@ impl App {
         // cards below edit the same strategy).
         let mut toggle_text = false;
         // Variants asked for from a step's menu: (name, strategy text).
-        let mut swept: Option<Vec<(String, String)>> = None;
+        let mut swept: Option<(Vec<(String, String)>, String)> = None;
         egui::TopBottomPanel::top("strategy-head")
             .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 8)))
             .show_inside(ui, |ui| {
@@ -3899,7 +3964,13 @@ impl App {
             // Variants made from a step: the strategy with that card changed, one per value.
             if let Some(sweep) = take_sweep(ui.ctx()) {
                 let comments = strategy::print::leading_comments(&self.text);
-                swept = Some(
+                // The enemy the step is for, to tell the batch by.
+                let against = match &sweep.target {
+                    Target::Species(n) => n.clone(),
+                    Target::Slot(n) => foe_species.get((*n as usize).wrapping_sub(1)).cloned().unwrap_or_default(),
+                    Target::Default => String::new(),
+                };
+                swept = Some((
                     sweep
                         .sections
                         .into_iter()
@@ -3909,7 +3980,8 @@ impl App {
                             Some((label, format!("{comments}{s}")))
                         })
                         .collect(),
-                );
+                    against,
+                ));
             }
         });
 
@@ -3921,8 +3993,8 @@ impl App {
             self.dirty = true;
             self.revalidate();
         }
-        if let Some(made) = swept {
-            self.add_swept_variants(made);
+        if let Some((made, against)) = swept {
+            self.add_swept_variants(made, &against);
         }
         if toggle_text {
             self.show_text = !self.show_text;
@@ -4061,6 +4133,8 @@ impl App {
             ui.add_space(12.0);
             self.evs_card(ui);
             ui.add_space(12.0);
+            self.pps_card(ui);
+            ui.add_space(12.0);
             self.route_test_card(ui);
             ui.add_space(12.0);
             if let Some(j) = &self.job {
@@ -4103,6 +4177,7 @@ impl App {
         };
         let mut watch: Option<(u64, Option<u32>)> = None;
         let mut export: Option<u64> = None;
+        let mut video: Option<u64> = None;
         let mut run_again = false;
         let mut new_seed = false;
         let mut export_json = false;
@@ -4499,6 +4574,9 @@ impl App {
                                         if ui.add(theme::ghost("▶ watch").small()).clicked() {
                                             watch = Some((x.run, None));
                                         }
+                                        if ui.add(theme::ghost("video…").small()).on_hover_text("Write an MP4 of this battle").clicked() {
+                                            video = Some(x.run);
+                                        }
                                         let b = ui.add_enabled(export_problem.is_none(), theme::ghost(".replay…").small());
                                         let b = match export_problem {
                                             Some(why) => b.on_disabled_hover_text(why),
@@ -4544,10 +4622,20 @@ impl App {
                                 if ui.add(theme::ghost("▶ Watch this run")).clicked() {
                                     watch = Some((sel, None));
                                 }
+                                if ui.add(theme::ghost("Export video…")).on_hover_text("Write an MP4 of this battle").clicked() {
+                                    video = Some(sel);
+                                }
                             });
                         });
                         egui::ScrollArea::vertical().id_salt("sel-log").max_height(220.0).show(ui, |ui| {
-                            turn_log_ui(ui, &game, rec, None);
+                            if rec.log.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("No turn log kept: a test across levels, EVs or PP keeps the first {} battles' at each value, a comparison or a route the first {}. Watch this run to see it played.", library::group(crate::compare::LOGGED), library::group(crate::compare::LOGGED_VARIANT)))
+                                        .color(theme::FAINT),
+                                );
+                            } else {
+                                turn_log_ui(ui, &game, rec, None);
+                            }
                         });
                     });
                 }
@@ -4563,6 +4651,9 @@ impl App {
         }
         if let Some(i) = export {
             self.export_replay(i);
+        }
+        if let Some(i) = video {
+            self.export_video(i);
         }
         if run_again {
             self.start_job();
@@ -4899,6 +4990,7 @@ impl App {
                                 "compare" => "comparison",
                                 "levels" => "level test",
                                 "evs" => "EV test",
+                                "pps" => "PP test",
                                 _ => "run",
                             };
                             ui.label(egui::RichText::new(format!("{} · {from}", crate::issues::ago(&m.finished))).size(12.0).color(theme::FAINT)).on_hover_text(crate::issues::pretty_time(&m.finished));
@@ -5550,6 +5642,7 @@ impl App {
         self.poll_loading();
         self.poll_reset_time(ctx);
         self.poll_route(ctx);
+        self.poll_router(ctx);
         self.apply_mon_changes(ctx);
         self.check_disk();
         self.sync_variants(ctx);
@@ -5641,6 +5734,7 @@ impl App {
             updates_screen::Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
         let mut close = false;
+        let mut watcher = None;
         if let (Some(v), Some(game)) = (self.viewer.as_mut(), self.game.clone()) {
             let mut open = true;
             let window = egui::Window::new(v.title.clone())
@@ -5650,14 +5744,23 @@ impl App {
                 .show(ctx, |ui| egui::ScrollArea::vertical().show(ui, |ui| v.ui(ui, &game)));
             if let Some(w) = window {
                 theme::dialog_top_line(ctx, w.response.layer_id, w.response.rect);
+                watcher = Some(w.response.rect);
             }
             close = !open;
             if v.active() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         }
+        if let Some((job, turns)) = self.viewer.as_mut().and_then(|v| v.video.take()) {
+            self.open_video(job, turns, watcher);
+        }
         if close {
             self.viewer = None;
+        }
+        if let Some(v) = &mut self.video
+            && !v.show(ctx, &mut self.video_dir)
+        {
+            self.video = None;
         }
         self.poll_roms(ctx);
         self.drag_and_drop(ctx);
@@ -5979,6 +6082,116 @@ Spearow: Vine Whip
         assert!(same_target(&Target::Slot(2), &Target::Slot(2)));
     }
 
+    /// Clicking "Export video…" in the watcher, with real pointer input, must bring its window up
+    /// in front of the watcher, on screen: the first time, and again when it is already open but
+    /// under the watcher (Scott's report: the button seemed to do nothing). A Game Boy battle and
+    /// a DS one, whose watcher is taller than most windows. Skips without the ROMs.
+    #[test]
+    fn export_video_in_the_watcher_comes_up_in_front() {
+        prefs::use_temp_dir();
+        let Ok(game) = Game::load(&GamePaths::for_game(sim::game::GameKind::Red)) else {
+            eprintln!("skipping: no Red ROM");
+            return;
+        };
+        let base = game.backend.new_game(game.default_machine_kind()).unwrap();
+        let spec = sim::backend::FixtureSpec { mons: vec!["Nidoking:65:Earthquake,Thunderbolt,Ice Beam,Body Slam".into()], trainer: Some("34:1".into()), badges: true, badge_count: None };
+        let red = std::env::temp_dir().join(format!("battlesim-video-click-{}.save_state", std::process::id()));
+        std::fs::write(&red, game.backend.fixture(&base, &spec).unwrap()).unwrap();
+        let platinum = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gen4/platinum-roark-start.save_state");
+        let mut wrong = vec![];
+        for (state, size) in [&red, &platinum].into_iter().flat_map(|s| [(1400.0, 900.0), (1100.0, 600.0), (2560.0, 1400.0)].map(|z| (s, egui::Vec2::from(z)))) {
+            let case = format!("{} {size:?}", state.file_stem().unwrap().to_string_lossy());
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = App::new(PathOverrides::default());
+            app.state = state.display().to_string();
+            app.finish_load(load_game_and_state(PathOverrides::default(), None, app.state.clone(), true, vec![emu::Buttons::A], None));
+            let (Some(game), Some(p)) = (app.game.clone(), app.prepared.clone()) else {
+                eprintln!("skipping {case}: not loaded");
+                continue;
+            };
+            let (strategy, _) = sim::load_strategy("default: best", &game, &p.info).unwrap();
+            app.open_viewer(strategy, 1, RngMode::Parity, false, 0, None, &ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut time = 0.0;
+            let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+                time += 0.05;
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                ctx.run(input, |ctx| app.frame(ctx))
+            };
+            let wait = Instant::now();
+            while app.viewer.as_ref().unwrap().shared.lock().unwrap().phase != crate::viewer::Phase::Playing {
+                assert!(wait.elapsed() < Duration::from_secs(120), "the watcher never finished loading");
+                frame(&mut app, vec![]);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            for _ in 0..10 {
+                frame(&mut app, vec![]);
+            }
+            let button = |pos: egui::Pos2, pressed: bool| {
+                vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]
+            };
+            let video = egui::Id::new("export-video");
+            let watcher = app.viewer.as_ref().unwrap().window_id();
+            let rect = |id| ctx.memory(|m| m.area_rect(id));
+            let on = |pos: egui::Pos2| ctx.layer_id_at(pos).map(|l| l.id);
+            for round in ["first", "again, under the watcher"] {
+                if round != "first" {
+                    // Drag the watcher over the video window by its title bar.
+                    let (w, v) = (rect(watcher).unwrap(), rect(video).unwrap());
+                    let from = egui::pos2(w.left() + 120.0, w.top() + 20.0);
+                    let by = v.center() - w.center() + egui::vec2(30.0, 10.0);
+                    frame(&mut app, button(from, true));
+                    for k in 1..=5 {
+                        frame(&mut app, vec![egui::Event::PointerMoved(from + by * k as f32 / 5.0)]);
+                    }
+                    frame(&mut app, button(from + by, false));
+                    frame(&mut app, vec![]);
+                }
+                // The button, scrolled into sight if the watcher is taller than the window.
+                let mut at = None;
+                for _ in 0..60 {
+                    for _ in 0..12 {
+                        frame(&mut app, vec![]);
+                    }
+                    let w = rect(watcher).unwrap().intersect(screen);
+                    at = app.viewer.as_ref().unwrap().video_button.map(|r| r.center()).filter(|&c| w.shrink(16.0).contains(c) && on(c) == Some(watcher));
+                    if at.is_some() {
+                        break;
+                    }
+                    let over = egui::pos2(w.center().x, w.bottom() - 60.0);
+                    frame(&mut app, vec![egui::Event::PointerMoved(over), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -60.0), modifiers: Default::default() }]);
+                }
+                let Some(at) = at else {
+                    wrong.push(format!("{case}, {round}: the button is out of reach; watcher {:?}, button {:?}", rect(watcher), app.viewer.as_ref().unwrap().video_button));
+                    break;
+                };
+                frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+                frame(&mut app, button(at, true));
+                frame(&mut app, button(at, false));
+                for _ in 0..10 {
+                    frame(&mut app, vec![]);
+                }
+                let Some(r) = rect(video).filter(|_| app.video.is_some()) else {
+                    wrong.push(format!("{case}, {round}: no video window"));
+                    break;
+                };
+                eprintln!("{case}, {round}: button {at:?}, watcher {:?}, video {r:?}", rect(watcher).unwrap());
+                if !screen.contains_rect(r) {
+                    wrong.push(format!("{case}, {round}: the video window is off screen: {r:?}"));
+                }
+                if !rect(watcher).unwrap().contains(r.center()) {
+                    wrong.push(format!("{case}, {round}: the video window is not over the watcher: {r:?}"));
+                }
+                if on(r.center()) != Some(video) {
+                    wrong.push(format!("{case}, {round}: the video window is behind another"));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&red);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Pictures of every screen, for checking the look without opening a window: run with
     /// `cargo test --release --workspace --bins snapshots -- --ignored`; the PNGs go in
     /// `SNAPSHOT_DIR` (else the temp folder's `battlesim-snapshots`). `SNAPSHOT_RUNS` sets the
@@ -6047,6 +6260,33 @@ Spearow: Vine Whip
         shot(&mut app, "08-results", 900.0);
         // Tall enough for the battles table and its strip of choices.
         shot(&mut app, "08-results-tall", 1300.0);
+        // A run picked, its video being chosen and (with ffmpeg) written, over the watcher.
+        app.selected = Some(1);
+        app.screen = Screen::Save;
+        shot(&mut app, "08-save-run", 900.0);
+        app.screen = Screen::Results;
+        let r = app.results.as_ref().unwrap();
+        let (st, seed, mode) = (r.strategy.clone(), r.seed, r.mode);
+        app.open_viewer(st, seed, mode, false, 1, None, &ctx);
+        let wait = Instant::now();
+        while app.viewer.as_ref().is_some_and(|v| v.shared.lock().unwrap().phase != crate::viewer::Phase::Playing) && wait.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        shot(&mut app, "08-watcher", 1300.0);
+        app.viewer = None;
+        app.export_video(1);
+        shot(&mut app, "08-video", 900.0);
+        let video = out.join("run-1.mp4");
+        let _ = std::fs::remove_file(&video);
+        app.video.as_mut().unwrap().start(video.clone(), &ctx);
+        shot(&mut app, "08-video-running", 900.0);
+        let wait = Instant::now();
+        while app.video.as_ref().is_some_and(|v| v.running()) && wait.elapsed() < Duration::from_secs(120) {
+            app.frame(&ctx);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        shot(&mut app, "08-video-done", 900.0);
+        app.video = None;
         // The graphics, from the real battle and run.
         for g in graphics_ui::Graphic::ALL {
             if let Some(r) = app.save_graphic_to(g, &out.join(format!("real-{g:?}.png").to_lowercase())) {

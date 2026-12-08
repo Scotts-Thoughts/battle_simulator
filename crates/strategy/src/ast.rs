@@ -147,9 +147,16 @@ pub enum Repeat {
     Until(Expr),
     /// `Move until KO`.
     UntilKo,
-    /// `Move to +N` / `Move to atk +N`: until my stage of that stat is at least N. The stat is
-    /// `None` until validation infers it from the move.
-    ToStage(Option<Stat>, i8),
+    /// `Move to +N` / `Move to atk +N` / `Move to foe.acc -N`: until my (the enemy's) stage of that
+    /// stat gets there (see [`stage_reached`]). The stat is `None` until validation infers it from
+    /// the move: the one it raises for mine, the one it lowers for the enemy's.
+    ToStage(Who, Option<Stat>, i8),
+}
+
+/// Whether a stat at stage `now` has got to `goal`: that low or lower for a goal below 0, that
+/// high or higher otherwise.
+pub fn stage_reached(now: i8, goal: i8) -> bool {
+    if goal < 0 { now <= goal } else { now >= goal }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -358,6 +365,13 @@ pub enum Flag {
     /// Held by the other side's Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb or Magma
     /// Storm (not Mean Look or Block).
     Bound,
+    /// On the first turn of a two-turn move, which it lets loose next turn: Solar Beam, Razor
+    /// Wind, Skull Bash, Sky Attack, and Fly, Dig, Dive, Bounce and Shadow Force (which also hide
+    /// it, see `SemiInvulnerable`). The turn to Protect against the hit.
+    Charging,
+    /// Up in the air, underground or underwater (Fly, Bounce, Dig, Dive) or vanished (Shadow
+    /// Force): most moves miss it until it comes back down next turn.
+    SemiInvulnerable,
 }
 
 impl Flag {
@@ -397,6 +411,8 @@ impl Flag {
             "ingrain" | "ingrained" => Flag::Ingrain,
             "taunted" | "taunt" => Flag::Taunted,
             "bound" | "wrapped" => Flag::Bound,
+            "charging" | "charging_up" | "charge_turn" => Flag::Charging,
+            "semi_invulnerable" | "invulnerable" | "semiinvulnerable" => Flag::SemiInvulnerable,
             _ => return None,
         })
     }

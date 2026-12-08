@@ -17,6 +17,21 @@ fn species_key(name: &str) -> String {
     }
 }
 
+/// The game's number for a species the router names, `ours` when that is the one it names (the
+/// Nidoran are told apart by their sign, or the router's F or M).
+pub fn species_id(game: &Game, name: &str, ours: u16) -> Option<u16> {
+    // Letters and digits, and which Nidoran.
+    let key = |name: &str| {
+        let female = name.contains('♀') || normalize(name) == "NIDORANF";
+        (species_key(name), species_key(name) == "NIDORAN" && female)
+    };
+    let want = key(name);
+    if key(game.data.species_name(ours)) == want {
+        return Some(ours);
+    }
+    game.backend.species_list().into_iter().find(|(_, n)| key(n) == want).map(|(i, _)| i)
+}
+
 /// How sure a match is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Fit {

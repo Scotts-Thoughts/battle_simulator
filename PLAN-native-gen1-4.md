@@ -457,9 +457,13 @@ with the field's name and the native draws of the turn before, by C function.
   commands ran; HeartGold's sweep: 139 of 225 and 70 of 109. The rest are wild, link, display or
   rarer moves (Metronome, Transform, Sketch, Mimic, Substitute, Knock Off, Trick Room, Me First,
   Fling, Pluck...): checked by reading only.
-- Handed over: a division by zero the C does (`BtlCmd_CalcExpGain` when the last knockout also
-  fells the player: no party member gains experience; the ARM runtime's result is not modelled),
-  Chatter without a recorded cry, the player's own party menu (U-turn).
+- Handed over: Chatter without a recorded cry, the player's own party menu (U-turn). At the time of
+  the sweeps also a division by zero the C does (`BtlCmd_CalcExpGain` when the last knockout also
+  fells the player: no party member gains experience). Ported 2026-12-06: `_s32_div_f` (the same
+  bytes in Platinum, HeartGold and SoulSilver) returns the dividend on a zero divisor, so `c_div`
+  does too. Found on Duskull vs Falkner (HeartGold), where Struggle's recoil handed over 1.8% of
+  battles and held the test to about 65 battles/s; the 179 battles the emulator had played came
+  out the same natively.
 - Fixed on the way (all in the glue, none in the ported logic): the participant mask the Show*
   emits set, the move menu's tutorial flag, the print command's message code, the name
   terminators `Pokemon_GetValue` writes, `FlagIndex` for negative indices, the enemy's move logged

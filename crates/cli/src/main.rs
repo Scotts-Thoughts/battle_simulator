@@ -187,6 +187,15 @@ enum Cmd {
         /// Write the battle as a Super Shuckie replay file (authentic RNG, turbo off).
         #[arg(long)]
         export_shuckie: Option<PathBuf>,
+        /// Write the battle as an MP4 (needs ffmpeg; any game and RNG mode, no sound).
+        #[arg(long)]
+        export_video: Option<PathBuf>,
+        /// With --export-video: the video's speed.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=16))]
+        video_speed: u32,
+        /// With --export-video: only the turns from A to B.
+        #[arg(long, num_args = 2, value_names = ["A", "B"])]
+        video_turns: Option<Vec<u32>>,
     },
     /// Red, Blue, Yellow, Crystal (and Generation 4): play battles both on the emulator (parity mode) and on the native engine from the
     /// same random stream, and report where they differ (PLAN-native-gen2.md).
@@ -914,8 +923,23 @@ fn real_main() -> Result<()> {
                 println!("Wrote {}", path.display());
             }
         }
-        Cmd::Replay { mut run, index, watch, turn, export_shuckie } => {
+        Cmd::Replay { mut run, index, watch, turn, export_shuckie, export_video, video_speed, video_turns } => {
             run.default_to_native();
+            if let Some(out) = &export_video {
+                let p = load_prepared(&game, &run.setup)?;
+                let s = load_strategy(&game, &p.info, &run.strategy)?;
+                let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config: run_config(&run, false), master_seed: run.seed };
+                let options = sim::video::Options { speed: video_speed, turns: video_turns.map(|t| (t[0], t[1])) };
+                if let Some(rec) = sim::video::export_run(&driver, index, out, options, &mut |_| true)? {
+                    println!("Wrote {}", out.display());
+                    if options.turns.is_none() {
+                        println!("{:?} after {} turns, {} HP left", rec.outcome, rec.turns, rec.my_hp);
+                    }
+                }
+                if !watch && export_shuckie.is_none() {
+                    return Ok(());
+                }
+            }
             if let Some(out) = &export_shuckie {
                 let p = load_prepared(&game, &run.setup)?;
                 let s = load_strategy(&game, &p.info, &run.strategy)?;

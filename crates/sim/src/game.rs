@@ -183,6 +183,8 @@ pub const KNOWN_ROMS: &[KnownRom] = &[
     KnownRom { game: GameKind::Platinum, version: "v6", sha1: "0f9af20791aaee73a7b70d3edc1ef12b74e99648", file: "4-Platinum v6.nds", sym: "platinum-v6.syms" },
     // stp-pokeheartgold 2026-05-30 build (build/heartgold.us/main.elf.xMAP).
     KnownRom { game: GameKind::HeartGold, version: "v6", sha1: "bcff2568156694db0b19b09d96ec286b66aee0c6", file: "4-HeartGold v6.nds", sym: "heartgold-v6.syms" },
+    // stp-pokeheartgold db0b589, the release before (older replays): builds byte for byte.
+    KnownRom { game: GameKind::HeartGold, version: "v5", sha1: "3305956a38f000f9ef1b2adbc24700387b248aa0", file: "2026 desktop backups/HeartGold-2026 v5.nds", sym: "heartgold-v5.syms" },
     // The original cartridges. SoulSilver: pret pokeheartgold's soulsilver.us build has the same
     // ARM9, ARM7, overlays and files (the ROM files differ outside them). Platinum (revision 0):
     // pret pokeplatinum builds revision 1, which differs only in overlay 94 (the GTS), so its
@@ -253,6 +255,7 @@ const BUILT_IN_SYMS: &[(&str, &[u8])] = &[
     ("firered-v1.6.0.syms", include_bytes!("../../../syms/firered-v1.6.0.syms")),
     ("platinum-v6.syms", include_bytes!("../../../syms/platinum-v6.syms")),
     ("heartgold-v6.syms", include_bytes!("../../../syms/heartgold-v6.syms")),
+    ("heartgold-v5.syms", include_bytes!("../../../syms/heartgold-v5.syms")),
     ("soulsilver.syms", include_bytes!("../../../syms/soulsilver.syms")),
     ("platinum.syms", include_bytes!("../../../syms/platinum.syms")),
     ("emerald.syms", include_bytes!("../../../syms/emerald.syms")),

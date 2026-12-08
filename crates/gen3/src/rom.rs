@@ -131,6 +131,8 @@ pub struct Effects {
     pub dream_eater: u8,
     /// Stat-raising effects: (effect, stat index 0-6 as in the strategy: atk def spe spa spd acc eva).
     pub raises: Vec<(u8, usize)>,
+    /// Effects that lower a stat of the target, always or by chance: (effect, stat index as in `raises`).
+    pub lowers: Vec<(u8, usize)>,
 }
 
 /// Abilities, species, items and moves the battle engine checks by id.
@@ -446,6 +448,31 @@ impl RomData {
                 raises.push((eff, stat));
             }
         }
+        let mut lowers = Vec::new();
+        for (m, stat) in [
+            ("GROWL", 0),
+            ("CHARM", 0),
+            ("AURORA BEAM", 0),
+            ("TICKLE", 0),
+            ("LEER", 1),
+            ("SCREECH", 1),
+            ("IRON TAIL", 1),
+            ("STRING SHOT", 2),
+            ("SCARY FACE", 2),
+            ("ICY WIND", 2),
+            ("MIST BALL", 3),
+            ("FAKE TEARS", 4),
+            ("PSYCHIC", 4),
+            ("SAND-ATTACK", 5),
+            ("MUD-SLAP", 5),
+            ("SWEET SCENT", 6),
+        ] {
+            if let Ok(eff) = e(m)
+                && !lowers.iter().any(|&(x, _)| x == eff)
+            {
+                lowers.push((eff, stat));
+            }
+        }
         Ok(Effects {
             hit: e("POUND")?,
             explosion: e("EXPLOSION")?,
@@ -494,6 +521,7 @@ impl RomData {
             brick_break: e("BRICK BREAK")?,
             dream_eater: e("DREAM EATER")?,
             raises,
+            lowers,
         })
     }
 

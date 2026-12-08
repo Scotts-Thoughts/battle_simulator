@@ -182,6 +182,7 @@ addrs! {
     gBattlerPartyIndexes = "gBattlerPartyIndexes",
     gChosenMoveByBattler = "gChosenMoveByBattler",
     gLastMoves = "gLastMoves",
+    gLockedMoves = "gLockedMoves",
     gSideStatuses = "gSideStatuses",
     gStatuses3 = "gStatuses3",
     gDisableStructs = "gDisableStructs",

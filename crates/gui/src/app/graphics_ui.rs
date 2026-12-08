@@ -15,11 +15,12 @@ pub(crate) enum Graphic {
     Variants,
     Levels,
     Evs,
+    Pps,
     Route,
 }
 
 impl Graphic {
-    pub const ALL: [Graphic; 8] = [Graphic::Setup, Graphic::Stats, Graphic::Plan, Graphic::Results, Graphic::Variants, Graphic::Levels, Graphic::Evs, Graphic::Route];
+    pub const ALL: [Graphic; 9] = [Graphic::Setup, Graphic::Stats, Graphic::Plan, Graphic::Results, Graphic::Variants, Graphic::Levels, Graphic::Evs, Graphic::Pps, Graphic::Route];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -30,6 +31,7 @@ impl Graphic {
             Graphic::Variants => "Variant comparison",
             Graphic::Levels => "Win rate by level",
             Graphic::Evs => "Win rate by EVs",
+            Graphic::Pps => "Win rate by PP",
             Graphic::Route => "Route test",
         }
     }
@@ -43,6 +45,7 @@ impl Graphic {
             Graphic::Variants => "The last comparison of the battle's variants, ranked",
             Graphic::Levels => "The last test across levels: the win rate at each level, the best in green (two setups: both side by side)",
             Graphic::Evs => "The last test across EVs: the win rate at each EV value of the stat, the best in green",
+            Graphic::Pps => "The last test across PP: the win rate at each starting PP of the move",
             Graphic::Route => "The last route test: every battle's win rate, the hardest in red",
         }
     }
@@ -60,6 +63,8 @@ enum Built {
     LevelsVs(graphics::Comparison, String, graphics::Comparison, String),
     /// The chart, the stat ("Atk"), what is counted ("EVs", "stat exp"), in even steps.
     Evs(graphics::Comparison, String, String, bool),
+    /// The chart and the move.
+    Pps(graphics::Comparison, String),
     Route(graphics::Comparison),
 }
 
@@ -74,6 +79,7 @@ impl Built {
             Built::Levels(c) => graphics::save(path, |ui| graphics::levels(ui, c)),
             Built::LevelsVs(a, an, b, bn) => graphics::save(path, |ui| graphics::levels_versus(ui, a, an, b, bn)),
             Built::Evs(c, stat, unit, even) => graphics::save(path, |ui| graphics::evs(ui, c, stat, unit, *even)),
+            Built::Pps(c, mv) => graphics::save(path, |ui| graphics::pps(ui, c, mv)),
             Built::Route(c) => graphics::save(path, |ui| graphics::route(ui, c)),
         }
     }
@@ -111,6 +117,25 @@ fn mon_of(game: &Game, m: &sim::backend::MonInfo, slot: usize, order_known: bool
     }
 }
 
+/// The local time as an unbroken string of digits, year to second ("20261206221530"), to start
+/// a graphic's file name.
+fn file_stamp() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        // SAFETY: GetLocalTime only writes the SYSTEMTIME it is handed, which is plain data.
+        let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut t) };
+        format!("{:04}{:02}{:02}{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+    #[cfg(not(windows))]
+    {
+        // Elsewhere, UTC: "2026-12-06T22:15:30Z" without its separators.
+        crate::issues::now().chars().filter(|c| c.is_ascii_digit()).collect()
+    }
+}
+
 /// "Pidgeot.png" safe: no characters Windows refuses in a file name (nor control characters,
 /// nor the trailing dots and spaces it drops).
 fn file_safe(s: &str) -> String {
@@ -130,6 +155,7 @@ impl App {
             Graphic::Variants if set.and_then(|s| s.comparison.as_ref()).is_none() => Some("compare the battle's variants first (4 Test, Compare variants)"),
             Graphic::Levels if set.and_then(|s| s.levels.as_ref()).is_none() => Some("test across levels first (4 Test, Across levels)"),
             Graphic::Evs if set.and_then(|s| s.evs.as_ref()).is_none() => Some("test across EVs first (4 Test, Across EVs)"),
+            Graphic::Pps if set.and_then(|s| s.pps.as_ref()).is_none() => Some("test across PP first (4 Test, Across PP)"),
             Graphic::Route if self.route_test.as_ref().is_none_or(|t| t.comparison.rows.is_empty()) => Some("test a route first (4 Test, Test route)"),
             _ => None,
         }
@@ -333,6 +359,13 @@ impl App {
                 let even = e.rows.windows(2).all(|w| w[1].id == w[0].id + 4);
                 Built::Evs(c, stat, unit, even)
             }
+            Graphic::Pps => {
+                let e = set?.pps.as_ref()?;
+                let mut c = self.comparison(e, self.range_kicker(e, &e.stat, "PP")?, |r| r.id.to_string(), |_| None);
+                c.target = Some(self.prefs.levels_target.clamp(1, 100) as f64 / 100.0);
+                c.build = self.graphic_build(None);
+                Built::Pps(c, e.stat.clone())
+            }
             Graphic::Route => {
                 let t = self.route_test.as_ref()?;
                 let route = self.route.as_ref().filter(|r| r.path.display().to_string() == t.route);
@@ -378,9 +411,15 @@ impl App {
     fn evs_kicker(&self) -> Option<String> {
         let state = self.state.trim();
         let c = self.variants.as_ref().filter(|s| s.state == state)?.evs.as_ref()?;
-        let (lo, hi) = (c.rows.iter().map(|r| r.id).min()?, c.rows.iter().map(|r| r.id).max()?);
         let (stat, unit) = ev_unit(c);
-        let range = if lo == hi { format!("{lo} {stat} {unit}") } else { format!("{stat} {unit} {lo}–{hi}") };
+        self.range_kicker(c, &stat, &unit)
+    }
+
+    /// Your Pokémon, what a test went across and the trainer: "Metapod Harden PP 0–30 vs Leader
+    /// Brock" (`what` "Harden", `unit` "PP").
+    fn range_kicker(&self, c: &variants::Comparison, what: &str, unit: &str) -> Option<String> {
+        let (lo, hi) = (c.rows.iter().map(|r| r.id).min()?, c.rows.iter().map(|r| r.id).max()?);
+        let range = if lo == hi { format!("{lo} {what} {unit}") } else { format!("{what} {unit} {lo}–{hi}") };
         let (species, trainer) = match self.graphic_setup() {
             Some(s) => (display_name(&s.me.species), s.trainer.clone()),
             None => {
@@ -431,9 +470,10 @@ impl App {
         })
     }
 
-    /// "Mudkip-Wattson-Default-LV70-80.png": your Pokémon, the trainer (their name, no class),
-    /// the strategy, then what was run (the level or EV range, else which graphic it is), the
-    /// parts joined by dashes with no spaces around them.
+    /// "20261206221530-Mudkip-Wattson-Default-LV70-80.png": when it is saved (the local time, to
+    /// the second), your Pokémon, the trainer (their name, no class), the strategy, then what was
+    /// run (the level or EV range, else which graphic it is), the parts joined by dashes with no
+    /// spaces around them.
     fn graphic_file_name(&self, g: Graphic) -> String {
         let state = self.state.trim();
         let set = self.variants.as_ref().filter(|s| s.state == state);
@@ -443,7 +483,7 @@ impl App {
         let (strategy, run) = match g {
             Graphic::Route => {
                 let route = self.route_test.as_ref().and_then(|t| std::path::Path::new(&t.route).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "route".into());
-                return file_safe(&format!("{route}-Route.png"));
+                return file_safe(&format!("{}-{route}-Route.png", file_stamp()));
             }
             // Two setups against each other: "Nidoqueen-Blue-Brave vs Quiet-LV40-50.png".
             Graphic::Levels => match set.and_then(|s| s.levels.as_ref()) {
@@ -464,6 +504,10 @@ impl App {
                 }
                 None => (self.strategy_name(), "EVs".into()),
             },
+            Graphic::Pps => match set.and_then(|s| s.pps.as_ref()) {
+                Some(c) => (Some(c.subject.trim().to_owned()), range(c).map(|r| format!("{}PP{}", title_case_words(&c.stat), span(r))).unwrap_or_else(|| "PP".into())),
+                None => (self.strategy_name(), "PP".into()),
+            },
             // A comparison of every variant is no one strategy's.
             Graphic::Variants => (None, "Variants".into()),
             Graphic::Setup => (self.strategy_name(), "Setup".into()),
@@ -481,7 +525,7 @@ impl App {
             }
         };
         let parts: Vec<String> = [Some(species), Some(trainer), strategy, Some(run)].into_iter().flatten().map(|p| file_safe(p.trim())).filter(|p| !p.is_empty()).collect();
-        format!("{}.png", parts.join("-"))
+        format!("{}-{}.png", file_stamp(), parts.join("-"))
     }
 
     /// The strategy being edited, by name: the test's name, else the variant's, else the strategy
@@ -596,7 +640,7 @@ impl App {
                 ui.add_space(16.0);
                 theme::caption(ui, "Target win rate");
                 let mut target = self.prefs.levels_target;
-                ui.add(egui::DragValue::new(&mut target).range(1..=100).suffix("%")).on_hover_text("Win rate by level (and by EVs): the first level (or EV value) to reach it is picked out in green, and its line drawn there");
+                ui.add(egui::DragValue::new(&mut target).range(1..=100).suffix("%")).on_hover_text("Win rate by level (and by EVs or PP): the first level (or value) to reach it is picked out in green, and its line drawn there");
                 if full != self.prefs.graphics_full_axis || target != self.prefs.levels_target {
                     self.prefs.graphics_full_axis = full;
                     self.prefs.levels_target = target;

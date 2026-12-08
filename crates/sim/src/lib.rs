@@ -27,6 +27,7 @@ pub mod runner;
 pub mod sha1;
 pub mod stats;
 pub mod symconv;
+pub mod video;
 pub mod view;
 
 use backend::BattleInfo;
@@ -66,6 +67,10 @@ impl strategy::GameInfo for Info<'_> {
 
     fn raised_stat(&self, move_id: u16) -> Option<Stat> {
         self.game.backend.raised_stat(move_id)
+    }
+
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat> {
+        self.game.backend.lowered_stat(move_id)
     }
 
     fn damage_supported(&self, move_id: u16) -> Result<(), String> {

@@ -9,6 +9,7 @@
 //! your Pokémon ([`sim::edit::MonConfig`]) and a strategy.
 
 pub mod apply;
+pub mod sent;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -57,7 +58,8 @@ pub struct RouteBattle {
 }
 
 /// Your Pokémon at a point of the route.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RouteMon {
     pub species: String,
     pub level: u8,
@@ -234,11 +236,8 @@ fn route_mon(p: &xpr_engine::SoloPokemon, generation: u8) -> RouteMon {
     }
     let ivs = six(&p.dvs).map(|v| v.clamp(0, 31) as u16);
     let counted = six(&p.realized_stat_xp).map(clamp_u32);
-    let pending = six(&p.unrealized_stat_xp).map(clamp_u32);
-    let mut evs = [0u32; 6];
-    for k in 0..6 {
-        evs[k] = counted[k].saturating_add(pending[k]);
-    }
+    // The router's "unrealized" is the running total, the counted part included.
+    let evs = six(&p.unrealized_stat_xp).map(clamp_u32);
     RouteMon {
         species: p.species_def.name.clone(),
         level: p.cur_level.clamp(1, 100) as u8,

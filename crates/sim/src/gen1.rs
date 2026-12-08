@@ -211,6 +211,9 @@ impl Gen1 {
             // Held in place by the other side's Wrap, Bind, Fire Spin or Clamp.
             (Flag::Trapped, other.has(status::USING_TRAPPING_MOVE)),
             (Flag::Bound, other.has(status::USING_TRAPPING_MOVE)),
+            // The first turn of Solar Beam, Razor Wind, Skull Bash, Sky Attack, Fly or Dig.
+            (Flag::Charging, s.has(status::CHARGING_UP)),
+            (Flag::SemiInvulnerable, s.has(status::INVULNERABLE)),
         ];
         for (f, on) in flags {
             out.set(f, on);
@@ -449,6 +452,7 @@ impl Backend for Gen1 {
                 Some(t) => u16::from_be_bytes([r(t), r(t.offset(1))]) as u32,
                 None => gb(m).pc_count() as u32,
             },
+            my_slot: 0,
             my_hp,
             foe_hp: v.read_u16_be(a.wEnemyMon.bank, a.wEnemyMon.addr + 1),
             foe_slot: r(a.wEnemyMonPartyPos),
@@ -555,6 +559,19 @@ impl Backend for Gen1 {
             0x0d | 0x35 => Stat::Spa,
             0x0e | 0x36 => Stat::Acc,
             0x0f | 0x37 => Stat::Eva,
+            _ => return None,
+        })
+    }
+
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat> {
+        // Down 1, down 2, and down as a side effect of an attack.
+        Some(match self.data.moves.get(move_id as usize)?.effect {
+            0x12 | 0x3a | 0x44 => Stat::Atk,
+            0x13 | 0x3b | 0x45 => Stat::Def,
+            0x14 | 0x3c | 0x46 => Stat::Spe,
+            0x15 | 0x3d | 0x47 => Stat::Spa, // Special
+            0x16 | 0x3e => Stat::Acc,
+            0x17 | 0x3f => Stat::Eva,
             _ => return None,
         })
     }

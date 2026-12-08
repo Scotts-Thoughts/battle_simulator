@@ -895,8 +895,8 @@ fn stepper_parts(ui: &mut egui::Ui, value: &mut i64, range: std::ops::RangeInclu
 
 /// A one-click choice among stat stages; `values` are the stages offered. Returns true if the
 /// stage changed.
-pub fn stage_toggle(ui: &mut egui::Ui, stage: &mut i64, values: std::ops::RangeInclusive<i64>) -> bool {
-    let mut values: Vec<i64> = values.collect();
+pub fn stage_toggle(ui: &mut egui::Ui, stage: &mut i64, values: impl IntoIterator<Item = i64>) -> bool {
+    let mut values: Vec<i64> = values.into_iter().collect();
     if !values.contains(stage) {
         values.push(*stage);
         values.sort();

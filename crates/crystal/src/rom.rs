@@ -39,6 +39,8 @@ pub struct BaseStats {
     pub stats: [u8; 6],
     pub types: [u8; 2],
     pub growth_rate: u8,
+    /// The gender ratio byte (`GENDER_F0` 0 .. `GENDER_F100` 254, 255 genderless).
+    pub gender_ratio: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +253,7 @@ impl RomData {
             stats: [0; 6],
             types: [0; 2],
             growth_rate: 0,
+            gender_ratio: 255,
         }];
         for (i, b) in base.chunks_exact(BASE_DATA_SIZE).enumerate() {
             let name = decode_name(&names[i * MON_NAME_LENGTH..(i + 1) * MON_NAME_LENGTH]);
@@ -260,6 +263,7 @@ impl RomData {
                 stats: [b[1], b[2], b[3], b[4], b[5], b[6]],
                 types: [b[7], b[8]],
                 growth_rate: b[22],
+                gender_ratio: b[13],
             });
         }
 

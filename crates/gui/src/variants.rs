@@ -29,8 +29,36 @@ pub struct Variant {
     pub modified: String,
     /// Left out of comparisons.
     pub skip_compare: bool,
+    /// The batch it was made in (`VariantSet::batches`); `None`: made on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<u64>,
     /// Its latest numbers, from Run or a comparison.
     pub last: Option<VariantResult>,
+}
+
+/// How a batch of variants was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BatchKind {
+    /// From a step's copy menu (3 Strategy): one for each stage or number of uses.
+    #[default]
+    Step,
+    /// Several copies of one variant at once.
+    Copies,
+    /// Copied from another playthrough.
+    Elsewhere,
+}
+
+/// Variants made together, listed together on 4 Test.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Batch {
+    pub id: u64,
+    pub kind: BatchKind,
+    /// "Tail Whip, 0 to -6"
+    pub name: String,
+    /// What else tells it from others like it: "against Pidgey · from Variant 1".
+    pub about: String,
+    pub made: String,
 }
 
 /// One finished run of a variant, in brief.
@@ -59,6 +87,10 @@ pub struct VariantResult {
     /// there were none (or the result predates these).
     pub win_frames: Option<(f64, f64)>,
     pub loss_frames: Option<(f64, f64)>,
+    /// The wins and the losses in which your Pokémon came to Struggle; None when the result
+    /// predates these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub struggled: Option<(u64, u64)>,
 }
 
 impl VariantResult {
@@ -80,6 +112,7 @@ impl VariantResult {
             mon: mon.cloned(),
             win_frames: crate::app::frame_stats(records, Outcome::Win),
             loss_frames: crate::app::frame_stats(records, Outcome::Loss),
+            struggled: Some((s.struggle_wins, s.struggle_losses)),
         }
     }
 }
@@ -96,10 +129,10 @@ pub struct Comparison {
     pub winner: Option<u64>,
     /// One line: who won, or why nobody did.
     pub verdict: String,
-    /// A test across levels or EVs: the strategy (variant) it tested.
+    /// A test across levels, EVs or PP: the strategy (variant) it tested.
     pub subject: String,
     /// A test across EVs: the stat whose EVs (stat experience) it tested, as its short name
-    /// ("Atk", "Spc").
+    /// ("Atk", "Spc"). A test across PP: the move ("Harden").
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stat: String,
 }
@@ -139,6 +172,11 @@ pub struct VariantSet {
     /// The variant last edited (the one to bring back).
     pub active: Option<u64>,
     pub variants: Vec<Variant>,
+    /// The batches variants were made in, oldest first.
+    pub batches: Vec<Batch>,
+    /// Whether variants from before batches were kept have been put in theirs, by their names
+    /// ([`VariantSet::find_batches`]).
+    pub batches_found: bool,
     pub comparison: Option<Comparison>,
     /// The last test across levels (each row's id is its level).
     pub levels: Option<Comparison>,
@@ -150,6 +188,9 @@ pub struct VariantSet {
     /// The last test across EVs (each row's id is the stat's EVs, or stat experience).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evs: Option<Comparison>,
+    /// The last test across a move's starting PP (each row's id is the PP).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pps: Option<Comparison>,
     #[serde(skip)]
     pub file: PathBuf,
 }
@@ -193,8 +234,95 @@ impl VariantSet {
         id
     }
 
+    /// Add variants made together, (name, strategy, Pokémon) each, as a batch; returns their ids.
+    pub fn add_batch(&mut self, kind: BatchKind, name: &str, about: String, made: Vec<(String, String, Option<MonConfig>)>) -> Vec<u64> {
+        let batch = self.next_batch();
+        self.batches.push(Batch { id: batch, kind, name: name.to_owned(), about, made: now() });
+        made.into_iter()
+            .map(|(name, strategy, mon)| {
+                let id = self.add(&name, strategy, None, mon);
+                self.get_mut(id).unwrap().batch = Some(batch);
+                id
+            })
+            .collect()
+    }
+
+    fn next_batch(&self) -> u64 {
+        self.batches.iter().map(|b| b.id).max().unwrap_or(0) + 1
+    }
+
+    /// Compare these variants and no others.
+    pub fn compare_only(&mut self, ids: &[u64]) {
+        for v in &mut self.variants {
+            v.skip_compare = !ids.contains(&v.id);
+        }
+    }
+
+    /// The variants by how they were made: each batch, the newest first, then those made on their
+    /// own (`None`). Never an empty group.
+    pub fn groups(&self) -> Vec<(Option<&Batch>, Vec<&Variant>)> {
+        let mut out: Vec<(Option<&Batch>, Vec<&Variant>)> = self.batches.iter().rev().map(|b| (Some(b), self.variants.iter().filter(|v| v.batch == Some(b.id)).collect())).collect();
+        out.push((None, self.variants.iter().filter(|v| v.batch.is_none_or(|b| !self.batches.iter().any(|x| x.id == b))).collect()));
+        out.retain(|(_, vs)| !vs.is_empty());
+        out
+    }
+
+    /// Give a variant another name (kept apart from the others' names), in the last comparison
+    /// too. An empty name changes nothing.
+    pub fn rename(&mut self, id: u64, name: &str) {
+        let name = name.trim();
+        if name.is_empty() || self.get(id).is_none_or(|v| v.name == name) {
+            return;
+        }
+        let taken = self.variants.iter().any(|v| v.id != id && v.name.eq_ignore_ascii_case(name));
+        let name = if taken { self.unique_name(name) } else { name.to_owned() };
+        if let Some(c) = &mut self.comparison {
+            let names: Vec<String> = c.rows.iter().map(|r| r.name.clone()).collect();
+            if let Some(k) = c.rows.iter().position(|r| r.id == id) {
+                c.verdict = rename_in(&c.verdict, &names, k, &name);
+                c.rows[k].name = name.clone();
+            }
+        }
+        if let Some(v) = self.get_mut(id) {
+            v.name = name;
+        }
+    }
+
+    /// Variants made from a step before batches were kept: three or more in a row named for one
+    /// move and one value after the other ("Tail Whip to -0 2", "Tail Whip to -1 2", …).
+    fn find_batches(&mut self) {
+        if std::mem::replace(&mut self.batches_found, true) {
+            return;
+        }
+        let own: Vec<String> = self.variants.iter().map(|v| if v.batch.is_none() { v.name.clone() } else { String::new() }).collect();
+        let names: Vec<_> = own.iter().map(|n| step_name(n)).collect();
+        let mut i = 0;
+        while i < names.len() {
+            let mut end = i + 1;
+            while end < names.len()
+                && let (Some(a), Some(b)) = (&names[end - 1], &names[end])
+                && (a.0, a.2, b.1) == (b.0, b.2, a.1 + 1)
+            {
+                end += 1;
+            }
+            if end - i >= 3 {
+                // The names without the number that keeps them apart from an earlier batch's.
+                let plain = |k: usize| names[k].and_then(|n| own[k].strip_suffix(n.2)).unwrap_or_default();
+                let name = batch_name(plain(i), plain(end - 1));
+                let made = self.variants[i..end].iter().map(|v| v.modified.clone()).min().unwrap_or_default();
+                let id = self.next_batch();
+                self.batches.push(Batch { id, kind: BatchKind::Step, name, about: String::new(), made });
+                for k in i..end {
+                    self.variants[k].batch = Some(id);
+                }
+            }
+            i = end;
+        }
+    }
+
     pub fn remove(&mut self, id: u64) {
         self.variants.retain(|v| v.id != id);
+        self.batches.retain(|b| self.variants.iter().any(|v| v.batch == Some(b.id)));
         if self.active == Some(id) {
             self.active = self.variants.first().map(|v| v.id);
         }
@@ -208,6 +336,63 @@ impl VariantSet {
     /// The best win rate among the variants' latest runs.
     pub fn best(&self) -> Option<f64> {
         self.variants.iter().filter_map(|v| v.last.as_ref()).map(|r| r.win_rate).max_by(|a, b| a.total_cmp(b))
+    }
+}
+
+/// `text` with the name `names[k]` written as `new`, where it stands for that variant and is not
+/// part of a longer one of `names` ("Variant 1" in "Variant 12").
+fn rename_in(text: &str, names: &[String], k: usize, new: &str) -> String {
+    let mut by_length: Vec<usize> = (0..names.len()).filter(|&i| !names[i].is_empty()).collect();
+    by_length.sort_by_key(|&i| std::cmp::Reverse(names[i].len()));
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let boundary = !out.chars().last().is_some_and(char::is_alphanumeric);
+        let found = by_length.iter().copied().find(|&i| boundary && rest.strip_prefix(names[i].as_str()).is_some_and(|after| !after.starts_with(char::is_alphanumeric)));
+        let len = match found {
+            Some(i) => {
+                out += if i == k { new } else { &names[i] };
+                names[i].len()
+            }
+            None => {
+                out.push(c);
+                c.len_utf8()
+            }
+        };
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// A name a step's menu gives, as (what comes before the value, the value without its sign, what
+/// comes after it): "Tail Whip to -3 2" is ("Tail Whip to", 3, " 2"), "Tackle x4" ("Tackle x", 4, "").
+fn step_name(name: &str) -> Option<(&str, u32, &str)> {
+    let parse = |name: &'_ str| -> Option<(usize, u32)> {
+        let (stem, value) = name.rsplit_once(' ')?;
+        if let Some(n) = value.strip_prefix('x') {
+            return Some((stem.len() + 2, n.parse().ok()?));
+        }
+        stem.ends_with(" to").then_some(())?;
+        Some((stem.len(), value.trim_start_matches(['+', '-']).parse().ok()?))
+    };
+    if let Some((stem, value)) = parse(name) {
+        return Some((&name[..stem], value, ""));
+    }
+    let (first, n) = name.rsplit_once(' ')?;
+    n.parse::<u32>().ok()?;
+    let (stem, value) = parse(first)?;
+    Some((&name[..stem], value, &name[first.len()..]))
+}
+
+/// What to call variants made from a step, from the first's and the last's names: "Tail Whip to 0"
+/// and "Tail Whip to -6" are "Tail Whip, 0 to -6".
+pub fn batch_name(first: &str, last: &str) -> String {
+    match (first.rsplit_once(' '), last.rsplit_once(' ')) {
+        (Some((stem, a)), Some((other, b))) if stem == other && a != b => {
+            let a = if a == "-0" || a == "+0" { "0" } else { a };
+            format!("{}, {a} to {b}", stem.strip_suffix(" to").unwrap_or(stem))
+        }
+        _ => first.to_owned(),
     }
 }
 
@@ -231,6 +416,7 @@ fn file_for(state: &str) -> Option<PathBuf> {
 fn read(path: &Path) -> Option<VariantSet> {
     let mut set: VariantSet = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     set.file = path.to_owned();
+    set.find_batches();
     Some(set)
 }
 
@@ -272,7 +458,7 @@ pub fn load_for(state: &str) -> Option<VariantSet> {
 /// A new set for a save state, with nothing in it yet.
 pub fn new_for(state: &str) -> VariantSet {
     let state = state.trim();
-    VariantSet { state: state.to_owned(), state_hash: state_hash(state), source: source_of(state), file: file_for(state).unwrap_or_default(), ..Default::default() }
+    VariantSet { state: state.to_owned(), state_hash: state_hash(state), source: source_of(state), batches_found: true, file: file_for(state).unwrap_or_default(), ..Default::default() }
 }
 
 /// Keep a set whose file holds variants for another battle (the save state was overwritten with a
@@ -434,6 +620,53 @@ mod tests {
         // A variant that could not run is left out.
         let (w, _, _) = standings(&[("a", &a, 0.75), ("b", &b, 0.5), ("x", &[], 0.0)], Z_ROUNDS);
         assert_eq!(w, Some(0));
+    }
+
+    /// Variants from before batches were kept are grouped by the names a step's menu gave them,
+    /// once; a run of names of the user's own is left alone.
+    #[test]
+    fn old_variants_are_put_in_their_batches() {
+        let mut set = VariantSet::default();
+        set.add("Variant 1", String::new(), None, None);
+        for again in ["", " 2"] {
+            for n in 0..=6 {
+                set.add(&format!("Tail Whip to -{n}{again}"), String::new(), None, None);
+            }
+        }
+        for name in ["PidgeyTW", "Tackle x0", "Tackle x1", "Tackle x2", "Lv7 Abe", "Lv8 Abe", "Lv9 Abe", "lv78", "lv79", "Sub x1", "Sub x2"] {
+            set.add(name, String::new(), None, None);
+        }
+        set.find_batches();
+        let groups: Vec<(String, usize)> = set.groups().iter().map(|(b, vs)| (b.map(|b| b.name.clone()).unwrap_or_default(), vs.len())).collect();
+        let expected = [("Tackle, x0 to x2", 3), ("Tail Whip, 0 to -6", 7), ("Tail Whip, 0 to -6", 7), ("", 9)];
+        assert_eq!(groups, expected.map(|(n, c)| (n.to_owned(), c)));
+        // Only once: names given later are the user's own.
+        for n in 3..6 {
+            set.add(&format!("Growl x{n}"), String::new(), None, None);
+        }
+        set.find_batches();
+        assert_eq!(set.batches.len(), 3);
+        // A batch goes with its last variant.
+        let tackles: Vec<u64> = set.groups()[0].1.iter().map(|v| v.id).collect();
+        tackles.into_iter().for_each(|id| set.remove(id));
+        assert_eq!(set.batches.len(), 2);
+    }
+
+    #[test]
+    fn a_new_name_reaches_the_last_comparison() {
+        let mut set = VariantSet::default();
+        let a = set.add("Variant 1", String::new(), None, None);
+        let b = set.add("Variant 12", String::new(), None, None);
+        let row = |id, name: &str| CompareRow { id, name: name.into(), ..Default::default() };
+        set.comparison = Some(Comparison { rows: vec![row(a, "Variant 1"), row(b, "Variant 12")], verdict: "Variant 12 leads, but Variant 1 could be as good.".into(), ..Default::default() });
+        set.rename(a, " Growl first ");
+        let c = set.comparison.as_ref().unwrap();
+        assert_eq!((c.rows[0].name.as_str(), c.verdict.as_str()), ("Growl first", "Variant 12 leads, but Growl first could be as good."));
+        // A name already taken gets a number; an empty one changes nothing.
+        set.rename(b, "growl first");
+        assert_eq!(set.get(b).unwrap().name, "growl first 2");
+        set.rename(b, "  ");
+        assert_eq!(set.get(b).unwrap().name, "growl first 2");
     }
 
     #[test]

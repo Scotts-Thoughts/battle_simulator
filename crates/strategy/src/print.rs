@@ -58,10 +58,12 @@ impl Flag {
             Flag::Ingrain => "ingrain",
             Flag::Taunted => "taunted",
             Flag::Bound => "bound",
+            Flag::Charging => "charging",
+            Flag::SemiInvulnerable => "semi_invulnerable",
         }
     }
 
-    pub const ALL: [Flag; 34] = [
+    pub const ALL: [Flag; 36] = [
         Flag::Reflect,
         Flag::LightScreen,
         Flag::Safeguard,
@@ -96,6 +98,8 @@ impl Flag {
         Flag::Ingrain,
         Flag::Taunted,
         Flag::Bound,
+        Flag::Charging,
+        Flag::SemiInvulnerable,
     ];
 }
 
@@ -203,8 +207,9 @@ impl Display for Step {
             Repeat::Times(n) => write!(f, "{m} x{n}"),
             Repeat::Until(e) => write!(f, "{m} until {e}"),
             Repeat::UntilKo => write!(f, "{m} until KO"),
-            Repeat::ToStage(None, n) => write!(f, "{m} to {n:+}"),
-            Repeat::ToStage(Some(s), n) => write!(f, "{m} to {} {n:+}", s.name()),
+            Repeat::ToStage(_, None, n) => write!(f, "{m} to {n:+}"),
+            Repeat::ToStage(Who::Me, Some(s), n) => write!(f, "{m} to {} {n:+}", s.name()),
+            Repeat::ToStage(Who::Foe, Some(s), n) => write!(f, "{m} to foe.{} {n:+}", s.name()),
         }?;
         if self.retrap {
             write!(f, " retrap")?;

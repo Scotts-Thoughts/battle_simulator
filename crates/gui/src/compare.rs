@@ -1,7 +1,7 @@
 //! Comparing a battle's variants (4 Test): each one plays the same battles (the same seed, so run
-//! `i` of every variant starts from the same random numbers), in rounds, one variant after another,
-//! so they keep level. It stops after a set number of battles each, or once the best is better
-//! than every other beyond chance (with a cap). Each variant's battles are kept as a result under
+//! `i` of every variant starts from the same random numbers). For a set number of battles each, a
+//! variant plays all of its battles, then the next does. Until a clear winner, they play in rounds,
+//! so they keep level, and stop once the best is better than every other beyond chance (with a cap). Each variant's battles are kept as a result under
 //! History, like a run.
 //!
 //! Testing across levels (also 4 Test) runs on the same machinery: one strategy, with your Pokémon
@@ -11,6 +11,8 @@
 //! [`VS`] up, every level of both on the same battles, so each level is a fair head-to-head.
 //! So does testing across EVs: one strategy, with one of your Pokémon's EVs (stat experience in
 //! Generations 1 and 2) at each value of a range.
+//! So does testing across PP: one strategy, with one of your Pokémon's moves starting the battle at
+//! each PP of a range (how soon it runs out, and comes to Struggle).
 //! So does testing a route: each battle of a replay that is in an XP router route, with your Pokémon
 //! as the route has it there and the battle's own strategy (or one from the route's plan).
 
@@ -62,22 +64,50 @@ pub enum Kind {
     Levels,
     /// One strategy with one stat's EVs at each value of a range (each entry's id is the value).
     Evs,
+    /// One strategy with one move's starting PP at each value of a range (each entry's id is the
+    /// PP).
+    Pps,
     /// Every battle of a replay that is in a route, with your Pokémon as the route has it there
     /// (each entry's id is its battle's index in the route).
     Route,
+}
+
+impl Kind {
+    /// One strategy at each value of a range: every value plays all its battles in one pass.
+    fn is_range(self) -> bool {
+        matches!(self, Kind::Levels | Kind::Evs | Kind::Pps)
+    }
 }
 
 /// A test of two setups across levels: the second setup's entries are numbered from here (its
 /// level plus `VS`), the first's by their level.
 pub const VS: u64 = 1_000;
 
-/// Battles per variant per round: small enough that a clear winner stops it early, large enough
+/// A test across a range keeps the turn-by-turn log of this many battles at each value; the rest
+/// keep everything else (who won, how, how long, Struggle). With every log, 31 PP values of 100,000
+/// battles were 41 GB and took nearly four minutes to save. Any battle can still be watched: that plays it
+/// again.
+pub const LOGGED: u64 = 1_000;
+
+/// The same for the battles of a comparison or a route, which keep more of them: 7 variants of
+/// 100,000 battles with every log are about 3 GB on disk, and more in memory while they run.
+pub const LOGGED_VARIANT: u64 = 10_000;
+
+/// Battles per variant in the first round, until a clear winner: small enough that a clear winner stops it early, large enough
 /// that the threads stay busy.
 pub fn round_size(threads: usize) -> u64 {
     (threads as u64 * 25).clamp(100, 500)
 }
 
-/// Results saved at once, at most. Saving a level of 10,000 battles is 51 MB of JSON (60 ms to
+/// Battles per variant in the next round, after `done` each: a quarter as many again, once that is
+/// more than the first round. A round costs its setup, and the threads waiting for its slowest
+/// battle. Measured on Crystal, 14 threads: 100,000 native battles took 9.3 s in rounds of 350 and
+/// 0.9 s in one pass; with 1 battle in 200 handed to the emulator, 5,000 took 10 s and 1.4 s.
+fn next_round(first: u64, done: u64) -> u64 {
+    first.max(done / 4)
+}
+
+/// Results saved at once, at most. Measured with every turn log and indented: saving a level of 10,000 battles is 51 MB of JSON (60 ms to
 /// write out, 25 ms to disk); 8 levels took 0.68 s one after another, 0.30 s on 4 threads and
 /// 0.22 s on 8 (each thread holds one result's JSON while it writes).
 const SAVE_THREADS: usize = 8;
@@ -127,9 +157,9 @@ pub struct CompareJob {
     /// The save state whose variants these are.
     pub state: String,
     pub kind: Kind,
-    /// A test across levels or EVs: the strategy (variant) being tested.
+    /// A test across levels, EVs or PP: the strategy (variant) being tested.
     pub subject: String,
-    /// A test across EVs: the stat ("Atk").
+    /// A test across EVs: the stat ("Atk"). Across PP: the move ("Harden").
     pub stat: String,
     /// A test of two setups across levels: the second setup (variant) being tested.
     pub versus: String,
@@ -296,20 +326,24 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         Kind::Variants if runnable < 2 => anyhow::bail!("{} of the variants can run; a comparison needs two", if runnable == 0 { "none" } else { "only one" }),
         Kind::Levels if runnable == 0 => anyhow::bail!("none of the levels can run"),
         Kind::Evs if runnable == 0 => anyhow::bail!("none of the EV values can run"),
+        Kind::Pps if runnable == 0 => anyhow::bail!("none of the PP values can run"),
         Kind::Route if runnable == 0 => anyhow::bail!("none of the battles can run"),
         _ => {}
     }
     let spec0 = &entries[0].spec;
     let most = until.most();
-    // A levels (or EVs) test never stops early, so each level runs all its battles in one pass.
-    let round = if matches!(kind, Kind::Levels | Kind::Evs) { most } else { round_size(spec0.threads.max(1)) };
+    // Only a comparison until a clear winner looks at the numbers on the way: the rest run all of
+    // an entry's battles in one pass.
+    let in_rounds = kind == Kind::Variants && matches!(until, Until::Clear { .. });
+    let first_round = round_size(spec0.threads.max(1));
+    let keep_logs = if kind.is_range() { LOGGED } else { LOGGED_VARIANT };
     let mut records: Vec<Vec<RunRecord>> = vec![Vec::new(); entries.len()];
     let mut done_each = 0u64;
     let mut rounds = 0u32;
     let mut clear_early = false;
     'rounds: while done_each < most {
         rounds += 1;
-        let batch = round.min(most - done_each);
+        let batch = if in_rounds { next_round(first_round, done_each).min(most - done_each) } else { most };
         live.lock().unwrap().phase = if rounds == 1 && batch == most { "Running".into() } else { format!("Round {rounds}") };
         for (i, r) in ready.iter().enumerate() {
             let Some(r) = r else { continue };
@@ -317,27 +351,34 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
                 break 'rounds;
             }
             let spec = &r.spec;
-            let driver = Driver {
-                game: &r.game,
-                strategy: &r.strategy,
-                snapshot: &r.prepared.snapshot,
-                machine: r.prepared.machine,
-                config: spec.run_config(&r.game),
-                master_seed: spec.seed,
-            };
-            let runner = Runner { driver: &driver, threads: spec.threads.max(1), stop: StopRule { max_runs: batch, until_ci: None, first: done_each } };
-            let before = {
-                let row = &live.lock().unwrap().rows[i];
-                (row.done, row.wins, row.decided)
-            };
-            let got = runner.run(cancel, &|p: &Progress| {
-                let row = &mut live.lock().unwrap().rows[i];
-                (row.done, row.wins, row.decided) = (before.0 + p.done, before.1 + p.wins, before.2 + p.decided);
-            });
-            records[i].extend(got);
+            // (first battle, how many, with their turn logs)
+            let logged = keep_logs.saturating_sub(done_each).min(batch);
+            for (first, n, keep_log) in [(done_each, logged, true), (done_each + logged, batch - logged, false)] {
+                if n == 0 || cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let driver = Driver {
+                    game: &r.game,
+                    strategy: &r.strategy,
+                    snapshot: &r.prepared.snapshot,
+                    machine: r.prepared.machine,
+                    config: sim::RunConfig { keep_log, ..spec.run_config(&r.game) },
+                    master_seed: spec.seed,
+                };
+                let runner = Runner { driver: &driver, threads: spec.threads.max(1), stop: StopRule { max_runs: n, until_ci: None, first } };
+                let before = {
+                    let row = &live.lock().unwrap().rows[i];
+                    (row.done, row.wins, row.decided)
+                };
+                let got = runner.run(cancel, &|p: &Progress| {
+                    let row = &mut live.lock().unwrap().rows[i];
+                    (row.done, row.wins, row.decided) = (before.0 + p.done, before.1 + p.wins, before.2 + p.decided);
+                });
+                records[i].extend(got);
+            }
         }
         done_each += batch;
-        if let (Until::Clear { .. }, Kind::Variants) = (until, kind) {
+        if in_rounds {
             let table = table(&entries, &records);
             let (winner, _, _) = variants::standings(&table, variants::Z_ROUNDS);
             if winner.is_some() {
@@ -349,11 +390,11 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     let stopped = cancel.load(Ordering::Relaxed);
     live.lock().unwrap().phase = "Saving the results".into();
 
-    // Each variant's battles as a result, like a run, several saved at once: a test across levels
-    // writes ~50 MB of battles a level, and 21 levels one after another took 2 s.
+    // Each variant's battles as a result, like a run, several saved at once.
     let source = match kind {
         Kind::Levels => "levels",
         Kind::Evs => "evs",
+        Kind::Pps => "pps",
         Kind::Route => "route",
         Kind::Variants => "compare",
     };
@@ -362,8 +403,8 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
     let saved = at_once(0..entries.len(), spec0.threads.min(SAVE_THREADS), &AtomicBool::new(false), |i| {
         let (Some(r), false) = (&ready[i], records[i].is_empty()) else { return None };
         let mut spec = r.spec.clone();
-        if matches!(kind, Kind::Levels | Kind::Evs) {
-            // "Variant 1 · Level 45" (or "Variant 1 · 252 Atk EVs") under History; two setups'
+        if kind.is_range() {
+            // "Variant 1 · Level 45" (or "Variant 1 · 252 Atk EVs", "Variant 1 · 12 Harden PP") under History; two setups'
             // entries are named that way already.
             spec.name = if entries[i].name.starts_with(&format!("{} · ", spec.name)) { entries[i].name.clone() } else { format!("{} · {}", spec.name, entries[i].name) };
         }
@@ -414,10 +455,11 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         let (a, b) = levels_versus(&entries, &records, rows, until, stopped);
         return Ok(Finished { comparison: a, results: Vec::new(), versus: Some(b) });
     }
-    if matches!(kind, Kind::Levels | Kind::Evs) {
-        // A row by its id: "level 45", or by its name: "252 Atk EVs".
+    if kind.is_range() {
+        // A row by its id: "level 45", or by its name: "252 Atk EVs", "12 Harden PP".
         let at = |id: u64| if kind == Kind::Levels { format!("level {id}") } else { entries.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| id.to_string()) };
-        let verdict = levels_verdict(&rows, best.map(|b| entries[b].id), at);
+        let best = best.map(|b| entries[b].id);
+        let verdict = if kind == Kind::Pps { pps_verdict(&rows, best, at) } else { levels_verdict(&rows, best, at) };
         let verdict = if stopped { format!("Stopped early. {verdict}") } else { verdict };
         let first = entries.first().map(|e| e.id).unwrap_or(0);
         let last = entries.last().map(|e| e.id).unwrap_or(0);
@@ -426,7 +468,15 @@ fn work(kind: Kind, entries: Vec<Entry>, until: Until, game: Option<Arc<Game>>, 
         let comparison = Comparison { finished: crate::issues::now(), settings, rows, winner: None, verdict, ..Default::default() };
         return Ok(Finished { comparison, results: Vec::new(), versus: None });
     }
+    // Stopped before some of them had a battle: nothing is the best of them all yet.
+    let unplayed: Vec<&str> = (0..entries.len()).filter(|&i| ready[i].is_some() && records[i].is_empty()).map(|i| entries[i].name.as_str()).collect();
+    let winner = winner.filter(|_| unplayed.is_empty());
     let verdict = match (winner, best) {
+        (_, Some(b)) if !unplayed.is_empty() => {
+            let played = records.iter().filter(|r| !r.is_empty()).count();
+            let so_far = if played > 1 { format!("{} leads those that have", name(b)) } else { format!("only {} has", name(b)) };
+            format!("{} had no battles yet; {so_far}.", unplayed.join(", "))
+        }
         (Some(w), _) if clear_early => format!("{} is the best: clearly better than every other variant (99%), after {} battles each.", name(w), library::group(each)),
         (Some(w), _) => format!("{} is the best: clearly better than every other variant ({}%).", name(w), if z == variants::Z_ROUNDS { 99 } else { 95 }),
         (None, Some(b)) => {
@@ -568,6 +618,28 @@ fn levels_verdict(rows: &[CompareRow], best: Option<u64>, at: impl Fn(u64) -> St
     line + "."
 }
 
+/// One line on a test across PP, as [`levels_verdict`]. More PP is not always better (fewer bring
+/// Struggle sooner), so it gives the whole stretch around the best that is within chance of it.
+fn pps_verdict(rows: &[CompareRow], best: Option<u64>, at: impl Fn(u64) -> String) -> String {
+    let ran: Vec<(&CompareRow, &VariantResult)> = rows.iter().filter_map(|r| r.result.as_ref().map(|x| (r, x))).collect();
+    let Some(b) = best.and_then(|best| ran.iter().position(|(r, _)| r.id == best)) else { return "Nothing to compare.".into() };
+    let last = ran.len() - 1;
+    let rate = |i: usize| format!("{:.1}%", ran[i].1.win_rate * 100.0);
+    let place = |i: usize| at(ran[i].0.id);
+    if last == 0 {
+        return format!("{} at {}.", rate(0), place(0));
+    }
+    let close = |i: usize| i == b || ran[i].0.vs_best.contains("within chance");
+    let from = (0..=b).rev().take_while(|&i| close(i)).last().unwrap_or(b);
+    let to = (b..=last).take_while(|&i| close(i)).last().unwrap_or(b);
+    let ends = format!("{} at {}, {} at {}.", rate(0), place(0), rate(last), place(last));
+    if (from, to) == (0, last) {
+        return format!("{ends} The PP make no difference beyond chance.");
+    }
+    let near = if from < to { format!("; {} to {} PP are within chance of it", ran[from].0.id, ran[to].0.id) } else { String::new() };
+    format!("{ends} Best: {} ({}){near}.", place(b), rate(b))
+}
+
 /// One line on a route test: how many battles were won almost always, and the hardest ones.
 fn route_verdict(rows: &[CompareRow]) -> String {
     let ran: Vec<(&CompareRow, &VariantResult)> = rows.iter().filter_map(|r| r.result.as_ref().map(|x| (r, x))).collect();
@@ -600,4 +672,23 @@ fn table<'a>(entries: &'a [Entry], records: &'a [Vec<RunRecord>]) -> Vec<(&'a st
             (e.name.as_str(), r.as_slice(), if decided == 0 { 0.0 } else { wins as f64 / decided as f64 })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+
+    /// Rounds start small (a clear winner stops early) and grow, so a long comparison is few rounds.
+    #[test]
+    fn rounds_grow() {
+        let (mut done, mut rounds) = (0, Vec::new());
+        while done < 100_000 {
+            let n = next_round(350, done).min(100_000 - done);
+            rounds.push(n);
+            done += n;
+        }
+        assert_eq!(rounds[..4], [350, 350, 350, 350]);
+        assert_eq!(done, 100_000);
+        assert!(rounds.len() < 30, "{} rounds", rounds.len());
+    }
 }

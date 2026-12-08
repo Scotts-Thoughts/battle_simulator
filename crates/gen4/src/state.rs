@@ -166,6 +166,8 @@ pub struct Snapshot {
     pub protecting: [bool; 2],
     /// The last move each battler used.
     pub prev_moves: [u16; 2],
+    /// The move each battler is locked into (only meaningful while it is locked in).
+    pub locked_moves: [u32; 2],
     /// The enemy battler's party slot.
     pub foe_slot: u8,
     /// What the game has worked out for the attack in progress.
@@ -193,6 +195,7 @@ impl Snapshot {
             roosting: [turn(0) & (1 << 6) != 0, turn(1) & (1 << 6) != 0],
             protecting: [turn(0) & (1 << 2) != 0, turn(1) & (1 << 2) != 0],
             prev_moves: [mem.read_u16(c + CTX_MOVE_PREV_BY_BATTLER), mem.read_u16(c + CTX_MOVE_PREV_BY_BATTLER + 2)],
+            locked_moves: [mem.read_u32(c + CTX_MOVE_LOCKED_INTO), mem.read_u32(c + CTX_MOVE_LOCKED_INTO + 4)],
             foe_slot: mem.read_u8(c + CTX_SELECTED_PARTY_SLOT + 1),
             attacker: mem.read_u32(c + CTX_ATTACKER),
             move_cur: mem.read_u32(c + CTX_MOVE_CUR) as u16,

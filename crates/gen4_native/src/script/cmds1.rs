@@ -145,13 +145,13 @@ fn arm_lsr(x: u32, n: i32) -> u32 {
 }
 
 impl<'e> Battle<'e> {
-    /// C's `int / int`.
+    /// C's `int / int`. A zero divisor gives the dividend: the games' `_s32_div_f` (the same code in
+    /// Platinum, HeartGold and SoulSilver) skips the division and returns `r0` as it was. Seen in
+    /// `BtlCmd_CalcExpGain`, when the knockout also felled every Pokémon that would gain experience
+    /// (recoil).
     fn c_div(&self, a: i32, b: i32) -> i32 {
         if b == 0 {
-            self.unsupported(format!(
-                "a battle script division by zero (script {}/{} at {})",
-                self.ctx.script_narc, self.ctx.script_file, self.ctx.script_cursor
-            ));
+            return a;
         }
         a.wrapping_div(b)
     }

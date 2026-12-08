@@ -43,6 +43,8 @@ pub struct Prefs {
     /// The stat tested across EVs (0-5: HP, Atk, Def, Spe, SpA, SpD; 4 is Special in
     /// Generations 1 and 2).
     pub ev_stat: u8,
+    /// Battles at each PP value, testing across PP.
+    pub pps_runs: u64,
     /// Graphics: win rate axes always 0-100% (else zoomed to the data).
     pub graphics_full_axis: bool,
     /// The XP router route last opened (reopened on launch).
@@ -89,6 +91,7 @@ impl Default for Prefs {
             levels_target: 50,
             evs_runs: 500,
             ev_stat: 1,
+            pps_runs: 500,
             graphics_full_axis: false,
             route: String::new(),
             replay: None,
@@ -150,6 +153,7 @@ impl Prefs {
                 "levels_runs" => p.levels_runs = v.parse().unwrap_or(p.levels_runs),
                 "evs_runs" => p.evs_runs = v.parse().unwrap_or(p.evs_runs),
                 "ev_stat" => p.ev_stat = v.parse::<u8>().map(|t| t.min(5)).unwrap_or(p.ev_stat),
+                "pps_runs" => p.pps_runs = v.parse().unwrap_or(p.pps_runs),
                 "graphics_full_axis" => p.graphics_full_axis = v == "1",
                 "levels_target" => p.levels_target = v.parse::<u8>().map(|t| t.clamp(1, 100)).unwrap_or(p.levels_target),
                 "route" => p.route = v.into(),
@@ -187,7 +191,7 @@ impl Prefs {
     fn text(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nlevels_target={}\ngraphics_full_axis={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\nevs_runs={}\nev_stat={}\n{}",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nlevels_target={}\ngraphics_full_axis={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\nevs_runs={}\nev_stat={}\npps_runs={}\n{}",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -219,6 +223,7 @@ impl Prefs {
             self.graphics_dir,
             self.evs_runs,
             self.ev_stat,
+            self.pps_runs,
             self.replay.as_ref().map(|r| format!("replay={r}\n")).unwrap_or_default()
         )
     }

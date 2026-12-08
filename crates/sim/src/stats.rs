@@ -244,9 +244,11 @@ pub fn pick_examples(game: &Game, records: &[RunRecord]) -> Vec<Example> {
 
     // A loss and a win where my mon picked up a status.
     let of = |n: usize, all: usize, one: &str, many: &str| format!("{n} of {all} {}", if all == 1 { one } else { many });
+    // Out of the runs that kept their turn log: the others can't say.
+    let logged = |runs: &[&RunRecord]| runs.iter().filter(|r| !r.log.is_empty()).count();
     if let Some((r, turn, status, n)) = pick_status_run(&losses) {
         out.push(Example {
-            label: format!("Loss while {} (from turn {turn}); {} picked up a status", status_word(&status), of(n, losses.len(), "loss", "losses")),
+            label: format!("Loss while {} (from turn {turn}); {} picked up a status", status_word(&status), of(n, logged(&losses), "loss", "losses")),
             kind: ExampleKind::StatusLoss { status },
             run: r.run,
             key_turn: turn,
@@ -254,7 +256,7 @@ pub fn pick_examples(game: &Game, records: &[RunRecord]) -> Vec<Example> {
     }
     if let Some((r, turn, status, n)) = pick_status_run(&wins) {
         out.push(Example {
-            label: format!("Win while {} (from turn {turn}, {}/{} HP left); {} picked up a status", status_word(&status), r.my_hp, r.my_max_hp, of(n, wins.len(), "win", "wins")),
+            label: format!("Win while {} (from turn {turn}, {}/{} HP left); {} picked up a status", status_word(&status), r.my_hp, r.my_max_hp, of(n, logged(&wins), "win", "wins")),
             kind: ExampleKind::StatusWin { status },
             run: r.run,
             key_turn: turn,

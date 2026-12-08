@@ -311,23 +311,31 @@ fn parse_repeat(text: &str, n: usize) -> Result<Step, ParseError> {
         };
         return step_moves(name, repeat, n);
     }
-    // `Move to +N` / `Move to atk +N`
+    // `Move to +N` / `Move to atk +N` / `Move to foe.acc -N`
     if let Some(pos) = find_word(&lower, "to") {
         let name = text[..pos].trim();
         let target: Vec<&str> = lower[pos + 2..].split_whitespace().collect();
-        let (stat, num) = match target.as_slice() {
-            [num] => (None, *num),
-            [stat, num] => match Stat::parse(stat) {
-                Some(s) => (Some(s), *num),
-                None => return err(n, format!("`{stat}` is not a stat (atk, def, spe, spa, spd, acc, eva)")),
-            },
-            _ => return err(n, "write `Move to +N` or `Move to atk +N`"),
+        let (who, stat, num) = match target.as_slice() {
+            // Without a stat: the one of mine the move raises, or the enemy's it lowers.
+            [num] => (if num.starts_with('-') { Who::Foe } else { Who::Me }, None, *num),
+            [stat, num] => {
+                let (who, name) = match stat.split_once('.') {
+                    Some(("my", s)) => (Who::Me, s),
+                    Some(("foe", s)) => (Who::Foe, s),
+                    _ => (Who::Me, *stat),
+                };
+                match Stat::parse(name) {
+                    Some(s) => (who, Some(s), *num),
+                    None => return err(n, format!("`{stat}` is not a stat (atk, def, spe, spa, spd, acc, eva; `foe.acc` for the enemy's)")),
+                }
+            }
+            _ => return err(n, "write `Move to +N`, `Move to atk +N` or `Move to foe.acc -N`"),
         };
         let Some(stage) = parse_stage(num) else { return err(n, format!("`{num}` is not a stat stage (-6 to +6)")) };
         if name.is_empty() {
             return err(n, "write `Move to +N`");
         }
-        return step_moves(name, Repeat::ToStage(stat, stage), n);
+        return step_moves(name, Repeat::ToStage(who, stat, stage), n);
     }
     // `Move xN`
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -858,7 +866,7 @@ Blastoise: Return
         assert_eq!(names(&steps[0]), ["Curse", "Protect"]);
         assert_eq!(steps[0].repeat, Repeat::Until(Expr::WeatherIs(WeatherKind::None)));
         assert_eq!(names(&steps[1]), ["Swords Dance", "Protect"]);
-        assert_eq!(steps[1].repeat, Repeat::ToStage(None, 6));
+        assert_eq!(steps[1].repeat, Repeat::ToStage(Who::Me, None, 6));
         assert!(steps[2].alternate.is_empty());
         assert!(parse("Onix: Wrap / Protect retrap").is_err());
         assert!(parse("Onix: Curse / x2").is_err());
@@ -882,7 +890,7 @@ Blastoise: Return
                 Box::new(Expr::Used(Who::Foe, MoveRef::new("Charm")))
             )
         );
-        assert_eq!(pika.steps[1].repeat, Repeat::ToStage(None, 2));
+        assert_eq!(pika.steps[1].repeat, Repeat::ToStage(Who::Me, None, 2));
         let snorlax = &s.sections[2];
         assert_eq!(
             snorlax.interrupts[0].cond,
@@ -995,7 +1003,17 @@ Blastoise: Return
     #[test]
     fn stat_named_to() {
         let s = parse("Snorlax: Swords Dance to atk +6, Return").unwrap();
-        assert_eq!(s.sections[0].steps[0].repeat, Repeat::ToStage(Some(Stat::Atk), 6));
+        assert_eq!(s.sections[0].steps[0].repeat, Repeat::ToStage(Who::Me, Some(Stat::Atk), 6));
+        let repeat = |t: &str| parse(&format!("default: {t}")).map(|s| (s.sections[0].steps[0].repeat.clone(), s.sections[0].steps[0].to_string()));
+        for (text, want, printed) in [
+            ("Mud-Slap to foe.acc -6", Repeat::ToStage(Who::Foe, Some(Stat::Acc), -6), "Mud-Slap to foe.acc -6"),
+            ("Mud-Slap to -6", Repeat::ToStage(Who::Foe, None, -6), "Mud-Slap to -6"),
+            ("Curse to my.atk +2", Repeat::ToStage(Who::Me, Some(Stat::Atk), 2), "Curse to atk +2"),
+            ("Curse to spe -1", Repeat::ToStage(Who::Me, Some(Stat::Spe), -1), "Curse to spe -1"),
+        ] {
+            assert_eq!(repeat(text).unwrap(), (want, printed.to_string()));
+        }
+        assert!(repeat("Mud-Slap to foe.hp -6").is_err());
         assert_eq!(s.sections[0].steps[0].action.name, "Swords Dance");
     }
 
@@ -1004,6 +1022,8 @@ Blastoise: Return
         assert_eq!(parse_expr("foe.stealth_rock", 1).unwrap(), Expr::Flag(Who::Foe, Flag::StealthRock));
         assert_eq!(parse_expr("my.taunted", 1).unwrap(), Expr::Flag(Who::Me, Flag::Taunted));
         assert_eq!(parse_expr("weather == fog", 1).unwrap(), Expr::WeatherIs(WeatherKind::Fog));
+        assert_eq!(parse_expr("foe.charging", 1).unwrap(), Expr::Flag(Who::Foe, Flag::Charging));
+        assert_eq!(parse_expr("foe.invulnerable", 1).unwrap(), Expr::Flag(Who::Foe, Flag::SemiInvulnerable));
         // Every flag prints back to a name that parses to it.
         for f in Flag::ALL {
             assert_eq!(Flag::parse(f.name()), Some(f), "{f:?}");

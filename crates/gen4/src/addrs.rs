@@ -65,6 +65,9 @@ pub const CTX_MON_SPEED_VALUES: u32 = 0x21F0;
 pub const CTX_BATTLE_MONS: u32 = 0x2D40;
 pub const BATTLE_MON_SIZE: u32 = 0xC0;
 pub const CTX_MOVE_CUR: u32 = 0x3044;
+/// `moveLockedInto[4]` (u32 each): the move a battler is locked into (two-turn moves, rampages,
+/// Uproar, Rollout, ...), while `VOLATILE_CONDITION_MOVE_LOCKED` holds.
+pub const CTX_MOVE_LOCKED_INTO: u32 = 0x304C;
 pub const CTX_MOVE_PREV_BY_BATTLER: u32 = 0x307C;
 pub const CTX_MOVE_SELECTED: u32 = 0x30B4;
 pub const CTX_MOVE_SLOT: u32 = 0x30BC;

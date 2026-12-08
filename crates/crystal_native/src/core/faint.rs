@@ -695,6 +695,54 @@ impl Battle<'_> {
         self.r16(self.party_loc(r.wPartyMon1, MON_HP, self.r(r.wCurPartyMon))) != 0
     }
 
+    // --- the player's next Pokémon -------------------------------------------------------------
+
+    /// `SwitchPlayerMon`: party mon `wCurPartyMon` comes in for the player's Pokémon (Roar and
+    /// Whirlwind; the player never switches by choice here).
+    pub(crate) fn switch_player_mon(&mut self) {
+        let r = &self.e.ram;
+        let (last, next) = (self.r(r.wCurBattleMon), self.r(r.wCurPartyMon));
+        self.w(r.wLastPlayerMon, last);
+        self.w(r.wCurBattleMon, next);
+        self.add_battle_participant();
+        self.init_battle_mon();
+        self.reset_player_stat_levels();
+        self.new_battle_mon_status();
+        self.break_attraction();
+        self.send_out_player_mon();
+    }
+
+    /// `SendOutPlayerMon`: the picture, the animation, the cry and the HUD, for the state they
+    /// leave (it is the player's turn after).
+    fn send_out_player_mon(&mut self) {
+        let r = &self.e.ram;
+        let f = &self.e.faint;
+        self.get_unown_letter(r.wBattleMonDVs);
+        for a in [
+            r.wCurMoveNum,
+            r.wTypeModifier,
+            r.wPlayerMoveStruct + MOVE_ANIM as u16,
+            r.wLastPlayerCounterMove,
+            r.wLastEnemyCounterMove,
+            r.wLastPlayerMove,
+        ] {
+            self.w(a, 0);
+        }
+        // CheckAmuletCoin
+        let item = self.r(r.wBattleMonItem);
+        if self.item_held_effect(item).0 == HELD_AMULET_COIN {
+            self.w(f.wAmuletCoin.addr, 1);
+        }
+        self.w(r.wEnemyWrapCount, 0);
+        self.set_player_turn();
+        self.w(r.wNumHits, 0);
+        // The send-out animation, and its shiny version with wBattleAnimParam 1.
+        let shiny = self.check_shininess(self.get_party_mon_dvs());
+        self.w(r.wBattleAnimParam, shiny as u8);
+        self.update_player_hud_state();
+        self.emit(Event::Changed);
+    }
+
     // --- battle mon structs --------------------------------------------------------------------
 
     /// `InitBattleMon`: party mon `wCurPartyMon` into `wBattleMon`.

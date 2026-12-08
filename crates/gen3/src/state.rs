@@ -153,6 +153,9 @@ pub struct Battler {
     pub protected: bool,
     pub helping_hand: bool,
     pub last_move: u16,
+    /// `gLockedMoves`: the move the battler is locked into (two-turn moves, rampages, Uproar,
+    /// Bide, Rollout), while `STATUS2_MULTIPLETURNS` holds.
+    pub locked_move: u16,
     pub flash_fire: bool,
     /// Party slot of this battler.
     pub party_index: u8,
@@ -215,6 +218,7 @@ fn read_battler(mem: &impl GbaMem, a: &Addrs, i: u32) -> Battler {
         protected: protect & 1 != 0,
         helping_hand: protect & (1 << 3) != 0,
         last_move: if last == 0xffff { 0 } else { last },
+        locked_move: mem.read_u16(a.gLockedMoves + i * 2),
         flash_fire,
         party_index: mem.read_u16(a.gBattlerPartyIndexes + i * 2) as u8,
     }

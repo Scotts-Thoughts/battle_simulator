@@ -382,6 +382,19 @@ pub fn editor(ui: &mut egui::Ui, game: &Game, original: &MonConfig, cfg: &mut Mo
                 recompute = true;
             }
             out.changed |= exp_editor(ui, game, original, cfg);
+            // Generation 2 keeps no gender: the game works it out from the Attack DV each time.
+            if let Some(g) = game.backend.gender(cfg) {
+                ui.add_space(8.0);
+                theme::caption(ui, "Gender");
+                let changed = game.backend.gender(original).is_some_and(|o| o != g);
+                let color = if changed { theme::accent() } else { theme::MUTED };
+                let tip = if dvs {
+                    "From the Attack DV and the species' gender ratio, as the game works it out (female at an Attack DV of 1 or less for 87.5% male species, 3 or less for 75%, 7 or less for 50%, 11 or less for 25%). Change the Attack DV to change it"
+                } else {
+                    "As the game works it out"
+                };
+                ui.label(egui::RichText::new(format!("{} {}", g.symbol(), g.name())).size(12.5).color(color)).on_hover_text(tip);
+            }
             if rules.items {
                 ui.add_space(8.0);
                 theme::caption(ui, "Item");

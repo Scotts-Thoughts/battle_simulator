@@ -227,6 +227,9 @@ impl Gen2 {
             (Flag::Trapped, s.has(substatus::CANT_RUN)),
             // Held by the other side's Wrap, Bind, Fire Spin, Clamp or Whirlpool.
             (Flag::Bound, s.wrap_count != 0),
+            // The first turn of Solar Beam, Razor Wind, Skull Bash, Sky Attack, Fly or Dig.
+            (Flag::Charging, s.has(substatus::CHARGED)),
+            (Flag::SemiInvulnerable, s.has(substatus::FLYING) || s.has(substatus::UNDERGROUND)),
         ];
         for (f, on) in flags {
             out.set(f, on);
@@ -444,6 +447,7 @@ impl Backend for Gen2 {
         };
         FrameInfo {
             turn_counter,
+            my_slot: r(a.wCurBattleMon),
             my_hp: v.read_u16_be(a.wBattleMon.bank, a.wBattleMon.addr + 16),
             foe_hp: v.read_u16_be(a.wEnemyMon.bank, a.wEnemyMon.addr + 16),
             foe_slot: r(a.wCurOTMon),
@@ -549,6 +553,20 @@ impl Backend for Gen2 {
             14 | 54 => Stat::Spd,
             15 | 55 => Stat::Acc,
             16 | 56 => Stat::Eva,
+            _ => return None,
+        })
+    }
+
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat> {
+        // Down 1, down 2, and down when an attack hits.
+        Some(match self.data.moves.get(move_id as usize)?.effect {
+            18 | 58 | 68 => Stat::Atk,
+            19 | 59 | 69 => Stat::Def,
+            20 | 60 | 70 => Stat::Spe,
+            21 | 61 | 71 => Stat::Spa,
+            22 | 62 | 72 => Stat::Spd,
+            23 | 63 | 73 => Stat::Acc,
+            24 | 64 | 74 => Stat::Eva,
             _ => return None,
         })
     }
@@ -730,6 +748,11 @@ impl Backend for Gen2 {
         let Some(base) = self.data.species.get(cfg.species as usize) else { return cfg.stats };
         let s = |k: usize, iv: usize| crystal::fixture::calc_stat(base.stats[k], cfg.ivs[iv], cfg.evs[iv], cfg.level, k == 0);
         [s(0, 0), s(1, 1), s(2, 2), s(3, 3), s(4, 4), s(5, 4)]
+    }
+
+    fn gender(&self, cfg: &MonConfig) -> Option<crate::edit::Gender> {
+        let base = self.data.species.get(cfg.species as usize).filter(|_| cfg.species != 0)?;
+        Some(crate::edit::gen2_gender(base.gender_ratio, cfg.ivs[1], cfg.ivs[3]))
     }
 
     fn exp_at_level(&self, species: u16, _form: u8, level: u8) -> Option<u32> {

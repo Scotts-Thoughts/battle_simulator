@@ -186,6 +186,9 @@ impl Gen3 {
             // Held by the other side's Wrap, Bind, Fire Spin, Clamp, Whirlpool or Sand Tomb.
             (Flag::Trapped, m.status2 & status2::WRAPPED != 0),
             (Flag::Bound, m.status2 & status2::WRAPPED != 0),
+            // Locked into the second turn of a two-turn move (`MOVE_EFFECT_CHARGING`).
+            (Flag::Charging, m.status2 & status2::MULTIPLE_TURNS != 0 && TWO_TURN_MOVES.contains(&b.locked_move)),
+            (Flag::SemiInvulnerable, b.status3 & (status3::ON_AIR | status3::UNDERGROUND | status3::UNDERWATER) != 0),
         ];
         for (f, on) in flags {
             out.set(f, on);
@@ -515,6 +518,7 @@ impl Backend for Gen3 {
         FrameInfo {
             // The game counts finished turns; during turn n it holds n - 1.
             turn_counter: v.read_u8(a.gBattleResults + RESULTS_TURN_COUNTER) as u32 + 1,
+            my_slot: 0,
             my_hp: v.read_u16(a.gBattleMons + 0x28),
             foe_hp: v.read_u16(a.gBattleMons + BATTLE_MON_SIZE + 0x28),
             foe_slot: v.read_u16(a.gBattlerPartyIndexes + 2) as u8,
@@ -567,6 +571,11 @@ impl Backend for Gen3 {
     fn raised_stat(&self, move_id: u16) -> Option<Stat> {
         let effect = self.data.moves.get(move_id as usize)?.effect;
         self.data.effects.raises.iter().find(|&&(e, _)| e == effect).map(|&(_, i)| Stat::ALL[i])
+    }
+
+    fn lowered_stat(&self, move_id: u16) -> Option<Stat> {
+        let effect = self.data.moves.get(move_id as usize)?.effect;
+        self.data.effects.lowers.iter().find(|&&(e, _)| e == effect).map(|&(_, i)| Stat::ALL[i])
     }
 
     fn damage_supported(&self, move_id: u16) -> Result<(), String> {

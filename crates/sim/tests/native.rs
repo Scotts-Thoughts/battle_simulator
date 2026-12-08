@@ -83,3 +83,33 @@ fn native_battles_are_the_cartridge_s() {
         3,
     );
 }
+
+/// Roar and Whirlwind drag out another of the player's Pokémon (`SwitchPlayerMon`): Whitney's
+/// Clefairy calls them with Metronome now and then. Those battles were handed to the emulator.
+#[test]
+fn a_dragged_out_pokemon_is_the_game_s() {
+    let Some(game) = game() else { return };
+    let native = Native::load(&game).expect("native engine");
+    let base = game.backend.new_game(game.default_machine_kind()).expect("new game");
+    let mons = ["UMBREON:20:TAIL WHIP,SAND-ATTACK,MUD-SLAP,HEADBUTT:LEFTOVERS", "PIDGEY:14:TACKLE,GUST:AMULET COIN", "GEODUDE:15:TACKLE,ROCK THROW"];
+    let spec = FixtureSpec { mons: mons.iter().map(|m| m.to_string()).collect(), trainer: Some("WHITNEY".into()), badges: true, badge_count: None };
+    let state = game.backend.fixture(&base, &spec).expect("fixture");
+    let p = sim::prepare(&game, &state, &Default::default()).expect("prepare");
+    let (s, _) = sim::load_strategy("default: Headbutt", &game, &p.info).expect("strategy");
+    let config = RunConfig { rng: RngMode::Parity, ..Default::default() };
+    let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 5 };
+    let start = Start::of(&driver);
+    let mask = sim::native::gen2::check_mask(&native, &driver, &[0]).expect("mask");
+    let dragged = |i: &u64| {
+        let (_, calls) = sim::native::gen2::run_with(&native, &driver, &start, *i, |_| {}).unwrap_or_else(|e| panic!("run {i}: {e:?}"));
+        calls.contains(&"BattleCommand_ForceSwitch")
+    };
+    let runs: Vec<u64> = (0..5_000).filter(dragged).take(8).collect();
+    assert_eq!(runs.len(), 8, "battles with a forced switch");
+    for i in runs {
+        match sim::native::gen2::check(&native, &driver, &start, &mask, i).expect("check") {
+            Checked::Same { .. } => {}
+            other => panic!("run {i}: {other:?}"),
+        }
+    }
+}

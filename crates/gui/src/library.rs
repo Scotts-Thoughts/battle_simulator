@@ -143,8 +143,12 @@ fn root(sub: &str) -> Option<PathBuf> {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_bytes(path, &serde_json::to_vec_pretty(value)?)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
@@ -311,7 +315,8 @@ pub fn new_result_dir(meta: &ResultMeta) -> Result<PathBuf> {
 
 /// Write a result into its folder (`new_result_dir`).
 pub fn write_result(dir: &Path, meta: &ResultMeta, records: &[RunRecord]) -> Result<()> {
-    write_json(&dir.join("records.json"), &records)?;
+    // Not indented, unlike the small files: 100,000 battles were 1.4 GB, most of it spaces.
+    write_bytes(&dir.join("records.json"), &serde_json::to_vec(records)?)?;
     write_json(&dir.join("result.json"), meta)
 }
 

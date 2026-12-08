@@ -10,7 +10,7 @@ why. Built for solo-challenge planning against your patched builds:
 | Pokémon Yellow | `1-Yellow v1.0.1.gbc` | the same |
 | Pokémon Crystal | `2-Crystal v2.2.1.gbc` | Game Boy Color, SameBoy |
 | Pokémon Emerald, FireRed | `3-Emerald v1.6.0.gba`, `3-FireRed v1.6.0.gba` | Game Boy Advance, mGBA |
-| Pokémon Platinum, HeartGold | `4-Platinum v6.nds`, `4-HeartGold v6.nds` | Nintendo DS, melonDS |
+| Pokémon Platinum, HeartGold | `4-Platinum v6.nds`, `4-HeartGold v6.nds` (older replays: `2026 desktop backups/HeartGold-2026 v5.nds`) | Nintendo DS, melonDS |
 | Pokémon Crystal, Emerald, FireRed, SoulSilver, Platinum (original cartridges) | `originals/2-Crystal.gbc`, `originals/3-Emerald.gba`, `originals/3-FireRed.gba`, `originals/4-SoulSilver.nds`, `originals/4-Platinum.nds` | the same; symbols from the pret decomps' builds |
 
 See `PLAN.md` for the design (written for Crystal; the other games follow it) and `PLAN-gen4.md`
@@ -100,7 +100,7 @@ super effective on Poison: Espeon decides most of these battles.)
 | `battlesim inspect --state S` | What the tool sees: your Pokémon (moves, PP, battle stats, experience and how much is left to the next level, the moves it learns next), the trainer and their party. Run this first on a new state. |
 | `battlesim check --state S --strategy F` | Validate a strategy against that battle without running it. |
 | `battlesim run --state S --strategy F [--runs N] [--until-ci 1.0] [--threads T] [--seed X] [--mode authentic\|ideal] [--max-delay F] [--turbo] [--json out.json] [--csv out.csv] [--logs]` | Simulate and summarize. `--until-ci 1.0` stops once the 95% interval is within ±1 point (after at least 100 battles; `--runs` is then the cap). `--logs` keeps every turn of every battle in the JSON. `--turbo` is for the Game Boy games only. `--accurate-time` times the battles as played and prints the expected time to win (see *Expected time to win* below; `--reset-seconds R` gives the reset for a state saved in battle). `run`, `check`, `replay` and `calibrate` also take `--exp N`: your Pokémon's experience points (within its level). |
-| `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer (playback starts at the first frame), `--turn T` fills in turn *T* so the viewer's Go jumps there. `--export-shuckie` writes it as a Super Shuckie replay file (see below). Same seed + index = same battle, bit for bit. |
+| `battlesim replay --state S --strategy F --seed X --index I [--watch] [--turn T] [--export-shuckie F.replay] [--export-video F.mp4]` | Re-run battle *I* exactly and print its turn log; `--watch` opens it in the viewer (playback starts at the first frame), `--turn T` fills in turn *T* so the viewer's Go jumps there. `--export-shuckie` writes it as a Super Shuckie replay file, `--export-video` as an MP4 (`--video-speed N`, `--video-turns A B`; see below). Same seed + index = same battle, bit for bit. |
 | `battlesim run ...` / `--emulator` | `run` and `replay` play the battles on the native engine by default (every game here; parity mode), thousands of times faster than the emulator (see *The native engine* below). Battles it does not cover are played on the emulator, the same battles; the summary says how many. `--mode authentic\|ideal\|parity`, `--emulator` (authentic) or `--accurate-time` plays them on the emulator instead; `--native` asks for the native engine explicitly. |
 | `battlesim native-check --state S --strategy F [--runs N] [--first I] [--threads T]` | Red, Blue, Yellow and Crystal (Generation 4 likewise): play each battle on the emulator (parity mode) and on the native engine from the same random stream, and report the first place any of them part: a `Random` call from a different routine, a byte of battle memory at the top of a turn, or the battle's record. |
 | `battlesim calibrate --state S --strategy F --runs N [--mode M] [--compare-modes]` | Checks against the game: the damage calculator hit by hit, crit rates, the damage-roll distribution, the enemy AI's choices; with `--compare-modes`, authentic mode against itself with 2.5x longer waits (it must not change), or ideal against authentic. |
@@ -204,7 +204,7 @@ state can be opened; the game is recognized from it.
    have are listed with a one-click **Remove**. Both sides edit the same text; comments at the
    top of the file are kept.
 4. **Test**: how many battles, RNG, seed, threads and turbo, with **Run** and **+ Queue**; under
-   them, **Compare variants**, **Across levels** (see *Variants* below) and **Test route** (see
+   them, **Compare variants**, **Across levels**, **Across PP** (see *Variants* below) and **Test route** (see
    *Routes from the XP router*).
 5. **Results**: the win rate and interval, counts, how long wins and losses last (frames, average
    and median, and the average at 4x speed), the **expected time to win** (with accurate time
@@ -241,15 +241,22 @@ or a past result that is none of the variants edits it apart from them until **S
 variant**. They are kept in `%APPDATA%\battlesim\variants\`, one file per save state, found again
 by its contents if the file moves.
 
+4 Test lists the variants grouped by how they were made, the newest group first: each range made from
+a step's copy button (3 Strategy), copies made several at once, those from another playthrough, and
+those made one at a time. Click a variant to tick it, a group's box to tick all of it, or **Only
+these** to tick that group and nothing else. Variants just made from a step are the only ones ticked.
+The pencil (or a right-click) renames a variant or a group in place: Enter keeps the name, Tab keeps
+it and goes on to the next variant, Esc leaves it.
+
 **Compare variants** on 4 Test runs the ticked variants on the same battles (the same seed, so run
 *i* of each starts from the same random numbers), using the RNG, seed, threads and turbo of the run
-settings. Either a set number of battles each, or **until a clear winner**: rounds of battles, one
-variant after another, stopping once the best is better than every other beyond chance, or at the
+settings. Either a set number of battles each (all of one variant's, then all of the next's), or
+**until a clear winner**: rounds of battles, each longer than the last, stopping once the best is better than every other beyond chance, or at the
 cap. "Beyond chance" is McNemar's test on the battles that went differently for the two (99% when
 it looks after every round, 95% for a single look at a set number). The table lists each variant's
 battles, win rate and interval, how it stands against the best, and what beats it most, with its
 battles under History (**Results** opens them). Esc stops; the battles so far are kept and
-compared.
+compared. Each variant keeps the turn logs of its first 10,000 battles; any battle can still be watched.
 
 **Across levels** on 4 Test runs the variant being edited with your Pokémon at each level from the
 lowest to the highest you set (five either side of its own to start). Each level's stats are worked
@@ -258,7 +265,16 @@ item and the rest stay as 2 Configure has them. Every level plays the same battl
 a set number at each, using the run settings. The table lists each level's stats, battles, win
 rate and interval, and what beats it most, and the line above it the win rate at the lowest and
 highest level, the best level, and from which level on the rest are within chance of the best.
-Each level's battles are kept under History.
+Each level's battles are kept under History, with the turn logs of the first 1,000 at each (so
+saving stays quick); any battle can still be watched.
+
+**Across PP** does the same with one move's starting PP: pick the move and the lowest and highest PP
+(none to its full PP to start; up to what three PP Ups give), and the variant being edited plays the
+same battles with the move starting at each. The other moves keep the PP 2 Configure gives them.
+Struggle comes only once every move is out of PP, so for a Pokémon that is to use it, set the others
+to 0 there; the card says which still have some. The table adds **Struggled**, the share of battles
+that came to Struggle. Its graphic picks out the first PP to reach the target win rate or, when
+fewer PP win more, the most PP that still does.
 
 ### The rail and shortcuts
 
@@ -309,9 +325,9 @@ next to Go so one click jumps there.
 Runs keep only their results, so watching one plays it again: one thread simulates it (about
 1 400 frames a second on one core, with a save state taken every two seconds of game time) while
 the viewer plays those frames back as they come, so playback starts at once; a line under the
-picture says how far the regeneration has got, and jumping ahead of it waits for it. Once the whole
-battle is ready, playback goes back to its first frame and plays on from there, unless you moved
-it yourself meanwhile. Controls:
+picture says how far the regeneration has got, and jumping ahead of it waits for it. Playback
+pauses only when it catches up with the regeneration, and goes on by itself; the battle becoming
+complete does not move it. Controls:
 play/pause, step a frame or a turn in either direction, a frame slider, a turn box, and clicking a
 row of the turn log jumps there. Speeds are 1x–16x or max; it starts at 4x. Keys: Space plays/pauses, Left/Right step a frame (Shift: 10),
 Up/Down a turn, Home/End jump to the ends, Esc closes. The picture is three times the console's
@@ -319,6 +335,12 @@ resolution (480x432 Game Boy, 720x480 Game Boy Advance). A battle plays on past 
 knockout until the fainted Pokémon has slid off the screen: the last enemy one when the battle is
 won, yours when it is lost (the run itself, and its frame count, end at the knockout; a loss to a
 `lose when` rule stops there). The exported replay below does the same.
+
+**Export video…** (here, and on every run in the Results) writes the battle as an MP4, at 1x, 2x or
+4x, all of it or some turns. It works for every game and RNG mode, native engine battles included:
+the battle is played again as it is for watching, and its frames go to ffmpeg, which must be
+installed (`winget install Gyan.FFmpeg`). Game Boy and Game Boy Advance videos are 1080 lines tall,
+Nintendo DS ones 512x768 (both screens at 2x). There is no sound.
 
 **Export Super Shuckie replay…** writes the watched battle as a `.replay` file (any run, not only
 the examples; the Results tab has the same button on each example). Drop it in Super Shuckie's
@@ -365,6 +387,18 @@ Open the replay of the run first (its battles give the save states), then the ro
 What a route does not say stays as the save state has it: the nature (it comes from the
 personality value), the form, and the PP left (a move is given its full PP with the route's PP
 Ups). A different species (the route's Pokémon evolved at another time) is refused.
+
+### Sent from the running router
+
+While the app is open, the router shows **Send to Battle Simulator** on an event's Pre-Event State.
+It puts the Pokémon shown there (species, level, experience, DVs or IVs, stat experience or EVs,
+nature, ability, held item, moves and the PP left) on **2 Configure**, in the loaded battle and the
+variant being edited, as if typed in. With no battle loaded, or one from another generation, it waits
+on 2 Configure and goes into the next battle that fits. It needs no route or replay open here.
+
+The router finds the app at `http://127.0.0.1:30162` (`crates/gui/src/router_link.rs`): `GET /status`,
+and `POST /pokemon` with the JSON of `crates/route/src/sent.rs`. Only programs on this PC can use it,
+not web pages. With two copies of the app open, the first has the port.
 
 ## Changing your Pokémon (`sim::edit`)
 
@@ -452,6 +486,7 @@ resumes where it left off.
 | `Move until <condition>` | Repeat until the condition holds; skipped if it already does. |
 | `Move until KO` | Explicit form of the last-step rule. |
 | `Move to +N` / `Move to atk +N` | Until my stage of that stat is at least N. The stat is inferred for stat-raising moves (Curse, Belly Drum and Defense Curl included). |
+| `Move to foe.acc -N` / `Move to -N` | Until the enemy's stage of that stat is −N or lower: `Mud-Slap to foe.acc -6`. Without a stat, the one the move lowers (Growl, Scary Face, Mud-Slap, Aurora Beam...). Any stage below 0 means "that low or lower", any other "that high or higher", for either side (`to atk -1`, `to foe.atk +2`). An enemy whose stat can't be lowered (Mist, Clear Body, Keen Eye) never gets there, so the step goes on. In the form: "until stat stage", then "my" or "enemy's". |
 | `Move / Move ...` | Moves used in turn, with any of the forms above: `Curse / Protect until foe.pp(Sunny Day) == 0 and weather == none` is Curse, Protect, Curse, Protect, ... A round is one use of each, so a plain step is one round and `xN` is N rounds. A move that cannot be used (no PP, disabled) is skipped and the turn goes on with the next one. Interrupts do not move it on. In the form: "+ in turn with". Not with `retrap`. |
 | `Mimic(Move)` | Generation 1: Mimic, picking that enemy move in the game's *WHICH TECHNIQUE?* menu (`Mimic(Leer)`, `Mimic(Body Slam)`). Takes the forms above and works in `when` and `fallback:` lines. Only usable while the enemy out knows the move. A plain `Mimic` copies the enemy's first move. In the form: "copying". |
 | `<step> retrap` | For Wrap, Bind, Fire Spin, Clamp, Whirlpool, Sand Tomb and Magma Storm (`Wrap retrap`, `Fire Spin x2 retrap`): once the step is done, use the move again whenever the enemy mon it held gets free (`not foe.bound`). Like an interrupt, the step list waits. Only after the move was used on that enemy mon, so a new one is not trapped on sight. In the form: "reuse when the trap wears off". |
@@ -570,6 +605,7 @@ the simulator does not drive yet, so there a move offered with every slot full i
 | `my.atk`, `my.def`, `my.spe`, `my.spa`, `my.spd`, `my.acc`, `my.eva`, `foe.*` | Stat stage, −6 to +6 (`my.atk < +2`). In Generation 1, `spa` and `spd` both read the Special stage. |
 | `my.reflect`, `foe.light_screen`, `my.safeguard`, `foe.spikes` | Screens |
 | `foe.confused`, `foe.attracted`, `my.cursed`, `my.encored`, `my.disabled`, `foe.seeded`, `foe.substitute`, `my.toxic`, `my.recharging`, `foe.identified`, `my.protected`, `my.trapped`, `foe.bound`, ... | Volatile conditions (`bound`: held by Wrap, Bind, Fire Spin and the like, not Mean Look) |
+| `foe.charging`, `foe.semi_invulnerable` | `charging`: spent this turn charging a two-turn move (Solar Beam, Razor Wind, Skull Bash, Sky Attack, Fly, Dig, Dive, Bounce, Shadow Force) and lets it loose next turn, so `when foe.charging: Protect` blocks it. `semi_invulnerable`: up in the air, underground or underwater (Fly, Bounce, Dig, Dive) or vanished (Shadow Force) |
 | `weather == rain` (`sun`, `sand`, `hail`, `none`) | Weather (Generation 1 has none; hail is Generation 3) |
 | `weather_turns == 1` | Turns of weather left, counting the turn being chosen: at 1 the weather ends after this turn. 0 with no weather; 255 for weather that never runs out (Drought, Drizzle, Sand Stream, Snow Warning, overworld weather, fog) |
 | `my.pp(Return) > 0` | PP left |

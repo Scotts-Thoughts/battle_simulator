@@ -208,7 +208,9 @@ impl App {
             self.put_aside = None;
             self.dirty = true;
         }
-        self.mon = Some(cfg).filter(|c| *c != lead);
+        // The party members left out stay out.
+        let benched = self.mon.as_ref().map(|m| m.benched.clone()).unwrap_or_default();
+        self.mon = Some(sim::edit::MonConfig { benched, ..cfg }).filter(|c| *c != lead);
         mon_edit::save_for(&state, self.mon.as_ref());
         if strategy && existing.is_none() {
             self.add_variant_from_editor(Some("Route"));

@@ -426,6 +426,7 @@ impl Gen4 {
             last_move: st.prev_moves[b],
             flags: 0,
             item: m.item,
+            limited_stats: None,
         };
         let v = m.status_volatile;
         for (f, on) in [
@@ -1345,6 +1346,7 @@ impl Backend for Gen4 {
             exp: Some(mon.exp),
             nature: Some(gen4::mon::nature_of(mon.personality)),
             form: mon.form,
+            benched: Vec::new(),
         })
     }
 
@@ -1426,6 +1428,53 @@ impl Backend for Gen4 {
             let mut b = n.read_bytes(at, MON_SIZE);
             gen4::mon::set_species(&mut b, self.addrs.mon_codec, &self.data, species, exp, nickname);
             n.write(at, &b);
+        }
+        Ok(())
+    }
+
+    fn party(&self, m: &dyn Machine) -> Vec<PartyMember> {
+        let n = nds(m);
+        // The copy the battle reads first (its own, once it has one).
+        let Some(&party) = self.player_parties(n).first() else { return Vec::new() };
+        let count = n.read_u32(party + PARTY_COUNT).min(6);
+        (0..count)
+            .map(|i| {
+                let mon = Mon::read(&n.read_bytes(party + PARTY_MONS + i * MON_SIZE as u32, MON_SIZE), self.addrs.mon_codec);
+                PartyMember {
+                    species: mon.species,
+                    species_name: if mon.is_egg { "Egg".into() } else { self.data.species_name(mon.species).to_string() },
+                    level: mon.level,
+                    hp: mon.hp,
+                    max_hp: mon.max_hp,
+                    egg: mon.is_egg,
+                }
+            })
+            .collect()
+    }
+
+    fn bench_party(&self, m: &mut dyn Machine, slots: &[u8]) -> Result<()> {
+        let n = nds_mut(m);
+        let parties = self.player_parties(&*n);
+        let Some(&first) = parties.first() else { bail!("this state has no party to leave Pokémon out of") };
+        // The Pokémon left out, as the first copy has them; then the same Pokémon in every copy.
+        let out: Vec<(u32, u16)> = slots
+            .iter()
+            .map(|&s| {
+                let m = Mon::read(&n.read_bytes(first + PARTY_MONS + s as u32 * MON_SIZE as u32, MON_SIZE), self.addrs.mon_codec);
+                (m.personality, m.species)
+            })
+            .collect();
+        for party in parties {
+            let count = n.read_u32(party + PARTY_COUNT).min(6);
+            for i in 0..count {
+                let at = party + PARTY_MONS + i * MON_SIZE as u32;
+                let mut b = n.read_bytes(at, MON_SIZE);
+                let m = Mon::read(&b, self.addrs.mon_codec);
+                if out.contains(&(m.personality, m.species)) {
+                    gen4::mon::set_hp(&mut b, self.addrs.mon_codec, 0);
+                    n.write(at, &b);
+                }
+            }
         }
         Ok(())
     }

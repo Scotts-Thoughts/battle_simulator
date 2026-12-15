@@ -177,6 +177,12 @@ state can be opened; the game is recognized from it.
      that nature that keeps the gender, shininess and ability. Enter, or picking from a list, moves
      on to the next field: species, level, item, then the four moves, so a Pokémon can be set up
      from the keyboard alone (type, Enter, type, Enter, ...).
+     **In the battle** lists the rest of your party as chips: click one to leave it out (an HM
+     user, say) or put it back, and *party of 6* becomes *party of 1*. One left out has its HP set
+     to 0 in every copy of the party the battle reads, so the battle cannot send it out: losing
+     your Pokémon loses the battle. The Pokémon that leads stays in. It is kept with the other
+     changes (per save state, in tests and variants), and survives the route's or the Router's
+     Pokémon being put in.
 3. **Strategy**: the `.strat` text with live validation on the left (Open / Save / Save as, or
    Ctrl+O / Ctrl+S); on the right one collapsible card per enemy Pokémon, with its picture and a
    one-line summary of its steps (a species the trainer has more than once gets a card per party
@@ -485,7 +491,7 @@ resumes where it left off.
 | `Move xN` | Use N times (counted when chosen, so a fully paralyzed turn still counts; use `to +N` when the stage is what matters). |
 | `Move until <condition>` | Repeat until the condition holds; skipped if it already does. |
 | `Move until KO` | Explicit form of the last-step rule. |
-| `Move to +N` / `Move to atk +N` | Until my stage of that stat is at least N. The stat is inferred for stat-raising moves (Curse, Belly Drum and Defense Curl included). |
+| `Move to +N` / `Move to atk +N` | Until my stage of that stat is at least N. The stat is inferred for stat-raising moves (Curse, Belly Drum and Defense Curl included). In Generations 1–2 the game stops raising a stat once it reaches 999, so a stat at 999 counts as +6 and the step moves on (and one at 1 counts as −6); Generation 3 on has no such limit. |
 | `Move to foe.acc -N` / `Move to -N` | Until the enemy's stage of that stat is −N or lower: `Mud-Slap to foe.acc -6`. Without a stat, the one the move lowers (Growl, Scary Face, Mud-Slap, Aurora Beam...). Any stage below 0 means "that low or lower", any other "that high or higher", for either side (`to atk -1`, `to foe.atk +2`). An enemy whose stat can't be lowered (Mist, Clear Body, Keen Eye) never gets there, so the step goes on. In the form: "until stat stage", then "my" or "enemy's". |
 | `Move / Move ...` | Moves used in turn, with any of the forms above: `Curse / Protect until foe.pp(Sunny Day) == 0 and weather == none` is Curse, Protect, Curse, Protect, ... A round is one use of each, so a plain step is one round and `xN` is N rounds. A move that cannot be used (no PP, disabled) is skipped and the turn goes on with the next one. Interrupts do not move it on. In the form: "+ in turn with". Not with `retrap`. |
 | `Mimic(Move)` | Generation 1: Mimic, picking that enemy move in the game's *WHICH TECHNIQUE?* menu (`Mimic(Leer)`, `Mimic(Body Slam)`). Takes the forms above and works in `when` and `fallback:` lines. Only usable while the enemy out knows the move. A plain `Mimic` copies the enemy's first move. In the form: "copying". |
@@ -536,6 +542,13 @@ when chosen, even if it misses. To retry until it works, write
 `Mimic(Leer) until my.pp(Leer) > 0, Leer x2, Pound`. In Generation 2 on, Mimic copies the enemy's
 last move and there is nothing to pick, so `Mimic(Move)` is an error there. Use
 `when foe.last_move == Leer: Mimic`.
+
+Once Mimic has copied a move, conditions can follow it for the rest of the battle, against every
+enemy after: `mimicked(Leer)` holds while Mimic's slot holds Leer, `mimicked` alone while it holds any
+copied move, and `knows(Leer)` while Leer is one of your moves right now, copied or not. So
+`when mimicked(Leer) and foe.def > -2: Leer` keeps lowering each enemy's Defense with the copied
+Leer, and `when not mimicked and foe.last_move == Leer: Mimic` copies Leer once in Generation 2 on.
+(In the app: *Mimic has copied* and *I know move*.)
 
 **The best attack** (`best`). Each turn, every usable move of yours is weighed with the damage
 calculator, roll by roll, on the battle as it stands (stat stages, screens, weather, items,
@@ -602,7 +615,7 @@ the simulator does not drive yet, so there a move offered with every slot full i
 |---|---|
 | `my.hp`, `my.hp%`, `foe.hp%`, `my.max_hp`, `foe.level` | HP (percent rounds down), level |
 | `my.status == par`, `foe.status == slp`; shorthand `paralyzed`, `asleep`, `poisoned`, `burned`, `frozen` (mine) or `foe.paralyzed` | Status: `par slp psn brn frz none`, and `any` for any of the five (what Rest cures) |
-| `my.atk`, `my.def`, `my.spe`, `my.spa`, `my.spd`, `my.acc`, `my.eva`, `foe.*` | Stat stage, −6 to +6 (`my.atk < +2`). In Generation 1, `spa` and `spd` both read the Special stage. |
+| `my.atk`, `my.def`, `my.spe`, `my.spa`, `my.spd`, `my.acc`, `my.eva`, `foe.*` | Stat stage, −6 to +6 (`my.atk < +2`). In Generation 1, `spa` and `spd` both read the Special stage. In Generations 1–2 a stat that has reached 999 reads +6 (and one at 1 reads −6), since the game won't move it any further: `my.atk == +6` holds once Attack is at 999. |
 | `my.reflect`, `foe.light_screen`, `my.safeguard`, `foe.spikes` | Screens |
 | `foe.confused`, `foe.attracted`, `my.cursed`, `my.encored`, `my.disabled`, `foe.seeded`, `foe.substitute`, `my.toxic`, `my.recharging`, `foe.identified`, `my.protected`, `my.trapped`, `foe.bound`, ... | Volatile conditions (`bound`: held by Wrap, Bind, Fire Spin and the like, not Mean Look) |
 | `foe.charging`, `foe.semi_invulnerable` | `charging`: spent this turn charging a two-turn move (Solar Beam, Razor Wind, Skull Bash, Sky Attack, Fly, Dig, Dive, Bounce, Shadow Force) and lets it loose next turn, so `when foe.charging: Protect` blocks it. `semi_invulnerable`: up in the air, underground or underwater (Fly, Bounce, Dig, Dive) or vanished (Shadow Force) |
@@ -616,6 +629,8 @@ the simulator does not drive yet, so there a move offered with every slot full i
 | `foe.is(Pidgeot)` / `foe.is(#3)` | The enemy mon out now is that species / party slot |
 | `alive(Pidgeot)` / `fainted(Pidgeot)` (`#3` works too) | That enemy mon still has HP left, out or waiting (for a species the trainer has twice, either one) / has fainted (= `not alive(...)`) |
 | `foe.just_in` | The enemy mon out has just come in, sent out or dragged out by Roar/Whirlwind: this is the first move chosen against it |
+| `mimicked(Leer)` / `mimicked` | My Mimic has copied that move (any move): it sits in Mimic's slot for the rest of the battle |
+| `knows(Leer)` | Leer is one of my moves right now, a move Mimic copied included |
 | `in_ko_range(Body Slam)` | The enemy's Body Slam can KO me right now (its highest non-crit roll ≥ my HP) |
 | `in_ko_range(Body Slam, crit)` | The same, counting a critical hit |
 | `in_ko_range(any)` | Any of the enemy mon's moves (all four, revealed or not) |
@@ -870,7 +885,7 @@ v2 and v1.0.1, Yellow v2 and v1.0.1) and the cartridges; what differs (Yellow's 
 Lorelei's Dewgong, Struggle's id in Yellow v2, the trainers' AI routines) is found from the ROM.
 
 - **How to use it:** `run --native` (`native-check` to compare), or *native* in the app's run
-  settings. Trainer battles; a battle that reaches something not covered (Mimic on your side, a
+  settings. Trainer battles; a battle that reaches something not covered (a
   traded Pokémon that may disobey, wild, link or Safari battles) is played on the emulator, the
   same battle.
 - **Speed:** Jolteon against Lorelei (about 9 turns): 10,500 battles a second on one thread, 43,600
@@ -881,8 +896,9 @@ Lorelei's Dewgong, Struggle's id in Yellow v2, the trainers' AI routines) is fou
 - **Checked against the game:** every trainer in every build, three battles each with a Nidoking,
   with a random Pokémon and moves for each trainer, and with boundary-heavy random streams: 30,114 battles over Red/Blue v2, Red v1.0.1, Yellow v2 and
   v1.0.1 and the three cartridges, none different in the battle; only Mimic on your side was
-  handed over.
-  `cargo test --release --workspace --test native_gen1` checks a few battles and the Thunder test.
+  handed over then. Mimic on your side is now played natively too (the strategy's `Mimic(Leer)`
+  picks in the *WHICH TECHNIQUE?* menu).
+  `cargo test --release --workspace --test native_gen1` checks a few battles, Mimic and the Thunder test.
 
 ## The native engine (Platinum, HeartGold, SoulSilver)
 

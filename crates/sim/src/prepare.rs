@@ -2,7 +2,7 @@
 //! and stop at the very top of the first turn (before the enemy AI picks its move). Every run
 //! starts from that snapshot, so nothing random has happened yet.
 
-use crate::backend::{BattleInfo, MachineKind, MonInfo, PATCHED_NOTE};
+use crate::backend::{BattleInfo, MachineKind, MonInfo, PATCHED_NOTE, PartyMember, lead_slot};
 use crate::edit::MonConfig;
 use crate::game::Game;
 use anyhow::{Result, bail};
@@ -41,6 +41,9 @@ pub struct Prepared {
     /// The change made to it ([`SetupOptions::mon`]), and how it went where it was not simple.
     pub mon: Option<MonConfig>,
     pub mon_note: Option<String>,
+    /// Your party as the state has it, before any of it was left out ([`MonConfig::benched`]);
+    /// empty where the game cannot say.
+    pub party: Vec<PartyMember>,
 }
 
 /// The player's lead party mon as stored before the battle (for `inspect` on an overworld state).
@@ -63,8 +66,9 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
         b.apply_speed_flags(emu);
     }
     let lead = b.lead_config(emu);
+    let party = b.party(emu);
     // A change saved before the experience was kept has the experience the game would write.
-    let wanted = opts.mon.clone().map(|mut cfg| {
+    let mut wanted = opts.mon.clone().map(|mut cfg| {
         if cfg.exp.is_none()
             && let Some(l) = lead.as_ref().filter(|l| l.species == cfg.species)
         {
@@ -73,6 +77,19 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
         }
         cfg
     });
+    // Party members left out: their HP goes to 0 before anything else (the lead stays the lead).
+    let benched = wanted.as_mut().map(|c| std::mem::take(&mut c.benched)).unwrap_or_default();
+    if !benched.is_empty() {
+        if let Some(&s) = benched.iter().find(|&&s| s as usize >= party.len()) {
+            bail!("party slot {} cannot be left out: this state's party has {} Pokémon", s + 1, party.len());
+        }
+        if let Some(l) = lead_slot(&party)
+            && benched.contains(&(l as u8))
+        {
+            bail!("{} leads the party, so it cannot be left out", game.data.species_name(party[l].species));
+        }
+        b.bench_party(emu, &benched)?;
+    }
     let mon = match (&wanted, &lead) {
         (Some(cfg), _) if lead.as_ref() == Some(cfg) => None,
         (Some(cfg), Some(l)) => {
@@ -144,7 +161,9 @@ pub fn prepare_loaded(game: &Game, emu: &mut dyn Machine, machine: MachineKind, 
     }
     let mon_note = (patched_late || patched_early && emu.frames() - intro_start < MIN_INTRO_FRAMES).then(|| PATCHED_NOTE.to_string());
     let info = b.battle_info(emu);
-    Ok(Prepared { snapshot: emu.save_state(), machine, info, opening_frames: emu.frames() - start, started_mid_battle, lead, mon, mon_note })
+    // The change as asked for, the party members left out with it.
+    let mon = if benched.is_empty() { mon } else { mon.or(wanted).map(|c| MonConfig { benched, ..c }) };
+    Ok(Prepared { snapshot: emu.save_state(), machine, info, opening_frames: emu.frames() - start, started_mid_battle, lead, mon, mon_note, party })
 }
 
 pub fn prepare(game: &Game, state: &[u8], opts: &SetupOptions) -> Result<Prepared> {

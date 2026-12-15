@@ -127,6 +127,8 @@ pub struct Executor<'s> {
     /// Moves I have chosen since the enemy mon on the field came in.
     mine_here: HashSet<u16>,
     current_foe: Option<u8>,
+    /// My slot that held Mimic when last seen: once Mimic copies a move, the move sits there.
+    mimic_slot: Option<usize>,
     turn: u32,
     turns_here: u32,
 }
@@ -140,6 +142,7 @@ impl<'s> Executor<'s> {
             foe_used: HashMap::new(),
             mine_here: HashSet::new(),
             current_foe: None,
+            mimic_slot: None,
             turn: 0,
             turns_here: 0,
         }
@@ -164,6 +167,9 @@ impl<'s> Executor<'s> {
             self.foe_used.insert(slot, HashSet::new());
             self.mine_here.clear();
         }
+        if let Some(s) = view.my_moves().iter().position(|&m| m == MIMIC) {
+            self.mimic_slot = Some(s);
+        }
         let last = view.last_move(Who::Foe);
         if last != 0 {
             self.foe_used.entry(slot).or_default().insert(last);
@@ -172,6 +178,13 @@ impl<'s> Executor<'s> {
 
     pub fn turn(&self) -> u32 {
         self.turn
+    }
+
+    /// The move my Mimic has copied: what sits now in the slot Mimic was last seen in (by
+    /// [`Executor::observe`]), once it is no longer Mimic.
+    pub fn mimicked(&self, view: &dyn BattleView) -> Option<u16> {
+        let m = view.my_moves()[self.mimic_slot?];
+        (m != 0 && m != MIMIC).then_some(m)
     }
 
     pub fn turns_here(&self) -> u32 {
@@ -392,6 +405,8 @@ impl<'s> Executor<'s> {
             }
             // Between decisions (`lose when`), a mon that came in since the last one counts too.
             Expr::FoeJustIn => self.current_foe != Some(view.foe_slot()) || self.turns_here <= 1,
+            Expr::Knows(m) => m.id != 0 && view.my_moves().contains(&m.id),
+            Expr::Mimicked(m) => self.mimicked(view).is_some_and(|c| m.as_ref().is_none_or(|m| m.id == c)),
             Expr::Const(b) => *b,
         }
     }
@@ -994,6 +1009,47 @@ mod tests {
         v.foe_moves = [SUNNY_DAY, 0, 0, 0];
         let d = pick(&mut ex, &v);
         assert_eq!((d.move_id, d.reason), (RETURN, Reason::Fallback { planned: MIMIC }));
+    }
+
+    /// `mimicked(Move)` / `mimicked` / `knows(Move)`: what Mimic copied, for the rest of the battle
+    /// and against the next enemy too.
+    #[test]
+    fn conditions_on_the_move_mimic_copied() {
+        let mut s = parse(
+            "Snorlax:\n  when mimicked(Charm) and foe.atk > -2: Charm\n  Mimic(Charm), Return\nPidgeot:\n  when knows(Charm) and turns_here <= 1: Charm\n  when not mimicked: Mimic\n  Return\n",
+        )
+        .unwrap();
+        resolve(&mut s);
+        let mut ex = Executor::new(&s);
+        let mut v = mock();
+        v.moves = [RETURN, MIMIC, 0, 0];
+        let mimicked = |ex: &Executor, v: &Mock, m: Option<u16>| {
+            ex.eval(&Expr::Mimicked(m.map(|id| MoveRef { id, ..MoveRef::new("x") })), v)
+        };
+        ex.observe(&v);
+        assert!(!mimicked(&ex, &v, None) && !mimicked(&ex, &v, Some(CHARM)));
+        assert_eq!(ex.decide(&v, 0).move_id, MIMIC);
+        // Charm takes Mimic's slot: the interrupt fires until the enemy's Attack is at -2.
+        v.moves = [RETURN, CHARM, 0, 0];
+        ex.observe(&v);
+        assert!(mimicked(&ex, &v, None) && mimicked(&ex, &v, Some(CHARM)) && !mimicked(&ex, &v, Some(RETURN)));
+        let d = ex.decide(&v, 0);
+        assert_eq!((d.move_id, d.reason), (CHARM, Reason::Interrupt(0)));
+        v.stages[1][Stat::Atk.index()] = -2;
+        ex.observe(&v);
+        assert_eq!(ex.decide(&v, 0).move_id, RETURN);
+        // The next enemy: the copied move is still mine.
+        v.foe_slot = 1;
+        v.foe_moves = [SUNNY_DAY, 0, 0, 0];
+        v.stages[1][Stat::Atk.index()] = 0;
+        ex.observe(&v);
+        let d = ex.decide(&v, 1);
+        assert_eq!((d.move_id, d.slot, d.reason), (CHARM, 1, Reason::Interrupt(0)));
+        ex.observe(&v);
+        assert_eq!(ex.decide(&v, 1).move_id, RETURN, "mimicked: no second Mimic");
+        // Without Mimic ever seen, nothing counts as mimicked.
+        let ex = Executor::new(&s);
+        assert!(!mimicked(&ex, &v, None));
     }
 
     #[test]

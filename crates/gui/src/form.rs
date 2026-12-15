@@ -422,7 +422,7 @@ fn rebuild(conn: Conn, leaves: &[(bool, Expr)]) -> Expr {
     })
 }
 
-const KINDS: [&str; 21] = [
+const KINDS: [&str; 23] = [
     "enemy move can KO me",
     "my move can KO enemy",
     "my move always KOs enemy",
@@ -444,7 +444,12 @@ const KINDS: [&str; 21] = [
     "enemy just came in",
     "enemies left",
     "enemy is charging a move",
+    "Mimic has copied",
+    "I know move",
 ];
+
+/// The kind "Mimic has copied", offered only to a Pokémon with Mimic.
+const MIMICKED_KIND: usize = 21;
 
 fn kind_of(e: &Expr) -> usize {
     match e {
@@ -469,6 +474,8 @@ fn kind_of(e: &Expr) -> usize {
         Expr::FoeAlive(_) => 17,
         Expr::FoeJustIn => 18,
         Expr::Cmp(Quantity::FoesLeft, ..) => 19,
+        Expr::Mimicked(_) => 21,
+        Expr::Knows(_) => 22,
         _ => usize::MAX,
     }
 }
@@ -498,6 +505,8 @@ fn default_leaf(kind: usize, ctx: &FormCtx, foe_moves: &[String], action: Option
         18 => Expr::FoeJustIn,
         19 => Expr::Cmp(Quantity::FoesLeft, CmpOp::Gt, Quantity::Literal(1)),
         20 => Expr::Flag(Who::Foe, Flag::Charging),
+        21 => Expr::Mimicked(ctx.mimic_moves.first().or(foe_moves.first()).map(|m| MoveRef::new(m))),
+        22 => Expr::Knows(MoveRef::new(ctx.mimic_moves.first().unwrap_or(&mine))),
         _ => Expr::Cmp(Quantity::WeatherTurns, CmpOp::Eq, Quantity::Literal(1)),
     }
 }
@@ -588,6 +597,9 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
     let label = KINDS.get(kind).copied().unwrap_or("(custom)");
     egui::ComboBox::from_id_salt(id.with("kind")).selected_text(label).width(170.0).show_ui(ui, |ui| {
         for (i, k) in KINDS.iter().enumerate() {
+            if i == MIMICKED_KIND && ctx.mimic_moves.is_empty() && kind != i {
+                continue;
+            }
             if ui.selectable_value(&mut kind, i, *k).changed() {
                 *leaf = default_leaf(i, ctx, foe_moves, action);
                 changed = true;
@@ -704,6 +716,25 @@ fn leaf_ui(ui: &mut egui::Ui, id: egui::Id, leaf: &mut Expr, ctx: &FormCtx, foe_
             ui.label(egui::RichText::new("first move against it").color(theme::MUTED)).on_hover_text(
                 "The enemy Pokémon out has just come in, sent out or dragged out by Roar or Whirlwind: this is the first move chosen against it.",
             );
+        }
+        Expr::Mimicked(mv) => {
+            let mut opts = vec!["any move".to_string()];
+            opts.extend(ctx.mimic_moves.iter().cloned());
+            let mut m = mv.clone().unwrap_or_else(|| MoveRef::new("any move"));
+            if move_combo(ui, id.with("mimicked"), &mut m, &opts) {
+                *mv = (!m.name.eq_ignore_ascii_case("any move")).then_some(m);
+                changed = true;
+            }
+            ui.label(egui::RichText::new("for the rest of the battle").color(theme::MUTED)).on_hover_text(
+                "Mimic has copied this move, which now sits in Mimic's slot until the battle ends (or my Pokémon leaves the field). \
+                 In Generation 1 the strategy picks the move (Mimic(Leer)); later, Mimic copies the enemy's last move.",
+            );
+        }
+        Expr::Knows(m) => {
+            let opts: Vec<String> = ctx.my_moves.iter().chain(&ctx.mimic_moves).cloned().collect();
+            changed |= move_combo(ui, id.with("knows"), m, &opts);
+            ui.label(egui::RichText::new("right now").color(theme::MUTED))
+                .on_hover_text("One of my moves right now is this one, a move Mimic copied included.");
         }
         Expr::Cmp(Quantity::FoesLeft, op, rhs) => {
             changed |= op_combo(ui, id.with("op"), op);

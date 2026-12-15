@@ -1,6 +1,7 @@
 //! Graphics to export, in the Scott's Thoughts (STP) broadcast look: each one an STP card on a
-//! transparent 1920 x 1080 frame (laid out on a 1280 x 720 canvas drawn at 1.5x), so it drops
-//! into a 1080p video unscaled, as ScottsThoughtsData's STP graphics do.
+//! transparent 1920 x 1080 frame, so it drops into a 1080p video unscaled, as
+//! ScottsThoughtsData's STP graphics do. The card is laid out as STP's full-frame card (a
+//! 1280 x 720 canvas at 1.5x less a 40 px frame) and drawn at 90% of that, centred.
 //!
 //! The card, the header (kicker, title, the headline number and its picture, the rule under
 //! them), the footer (a rule and a note on what is measured) and the chart marks are ports of
@@ -26,11 +27,20 @@ use egui::{Align, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, Ui, pos2, 
 use std::path::Path;
 use std::sync::Arc;
 
-/// The canvas, in points; drawn at [`PPP`] it is 1920 x 1080.
-pub const SIZE: egui::Vec2 = egui::vec2(1280.0, 720.0);
+/// The scale everything is laid out at: one point is 1.5 px on a full-size card.
 pub const PPP: f32 = 1.5;
-/// Transparent space round the card (STP's `FRAME_MARGIN`, 40 px).
-const MARGIN: f32 = 40.0 / PPP;
+/// How big the card is drawn, against filling the 1080p frame but for STP's 40 px
+/// `FRAME_MARGIN`: smaller, so it leaves room round it in a video (132 px each side, 90 px top
+/// and bottom at 0.9).
+const SCALE: f32 = 0.9;
+/// Pixels per point the graphics are drawn at.
+const DRAW_PPP: f32 = PPP * SCALE;
+/// The card, in points (laid out as if 1920 x 1080 less a 40 px frame, drawn [`SCALE`] times that).
+const CARD: egui::Vec2 = egui::vec2(1280.0 - 2.0 * 40.0 / PPP, 720.0 - 2.0 * 40.0 / PPP);
+/// The canvas, in points; drawn at [`DRAW_PPP`] it is 1920 x 1080.
+pub const SIZE: egui::Vec2 = egui::vec2(1920.0 / DRAW_PPP, 1080.0 / DRAW_PPP);
+/// Transparent space round the card, each side.
+const MARGIN: egui::Vec2 = egui::vec2((SIZE.x - CARD.x) / 2.0, (SIZE.y - CARD.y) / 2.0);
 /// From the card's edge to its contents (STP's card pad, 45 px, and matplotlib's 0.03 inch).
 const PAD: f32 = 50.0 / PPP;
 
@@ -50,7 +60,7 @@ pub fn save(path: &Path, draw: impl FnMut(&mut Ui)) -> anyhow::Result<()> {
 /// Save `draw` as an STP graphic `size` points big (for graphics whose height follows their
 /// contents).
 pub fn save_sized(path: &Path, size: egui::Vec2, draw: impl FnMut(&mut Ui)) -> anyhow::Result<()> {
-    crate::export::save_png(path, size, PPP, draw)
+    crate::export::save_png(path, size, DRAW_PPP, draw)
 }
 
 // Where the header and footer sit, from the card's top and bottom edges, as STP's `_stp_header`
@@ -395,7 +405,7 @@ fn picture(ui: &Ui, species: &str, square: Rect) -> Option<Rect> {
 
 /// Snapped to the pixel grid, so the edges of a gradient fill (which egui can't smooth) are crisp.
 fn snap(v: f32) -> f32 {
-    (v * PPP).round() / PPP
+    (v * DRAW_PPP).round() / DRAW_PPP
 }
 
 /// A convex outline filled with a colour that changes across it (`colour` at each corner).
@@ -586,7 +596,7 @@ fn section(ui: &Ui, x0: f32, x1: f32, top: f32, title: &str, note: &str) -> f32 
 
 /// STP's card (`_save_card`) as a picture `w` x `h` pixels, at `k` times the 1080p canvas: the
 /// frontend panel outline (a big cut on the top-left corner, small cuts on the others), lighter
-/// at the top, 88% opaque, faint glows of the run colour in two corners, a solid strip of it
+/// at the top, 97% opaque (STP's 88% let too much of the video behind show through), faint glows of the run colour in two corners, a solid strip of it
 /// along the top that wraps round the cut, light bleeding down from that strip, and a double
 /// frame: a hairline edge and a fainter line inside it, both brighter at the top.
 fn card_image(w: usize, h: usize, k: f32, colour: Color32) -> egui::ColorImage {
@@ -594,7 +604,7 @@ fn card_image(w: usize, h: usize, k: f32, colour: Color32) -> egui::ColorImage {
     // small cuts (x STP_SMALL_CUT 0.22), the strip (pad / 11), the hairline (pad / 40), the frame
     // (pad x STP_FRAME 0.16), the pad (0.3 inch at 300 dpi).
     let (cut, small, strip, hair, frame, pad) = (63.0 * k, 10.0 * k, 4.0 * k, 1.0 * k, 7.0 * k, 45.0 * k);
-    const ALPHA: f32 = 0.88; // CARD_ALPHA
+    const ALPHA: f32 = 0.97;
     const GLOW: f32 = 0.13;
     let s2 = std::f32::consts::SQRT_2;
     let rgb = |c: Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
@@ -683,7 +693,7 @@ fn page(ui: &mut Ui, mut h: Header, body: impl FnOnce(&mut Ui)) {
     if let Some((label, _, _)) = &mut h.headline {
         *label = dashes(label);
     }
-    let c = ui.max_rect().shrink(MARGIN);
+    let c = ui.max_rect().shrink2(MARGIN);
     card(ui, c);
     let (left, right) = (c.left() + PAD, c.right() - PAD);
     let (kicker_y, title_y) = (c.top() + KICKER_BASE, c.top() + TITLE_BASE);
@@ -1270,7 +1280,7 @@ pub fn plan_size(plan: &Plan) -> egui::Vec2 {
     let n = plan.lanes.len().max(1) as f32;
     let strip = if plan.every.is_empty() && plan.lose.is_empty() && plan.learn.is_empty() { 0.0 } else { PLAN_STRIP_H };
     let build = if plan.setup.build.is_some() { BUILD_LINE_H + 8.0 } else { 0.0 };
-    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + strip + build + n * LANE_H + (n - 1.0) * LANE_GAP;
+    let h = 2.0 * MARGIN.y + BODY_TOP + BODY_BOTTOM + strip + build + n * LANE_H + (n - 1.0) * LANE_GAP;
     vec2(SIZE.x, snap(h.min(SIZE.y)))
 }
 
@@ -1580,7 +1590,7 @@ const RANK_AXIS_H: f32 = 36.0;
 pub fn ranking_size(c: &Comparison) -> egui::Vec2 {
     let n = c.rows.len().max(1) as f32;
     let build = if c.build.is_some() { BUILD_LINE_H + BUILD_LINE_GAP } else { 0.0 };
-    let h = 2.0 * MARGIN + BODY_TOP + BODY_BOTTOM + RANK_AXIS_H + build + n * RANK_ROW_H;
+    let h = 2.0 * MARGIN.y + BODY_TOP + BODY_BOTTOM + RANK_AXIS_H + build + n * RANK_ROW_H;
     vec2(SIZE.x, snap(h.min(SIZE.y)))
 }
 
@@ -2269,6 +2279,9 @@ pub fn words(e: &Expr) -> String {
         Expr::FoeIs(t) => format!("foe out is {t}"),
         Expr::FoeAlive(t) => format!("foe {t} alive"),
         Expr::FoeJustIn => "foe just came in".into(),
+        Expr::Knows(m) => format!("I know {}", name(&m.name)),
+        Expr::Mimicked(None) => "Mimic copied a move".into(),
+        Expr::Mimicked(Some(m)) => format!("Mimic copied {}", name(&m.name)),
         Expr::Const(true) => "always".into(),
         Expr::Const(false) => "never".into(),
     }

@@ -67,8 +67,10 @@ impl App {
             self.say(message.clone());
             return Reply { applied: false, message };
         };
+        // The party members left out stay out.
+        let benched = self.mon.as_ref().map(|m| m.benched.clone()).unwrap_or_default();
         let placed = match &p.lead {
-            Some(lead) => w.sent.config(&game, lead).map(|(cfg, notes)| (Some(cfg).filter(|c| c != lead), notes)),
+            Some(lead) => w.sent.config(&game, lead).map(|(cfg, notes)| (Some(sim::edit::MonConfig { benched, ..cfg }).filter(|c| c != lead), notes)),
             None => Err(anyhow::anyhow!("this battle's Pokémon can't be changed")),
         };
         match placed {

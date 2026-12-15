@@ -194,6 +194,9 @@ impl Display for Expr {
             Expr::FoeIs(t) => write!(f, "foe.is({})", foe_arg(t)),
             Expr::FoeAlive(t) => write!(f, "alive({})", foe_arg(t)),
             Expr::FoeJustIn => write!(f, "foe.just_in"),
+            Expr::Knows(m) => write!(f, "knows({})", move_name(m)),
+            Expr::Mimicked(None) => write!(f, "mimicked"),
+            Expr::Mimicked(Some(m)) => write!(f, "mimicked({})", move_name(m)),
             Expr::Const(b) => write!(f, "{b}"),
         }
     }

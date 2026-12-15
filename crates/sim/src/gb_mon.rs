@@ -139,6 +139,7 @@ pub fn read_party(b: &[u8], l: &Layout) -> MonConfig {
         ability: 0,
         nature: None,
         form: 0,
+        benched: Vec::new(),
     }
 }
 

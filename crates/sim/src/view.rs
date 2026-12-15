@@ -39,7 +39,7 @@ impl strategy::BattleView for View<'_> {
     }
 
     fn stage(&self, who: Who, stat: Stat) -> i8 {
-        self.side(who).stage(stat)
+        self.side(who).strategy_stage(stat)
     }
 
     fn flag(&self, who: Who, flag: Flag) -> bool {

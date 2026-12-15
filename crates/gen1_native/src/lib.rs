@@ -337,6 +337,19 @@ impl<'e> Battle<'e> {
         c
     }
 
+    /// Ask the controller which of the enemy's moves the player's Mimic copies (`None`: the
+    /// menu's first).
+    pub(crate) fn ask_mimic(&mut self) -> Option<u8> {
+        self.flush();
+        if self.halted() {
+            return None;
+        }
+        let mut ctl = self.ctl.take()?;
+        let c = ctl.mimic_pick(self);
+        self.ctl = Some(ctl);
+        c
+    }
+
     /// Ask the controller which move to forget for `new_move` (`None`: do not learn it).
     pub(crate) fn ask_learn(&mut self, new_move: u8) -> Option<u8> {
         self.flush();

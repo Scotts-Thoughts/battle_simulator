@@ -2783,6 +2783,7 @@ impl App {
         let original = prepared.as_ref().and_then(|p| p.lead.clone());
         let mut mon_cfg = self.mon.clone().or_else(|| original.clone());
         let mut mon_out = mon_edit::Outcome::default();
+        let mut party_changed = false;
         // Which of the replay's battles have variants.
         let briefs = if self.replay.is_some() { self.variant_briefs().clone() } else { Default::default() };
 
@@ -2933,7 +2934,10 @@ impl App {
                                 if let Some(g) = p.mon.as_ref().or(p.lead.as_ref()).and_then(|c| game.backend.gender(c)) {
                                     ui.label(egui::RichText::new(g.symbol()).size(15.0).color(theme::MUTED)).on_hover_text(g.name());
                                 }
-                                ui.label(egui::RichText::new(format!("L{} · {} · party of {}", me.level, display_name(game.data.item_name(me.item)), info.my_party_size)).color(theme::MUTED));
+                                // With some left out: the Pokémon still in the battle.
+                                let benched = mon_cfg.as_ref().map_or(0, |c| c.benched.len());
+                                let party_of = if benched > 0 && !p.party.is_empty() { p.party.len() - benched } else { info.my_party_size as usize };
+                                ui.label(egui::RichText::new(format!("L{} · {} · party of {}", me.level, display_name(game.data.item_name(me.item)), party_of)).color(theme::MUTED));
                                 if p.mon.is_some() || self.mon.is_some() {
                                     theme::pill(ui, "edited", theme::accent(), theme::WARN_BG);
                                 }
@@ -2966,6 +2970,9 @@ impl App {
                             });
                         });
                     });
+                    if let Some(cfg) = mon_cfg.as_mut() {
+                        party_changed = party_row(ui, &p.party, &mut cfg.benched);
+                    }
                     if let Some(note) = &p.mon_note {
                         ui.label(egui::RichText::new(format!("Note: {note}.")).size(12.5).color(theme::WARN));
                     }
@@ -2981,7 +2988,7 @@ impl App {
             });
         });
 
-        if mon_out.changed {
+        if mon_out.changed || party_changed {
             self.mon = mon_cfg.filter(|c| Some(c) != original.as_ref());
             self.mon_changed = Some(Instant::now());
         }
@@ -5535,6 +5542,42 @@ pub struct PathOverrides {
 
 /// Work out the game from the state (unless set by hand), load its ROM unless `game` is already
 /// it, and play the state up to the first turn.
+/// Your party as chips, the Pokémon in the battle lit: click one to leave it out of the battle
+/// (an HM user, say) or put it back. The one that leads stays in. Whether `benched` changed.
+fn party_row(ui: &mut egui::Ui, party: &[sim::backend::PartyMember], benched: &mut Vec<u8>) -> bool {
+    // Only those the battle could send out; fainted ones and eggs are out already.
+    let slots: Vec<usize> = (0..party.len()).filter(|&i| party[i].can_fight()).collect();
+    if slots.len() < 2 && benched.is_empty() {
+        return false;
+    }
+    let lead = sim::backend::lead_slot(party);
+    let mut changed = false;
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        theme::caption(ui, "In the battle");
+        let items: Vec<(String, bool)> =
+            slots.iter().map(|&i| (format!("{} L{}", display_name(&party[i].species_name), party[i].level), !benched.contains(&(i as u8)))).collect();
+        if let Some(k) = theme::segmented(ui, &items)
+            && Some(slots[k]) != lead
+        {
+            let s = slots[k] as u8;
+            match benched.iter().position(|&b| b == s) {
+                Some(at) => {
+                    benched.remove(at);
+                }
+                None => {
+                    benched.push(s);
+                    benched.sort_unstable();
+                }
+            }
+            changed = true;
+        }
+    })
+    .response
+    .on_hover_text("Click a Pokémon to leave it out of the battle (an HM user, say) or put it back: one left out has its HP set to 0, so the battle cannot send it out. The one that leads stays in.");
+    changed
+}
+
 pub(crate) fn load_game_and_state(paths: PathOverrides, game: Option<Arc<Game>>, state: String, fast: bool, opener: Vec<emu::Buttons>, mon: Option<MonConfig>) -> Loaded {
     let bytes = sim::read_state(Path::new(&state))?;
     let resolved = GamePaths::resolve(None, paths.rom, paths.sym, paths.boot_rom, Some(&bytes))?;

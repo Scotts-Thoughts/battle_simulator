@@ -684,6 +684,7 @@ impl P<'_> {
             "weather" => return Ok(Term::Weather(())),
             "weather_turns" => return Ok(Term::Quantity(Quantity::WeatherTurns)),
             "outspeeds" | "outspeed" => return Ok(Term::Bool(Expr::Outspeeds(Who::Me))),
+            "knows" | "mimicked" => return self.field(Who::Me, &lw),
             "alive" | "fainted" => {
                 let target = self.foe_arg(&lw)?;
                 let alive = Expr::FoeAlive(target);
@@ -755,6 +756,25 @@ impl P<'_> {
                 }
                 let m = MoveRef::new(&args[0]);
                 Term::Quantity(if who == Who::Me { Quantity::Pp(m) } else { Quantity::FoePp(m) })
+            }
+            "knows" | "has" if who == Who::Me => {
+                let args = self.call_args()?;
+                if args.len() != 1 {
+                    return self.fail("`knows(Move)` takes one move");
+                }
+                Term::Bool(Expr::Knows(MoveRef::new(&args[0])))
+            }
+            // `mimicked` / `mimicked(Leer)`.
+            "mimicked" if who == Who::Me => {
+                if !matches!(self.peek(), Some(Tok::LParen)) {
+                    Term::Bool(Expr::Mimicked(None))
+                } else {
+                    let args = self.call_args()?;
+                    if args.len() != 1 {
+                        return self.fail("`mimicked(Move)` takes one move");
+                    }
+                    Term::Bool(Expr::Mimicked(Some(MoveRef::new(&args[0]))))
+                }
             }
             "used" => {
                 let args = self.call_args()?;
@@ -958,6 +978,12 @@ Blastoise: Return
         assert_eq!(parse_expr("alive(Pidgeot)", 1).unwrap(), Expr::FoeAlive(pidgeot()));
         assert_eq!(parse_expr("fainted(#2)", 1).unwrap(), Expr::Not(Box::new(Expr::FoeAlive(Target::Slot(2)))));
         assert_eq!(parse_expr("enemy.just_sent_out", 1).unwrap(), Expr::FoeJustIn);
+        assert_eq!(parse_expr("mimicked", 1).unwrap(), Expr::Mimicked(None));
+        assert_eq!(parse_expr("my.mimicked(Leer)", 1).unwrap(), Expr::Mimicked(Some(MoveRef::new("Leer"))));
+        assert_eq!(parse_expr("knows(Leer)", 1).unwrap(), Expr::Knows(MoveRef::new("Leer")));
+        for text in ["mimicked", "mimicked(Leer)", "knows(Thunder Wave)", "not mimicked and my.last_move == Mimic"] {
+            assert_eq!(parse_expr(text, 1).unwrap().to_string(), text);
+        }
         assert!(parse_expr("my.is(Pidgeot)", 1).is_err() && parse_expr("alive(#7)", 1).is_err() && parse_expr("alive(default)", 1).is_err());
         // Printed back the same way.
         for t in ["foe.is(Pidgeot)", "alive(#3)", "not alive(\"Mr. Mime\")", "foe.just_in and foes_left > 1"] {

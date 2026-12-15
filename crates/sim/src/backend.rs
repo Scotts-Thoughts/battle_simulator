@@ -182,6 +182,29 @@ pub struct MonInfo {
     pub stats: [u16; 5],
 }
 
+/// One of your party's Pokémon, as the state has it (for leaving some out of a test).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PartyMember {
+    pub species: u16,
+    pub species_name: String,
+    pub level: u8,
+    pub hp: u16,
+    pub max_hp: u16,
+    pub egg: bool,
+}
+
+impl PartyMember {
+    /// Whether the battle can send it out (HP left, not an egg).
+    pub fn can_fight(&self) -> bool {
+        self.species != 0 && self.hp != 0 && !self.egg
+    }
+}
+
+/// The party slot the battle sends out first: the first that can fight.
+pub fn lead_slot(party: &[PartyMember]) -> Option<usize> {
+    party.iter().position(PartyMember::can_fight)
+}
+
 /// The battle as it stands at the top of turn 1.
 #[derive(Clone, Debug, Serialize)]
 pub struct BattleInfo {
@@ -229,6 +252,10 @@ pub struct SideState {
     /// Screens and volatile conditions that hold (bits from [`flag_bit`]).
     pub flags: u64,
     pub item: u16,
+    /// Attack, Defense, Speed, Sp.Atk, Sp.Def as the game uses them now, in the generations
+    /// where a stat stops at 999 and at 1 (1 and 2: there Special answers for both Sp.Atk and
+    /// Sp.Def). `None` from Generation 3 on, where stats have no such limit.
+    pub limited_stats: Option<[u16; 5]>,
 }
 
 fn ser_status<S: serde::Serializer>(s: &StatusKind, ser: S) -> Result<S::Ok, S::Error> {
@@ -262,7 +289,25 @@ impl SideState {
     pub fn stage(&self, stat: Stat) -> i8 {
         self.stages[stat.index()]
     }
+
+    /// The stage as the strategy reads it: [`Self::stage`], except that in Generations 1 and 2 a
+    /// stat at 999 counts as +6 and one at 1 as -6. The game will not raise a stat already at 999
+    /// or lower one at 1, so its stage can go no further, and `Curse to atk +6` or
+    /// `when my.atk == +6` would otherwise wait for a stage that never comes.
+    pub fn strategy_stage(&self, stat: Stat) -> i8 {
+        let stage = self.stage(stat);
+        let Some(stats) = &self.limited_stats else { return stage };
+        let Some(&value) = stats.get(stat.index()) else { return stage }; // accuracy, evasion
+        match value {
+            MAX_LIMITED_STAT if stage >= 0 => 6,
+            1 if stage <= 0 => -6,
+            _ => stage,
+        }
+    }
 }
+
+/// Where Generations 1 and 2 stop raising a stat.
+pub const MAX_LIMITED_STAT: u16 = 999;
 
 /// [`BattleState::weather_turns`] of weather from an ability, the overworld or Platinum's fog.
 pub const WEATHER_FOREVER: u8 = u8::MAX;
@@ -727,6 +772,15 @@ pub trait Backend: Send + Sync {
     fn write_lead_species(&self, _m: &mut dyn Machine, _species: u16) -> Result<()> {
         bail!("changing your Pokémon's species is not supported for this game")
     }
+    /// Your party, slot by slot, as the battle will copy it (empty where this game cannot say).
+    fn party(&self, _m: &dyn Machine) -> Vec<PartyMember> {
+        Vec::new()
+    }
+    /// Leave party `slots` (0-based) out of the battle: their HP goes to 0 everywhere the battle
+    /// reads it from, so the battle cannot send them out, as if they were not in the party.
+    fn bench_party(&self, _m: &mut dyn Machine, _slots: &[u8]) -> Result<()> {
+        bail!("leaving party members out is not supported for this game")
+    }
     /// Every species a Pokémon of yours can be, by id, with its name (no eggs or blanks).
     fn species_list(&self) -> Vec<(u16, String)> {
         Vec::new()
@@ -805,5 +859,26 @@ mod tests {
         let r = DamageRange { min: 1, max: 4, ..DamageRange::NONE };
         assert_eq!(r.ko_chance(4), 0.25);
         assert_eq!(DamageRange { ohko: true, ..DamageRange::NONE }.ko_chance(500), 1.0);
+    }
+
+    #[test]
+    fn stat_at_its_limit_reads_as_the_last_stage() {
+        // Flareon at L77 in Crystal: Attack at 999 after +5 (286 x 3.5, capped).
+        let mut side = SideState { stages: [5, 6, -6, 0, 0, 0, 0], limited_stats: Some([999, 400, 40, 209, 232]), ..SideState::default() };
+        assert_eq!(side.strategy_stage(Stat::Atk), 6);
+        assert_eq!(side.strategy_stage(Stat::Def), 6);
+        assert_eq!(side.strategy_stage(Stat::Spe), -6);
+        side.limited_stats.as_mut().unwrap()[2] = 1;
+        side.stages[2] = -5;
+        assert_eq!(side.strategy_stage(Stat::Spe), -6);
+        // Accuracy and evasion have no stat value.
+        assert_eq!(side.strategy_stage(Stat::Acc), 0);
+        // Below the limit, the stage as it is.
+        side.limited_stats.as_mut().unwrap()[0] = 990;
+        assert_eq!(side.strategy_stage(Stat::Atk), 5);
+        // Generation 3 on: no limit.
+        side.limited_stats = None;
+        side.stages[0] = 5;
+        assert_eq!(side.strategy_stage(Stat::Atk), 5);
     }
 }

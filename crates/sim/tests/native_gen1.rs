@@ -79,3 +79,31 @@ fn native_gen1_thunder_hits_178_of_256() {
     eprintln!("native Thunder: {wins} wins of {n} = {:.4} (expected {p0:.4}, z {z:+.2})", wins / n as f64);
     assert!(z.abs() < 3.5, "native Thunder win rate {:.4} is not 178/256", wins / n as f64);
 }
+
+/// The player's Mimic opens the game's "WHICH TECHNIQUE?" menu: `Mimic(Leer)` picks Leer there
+/// natively as the emulator's driver does, the copied move is used against the next enemy, and
+/// `mimicked(...)` conditions follow it.
+#[test]
+fn native_gen1_mimic_picks_the_move_the_strategy_names() {
+    let Some(game) = game(GameKind::Red) else { return };
+    let native = Native::load(&game).expect("native engine");
+    let base = game.backend.new_game(game.default_machine_kind()).expect("new game");
+    // Youngster 1:2's Spearow knows Peck, Growl and Leer.
+    check(&game, &native, &base, &["CLEFAIRY:40:MIMIC,POUND"], "1:2", "default: Mimic(Leer) until my.pp(Leer) > 0, Leer x2, Pound", 6);
+    // Brock: Geodude's Tackle, copied, then used on Onix.
+    check(&game, &native, &base, &["CLEFAIRY:30:MIMIC,POUND"], "BROCK", "Geodude: Mimic(Tackle), Pound\nOnix:\n  when mimicked(Tackle): Tackle\n  Pound\n", 6);
+    // And natively on its own: Tackle (copied from Geodude) is what Clefairy uses on Onix.
+    let spec = FixtureSpec { mons: vec!["CLEFAIRY:30:MIMIC,POUND".into()], trainer: Some("BROCK".into()), badges: true, badge_count: None };
+    let p = sim::prepare(&game, &game.backend.fixture(&base, &spec).unwrap(), &Default::default()).unwrap();
+    let (s, _) = sim::load_strategy("Geodude: Mimic(Tackle), Pound\nOnix:\n  when mimicked(Tackle): Tackle\n  Pound\n", &game, &p.info).unwrap();
+    let config = RunConfig { rng: RngMode::Parity, ..Default::default() };
+    let driver = Driver { game: &game, strategy: &s, snapshot: &p.snapshot, machine: p.machine, config, master_seed: 9 };
+    let start = Start::of(&driver);
+    let (tackle, mimic) = (game.data.find_move("Tackle").unwrap().id, game.data.find_move("Mimic").unwrap().id);
+    for i in 0..6 {
+        let r = sim::native::gen1::run(&native, &driver, &start, i).expect("native run");
+        let on_onix: Vec<u16> = r.log.iter().filter(|l| l.foe_slot == 1).map(|l| l.my_move).collect();
+        assert!(r.log.iter().any(|l| l.my_move == mimic), "run {i}: no Mimic");
+        assert!(!on_onix.is_empty() && on_onix.iter().all(|&m| m == tackle), "run {i}: {on_onix:?}");
+    }
+}

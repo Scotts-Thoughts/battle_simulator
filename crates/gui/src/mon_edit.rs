@@ -625,6 +625,7 @@ mod tests {
                 ability: game.backend.species_abilities(species.unwrap()).first().copied().unwrap_or(0),
                 nature: (rules.generation >= 3).then_some(3),
                 form: 0,
+                benched: Vec::new(),
             };
             original.normalize(&rules);
             original.stats = game.backend.calc_stats(&original);

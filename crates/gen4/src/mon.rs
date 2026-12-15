@@ -325,6 +325,16 @@ pub fn set_personality(bytes: &mut [u8], codec: Codec, personality: u32) {
     store(bytes, codec, &blocks, ext);
 }
 
+/// Set a party Pokémon's HP now (236 bytes), in place: the party extension decrypted, changed
+/// and encrypted again as it was.
+pub fn set_hp(bytes: &mut [u8], codec: Codec, hp: u16) {
+    let (blocks, mut ext) = Mon::plain_parts(bytes, codec);
+    if ext.len() >= 8 {
+        ext[6..8].copy_from_slice(&hp.to_le_bytes());
+        store(bytes, codec, &blocks, ext);
+    }
+}
+
 /// What [`rewrite`] changes in a Pokémon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonEdit {

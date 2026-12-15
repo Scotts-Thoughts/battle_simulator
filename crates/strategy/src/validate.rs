@@ -289,6 +289,16 @@ pub fn validate(strategy: &mut Strategy, info: &dyn GameInfo) -> Vec<Problem> {
     problems
 }
 
+/// Whether a condition asks about `mimicked`.
+fn mentions_mimicked(e: &Expr) -> bool {
+    match e {
+        Expr::Or(a, b) | Expr::And(a, b) => mentions_mimicked(a) || mentions_mimicked(b),
+        Expr::Not(a) => mentions_mimicked(a),
+        Expr::Mimicked(_) => true,
+        _ => false,
+    }
+}
+
 fn species_label(info: &dyn GameInfo, id: u16) -> String {
     info.species_name(id)
 }
@@ -303,6 +313,11 @@ fn check_expr(
     error: &mut dyn FnMut(usize, String),
 ) {
     let generation = info.generation();
+    // `mimicked`: only with Mimic.
+    let knows_mimic = || info.my_moves().iter().any(|&m| m != 0 && is_mimic(&info.move_name(m)));
+    if mentions_mimicked(e) && !knows_mimic() {
+        error(line, "your Pokémon does not know Mimic, so `mimicked` never holds".into());
+    }
     // `foe.is(...)`, `alive(...)`: a mon the trainer has.
     e.foes(&mut |t| {
         let party = info.foe_party();
@@ -332,6 +347,14 @@ fn check_expr(
             MoveUse::Mine | MoveUse::MineDamage => {
                 if !my_moves.contains(&id) {
                     error(line, format!("your Pokémon does not know {name}"));
+                }
+            }
+            // A move Mimic copied from any enemy in the battle, not just the one out.
+            MoveUse::Mimicked => {
+                let party = info.foe_party();
+                let all: Vec<u16> = party.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+                if !all.is_empty() && !all.contains(&id) {
+                    error(line, format!("no enemy Pokémon in this battle knows {name}, so Mimic cannot copy it"));
                 }
             }
             MoveUse::FoeAny | MoveUse::FoeDamage | MoveUse::FoePp => {
@@ -423,6 +446,36 @@ mod tests {
         assert!(p.len() == 1 && !p[0].warning && p[0].message.contains("learns it at level 26"), "{p:?}");
         // With a slot free, the game learns it without asking.
         assert_eq!(check("Rattata: Agility, Swift\n", 1, &[84, 45, 0, 0]), vec![]);
+    }
+
+    #[test]
+    fn mimic_conditions_are_checked() {
+        let mimic = [84, 102, 0, 0];
+        // Mimic is not in the test's names; any id named MIMIC counts.
+        struct WithMimic(Info);
+        impl GameInfo for WithMimic {
+            fn generation(&self) -> u8 { self.0.generation() }
+            fn move_id(&self, n: &str) -> Option<u16> { if n.eq_ignore_ascii_case("mimic") { Some(102) } else { self.0.move_id(n) } }
+            fn move_name(&self, id: u16) -> String { if id == 102 { "MIMIC".into() } else { self.0.move_name(id) } }
+            fn species_id(&self, n: &str) -> Option<u16> { self.0.species_id(n) }
+            fn species_name(&self, id: u16) -> String { self.0.species_name(id) }
+            fn raised_stat(&self, _: u16) -> Option<Stat> { None }
+            fn lowered_stat(&self, _: u16) -> Option<Stat> { None }
+            fn damage_supported(&self, _: u16) -> Result<(), String> { Ok(()) }
+            fn my_moves(&self) -> Vec<u16> { self.0.my_moves() }
+            fn foe_party(&self) -> Vec<(u16, Vec<u16>)> { self.0.foe_party() }
+        }
+        let run = |text: &str, generation: u8, moves: &[u16]| {
+            let mut s = parse(text).unwrap();
+            validate(&mut s, &WithMimic(Info { generation, moves: moves.to_vec() }))
+        };
+        assert_eq!(run("Rattata:\n  when mimicked(Tackle): Tackle\n  Mimic(Tackle), Thunder Shock\n", 1, &mimic), vec![]);
+        assert_eq!(run("Rattata:\n  when not mimicked and foe.last_move == Tackle: Mimic\n  when knows(Tackle): Tackle\n  Thunder Shock\n", 2, &mimic), vec![]);
+        // No enemy knows Swift; no Mimic at all.
+        let p = run("Rattata:\n  when mimicked(Swift): Thunder Shock\n  Thunder Shock\n", 1, &mimic);
+        assert!(p.len() == 1 && p[0].message.contains("no enemy"), "{p:?}");
+        let p = run("Rattata:\n  when mimicked: Growl\n  Thunder Shock\n", 1, &[84, 45, 0, 0]);
+        assert!(p.iter().any(|p| p.message.contains("does not know Mimic")), "{p:?}");
     }
 
     #[test]

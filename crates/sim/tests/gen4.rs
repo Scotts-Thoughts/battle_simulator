@@ -522,6 +522,30 @@ fn fixture_reaches_every_trainer() {
     }
 }
 
+/// Party members left out (`MonConfig::benched`) on a state made from a replay at the start of a
+/// battle: their HP is 0 in every copy of the party the battle reads, the lead stays the lead.
+#[test]
+fn platinum_party_members_can_be_left_out() {
+    let Some(game) = game(GameKind::Platinum) else { return };
+    let Some(state) = fixture("platinum-roark-start.save_state") else { return };
+    let p0 = sim::prepare(&game, &state, &Default::default()).unwrap();
+    let lead = sim::backend::lead_slot(&p0.party).expect("a lead");
+    let others: Vec<u8> = (0..p0.party.len()).filter(|&i| i != lead && p0.party[i].can_fight()).map(|i| i as u8).collect();
+    assert!(!others.is_empty(), "the fixture's party: {:?}", p0.party);
+    let cfg = sim::edit::MonConfig { benched: others.clone(), ..p0.lead.clone().unwrap() };
+    let p = sim::prepare(&game, &state, &sim::SetupOptions { mon: Some(cfg), ..Default::default() }).unwrap();
+    assert_eq!((p.info.me.species, p.info.me.hp), (p0.info.me.species, p0.info.me.hp));
+    assert_eq!(p.party, p0.party, "the party as the state has it");
+    let mut m = game.machine(p.machine).unwrap();
+    game.backend.load_state(m.as_mut(), &p.snapshot).unwrap();
+    let after = game.backend.party(m.as_ref());
+    for &s in &others {
+        assert_eq!(after[s as usize].hp, 0, "slot {s}: {:?}", after[s as usize]);
+    }
+    assert_eq!(after[lead].hp, p0.party[lead].hp);
+    assert_eq!(p.info.my_party_size as usize, p0.party.len(), "the battle's party still lists them");
+}
+
 /// Your Pokémon changed without a new save state (`sim::edit`), on a state made from a replay at
 /// the start of a battle: the change goes into the battle's copy of the party before the send-out,
 /// so the game builds the battle from it (any ability: Generation 4 stores the ability itself).

@@ -689,6 +689,52 @@ fn firered_configured_pokemon_reaches_the_battle() {
     configure(GameKind::FireRed, LANCE_MON, "413", "Blizzard", Some("Leftovers"));
 }
 
+/// Party members left out (`MonConfig::benched`): their HP is 0 in the prepared battle, the lead
+/// and its battle data stay as they were, the party is reported as the state had it, and the lead
+/// itself cannot be left out.
+fn bench(kind: GameKind, mons: &[&str], trainer: &str) {
+    let Some(game) = game(kind) else { return };
+    let state = fixture(game, mons, trainer);
+    let p0 = sim::prepare(game, &state, &Default::default()).unwrap();
+    assert_eq!(p0.party.len(), mons.len(), "{kind:?}");
+    assert!(p0.party.iter().all(|m| m.can_fight()), "{kind:?}: {:?}", p0.party);
+    let mut cfg = p0.lead.clone().expect("the lead's settings");
+    cfg.benched = vec![1, 2];
+    let p = sim::prepare(game, &state, &sim::SetupOptions { mon: Some(cfg.clone()), ..Default::default() }).unwrap();
+    assert_eq!(p.mon.as_ref().map(|m| m.benched.clone()), Some(vec![1, 2]), "{kind:?}");
+    assert_eq!(p.party, p0.party, "{kind:?}: the party as the state has it");
+    assert_eq!((p.info.me.species, p.info.me.hp, p.info.me.moves), (p0.info.me.species, p0.info.me.hp, p0.info.me.moves), "{kind:?}");
+    let mut m = game.machine(p.machine).unwrap();
+    game.backend.load_state(m.as_mut(), &p.snapshot).unwrap();
+    let hp: Vec<u16> = game.backend.party(m.as_ref()).iter().map(|m| m.hp).collect();
+    assert_eq!(hp, [p0.party[0].hp, 0, 0], "{kind:?}");
+
+    cfg.benched = vec![0];
+    let e = sim::prepare(game, &state, &sim::SetupOptions { mon: Some(cfg), ..Default::default() }).err().expect("the lead cannot be left out");
+    assert!(format!("{e:#}").contains("leads the party"), "{kind:?}: {e:#}");
+}
+
+#[test]
+fn red_party_members_can_be_left_out() {
+    bench(GameKind::Red, &["Nidoking:65:Earthquake", "Tentacool:20:Surf", "Diglett:20:Cut"], "43:1");
+}
+
+#[test]
+fn crystal_party_members_can_be_left_out() {
+    let Some(game) = game(GameKind::Crystal) else { return };
+    bench(GameKind::Crystal, &["Quagsire:40:Surf", "Sentret:10:Cut", "Pidgey:10:Fly"], &joey(game));
+}
+
+#[test]
+fn emerald_party_members_can_be_left_out() {
+    bench(GameKind::Emerald, &[WALLACE_MON, "Zigzagoon:10:Cut", "Tentacool:20:Surf"], "335");
+}
+
+#[test]
+fn firered_party_members_can_be_left_out() {
+    bench(GameKind::FireRed, &[LANCE_MON, "Rattata:10:Cut", "Tentacool:20:Surf"], "413");
+}
+
 /// Your Pokémon swapped for another species (`write_lead_species`, then the rest of the change):
 /// from an overworld state the game builds the battle from the new species, its own stats, moves
 /// and name; from a state saved after the send-out the swap is refused.

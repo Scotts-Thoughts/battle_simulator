@@ -195,6 +195,7 @@ impl Gen1 {
             last_move: s.used_move as u16,
             flags: 0,
             item: 0,
+            limited_stats: Some([s.mon.stats[0], s.mon.stats[1], s.mon.stats[2], s.mon.stats[3], s.mon.stats[3]]),
         };
         let flags = [
             (Flag::Reflect, s.has(status::HAS_REFLECT_UP)),
@@ -798,6 +799,37 @@ impl Backend for Gen1 {
         nick.resize(gen1::state::NAME_LENGTH as usize, 0x50);
         let nk = a.wPartyMonNicks.offset(slot * gen1::state::NAME_LENGTH);
         emu.write(nk.bank, nk.addr, &nick);
+        Ok(())
+    }
+
+    fn party(&self, m: &dyn Machine) -> Vec<PartyMember> {
+        let a = &self.addrs;
+        let emu = gb(m);
+        let count = emu.read(a.wPartyCount.bank, a.wPartyCount.addr).min(6) as u16;
+        (0..count)
+            .map(|i| {
+                let at = a.wPartyMon1.offset(i * PARTYMON_STRUCT_LENGTH);
+                let c = gb_mon::read_party(&emu.read_bytes(at.bank, at.addr, gb_mon::GEN1.party_len), &gb_mon::GEN1);
+                let egg = false;
+                PartyMember {
+                    species: c.species,
+                    species_name: if egg { "Egg".into() } else { self.data.species_name(c.species as u8).to_string() },
+                    level: c.level,
+                    hp: c.hp.unwrap_or(0),
+                    max_hp: c.stats[0],
+                    egg,
+                }
+            })
+            .collect()
+    }
+
+    fn bench_party(&self, m: &mut dyn Machine, slots: &[u8]) -> Result<()> {
+        let a = &self.addrs;
+        let emu = gb_mut(m);
+        for &s in slots {
+            let at = a.wPartyMon1.offset(s as u16 * PARTYMON_STRUCT_LENGTH + gb_mon::GEN1.hp as u16);
+            emu.write(at.bank, at.addr, &[0, 0]);
+        }
         Ok(())
     }
 

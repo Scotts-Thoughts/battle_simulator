@@ -50,6 +50,11 @@ pub trait Controller<B: ?Sized> {
     /// A level-up offers `new_move` with every slot full: the slot to forget for it, or `None`
     /// to not learn it.
     fn learn_move(&mut self, battle: &B, new_move: u16) -> Option<u8>;
+    /// Generation 1's Mimic, used by the player: the enemy's move slot (0-3) to copy from the
+    /// "WHICH TECHNIQUE?" menu, or `None` for the one under the cursor when it opens (the first).
+    fn mimic_pick(&mut self, _battle: &B) -> Option<u8> {
+        None
+    }
     /// Something happened; return false to stop the battle now.
     fn event(&mut self, battle: &B, event: &Event) -> bool;
 }

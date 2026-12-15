@@ -161,6 +161,7 @@ impl Gen3 {
             last_move: b.last_move,
             flags: 0,
             item: m.item,
+            limited_stats: None,
         };
         let flags = [
             (Flag::Reflect, side_status & side::REFLECT != 0),
@@ -766,6 +767,7 @@ impl Backend for Gen3 {
             exp: Some(mon.experience),
             nature: Some((mon.personality % 25) as u8),
             form: 0,
+            benched: Vec::new(),
         })
     }
 
@@ -842,6 +844,34 @@ impl Backend for Gen3 {
         }
         gen3::mon::set_species(&mut b, self.addrs.mon_codec, species, self.data.exp_at_level(info.growth_rate, level), nickname);
         g.write(at, &b);
+        Ok(())
+    }
+
+    fn party(&self, m: &dyn Machine) -> Vec<PartyMember> {
+        let v = gba(m).view();
+        let party = self.addrs.gPlayerParty;
+        (0..party_size(&v, party))
+            .map(|i| {
+                let mon = self.party_mon(&v, party, i);
+                PartyMember {
+                    species: mon.species,
+                    species_name: if mon.is_egg { "Egg".into() } else { self.data.species_name(mon.species).to_string() },
+                    level: mon.level,
+                    hp: mon.hp,
+                    max_hp: mon.max_hp,
+                    egg: mon.is_egg,
+                }
+            })
+            .collect()
+    }
+
+    fn bench_party(&self, m: &mut dyn Machine, slots: &[u8]) -> Result<()> {
+        let party = self.addrs.gPlayerParty;
+        let g = gba_mut(m);
+        // HP now: bytes 86-87, outside the encrypted part.
+        for &s in slots {
+            g.write(party + s as u32 * MON_SIZE as u32 + 86, &[0, 0]);
+        }
         Ok(())
     }
 

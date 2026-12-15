@@ -160,6 +160,10 @@ impl<B> Controller<B> for Shared<'_, B> {
         self.0.borrow_mut().learn_move(b, new_move)
     }
 
+    fn mimic_pick(&mut self, b: &B) -> Option<u8> {
+        self.0.borrow_mut().mimic_pick(b)
+    }
+
     fn event(&mut self, b: &B, event: &Event) -> bool {
         self.0.borrow_mut().event(b, event)
     }
@@ -181,6 +185,8 @@ pub struct Recorder<'a, B> {
     learnset: Option<Vec<u16>>,
     declined: Vec<u16>,
     learned: Vec<(u8, u16, u16)>,
+    /// The move this turn's decision has Mimic copy (`Mimic(Leer)`), for Generation 1's menu.
+    copy: Option<u16>,
     last_hit_on_me: Option<Hit>,
     status_at_hit: (StatusKind, bool),
     outcome: Option<Outcome>,
@@ -226,6 +232,7 @@ impl<'a, B> Recorder<'a, B> {
             learnset: None,
             declined: Vec::new(),
             learned: Vec::new(),
+            copy: None,
             last_hit_on_me: None,
             status_at_hit: (StatusKind::None, false),
             outcome: None,
@@ -412,7 +419,16 @@ impl<B> Recorder<'_, B> {
             l.reason = Some(why);
             l.foe_move = foe_move;
         }
+        self.copy = d.copy;
         Some(Choice { slot: d.slot as u8 })
+    }
+
+    /// Mimic's menu of the enemy's moves: the one this turn's decision names, if the enemy out
+    /// knows it (else the menu's first).
+    fn mimic_pick(&mut self, b: &B) -> Option<u8> {
+        let want = self.copy?;
+        let foe = self.state(b).foe.moves;
+        foe.iter().position(|&m| m == want && m != 0).map(|s| s as u8)
     }
 
     fn learn_move(&mut self, b: &B, new_move: u16) -> Option<u8> {

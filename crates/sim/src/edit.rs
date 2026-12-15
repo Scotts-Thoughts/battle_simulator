@@ -50,6 +50,10 @@ pub struct MonConfig {
     /// Form (Generation 4; it can change base stats): shown, not changed.
     #[serde(default)]
     pub form: u8,
+    /// Party slots (0-based) left out of the battle (HM users and the like): their HP is set to 0,
+    /// so the battle cannot send them out. Never the slot of the Pokémon this config is for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub benched: Vec<u8>,
 }
 
 /// What a game lets you change, and the limits of each value.
@@ -181,6 +185,10 @@ impl MonConfig {
     pub fn changes(&self, other: &MonConfig, move_name: impl Fn(u16) -> String, item_name: impl Fn(u16) -> String, ability_name: impl Fn(u16) -> String) -> Vec<String> {
         const STATS: [&str; 6] = ["HP", "Atk", "Def", "Spe", "SpA", "SpD"];
         let mut out = Vec::new();
+        if self.benched != other.benched {
+            let slots: Vec<String> = self.benched.iter().map(|s| (s + 1).to_string()).collect();
+            out.push(if slots.is_empty() { "whole party in".to_string() } else { format!("party slot {} left out", slots.join(", ")) });
+        }
         if self.level != other.level {
             out.push(format!("level {} (was {})", self.level, other.level));
         }
@@ -427,7 +435,7 @@ mod tests {
     use super::*;
 
     fn cfg() -> MonConfig {
-        MonConfig { species: 1, level: 50, exp: Some(125_000), stats: [100; 6], hp: Some(100), moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], evs: [300; 6], item: 4, ability: 9, nature: None, form: 0 }
+        MonConfig { species: 1, level: 50, exp: Some(125_000), stats: [100; 6], hp: Some(100), moves: [1, 2, 0, 0], pp: [10, 70, 5, 0], ivs: [31; 6], evs: [300; 6], item: 4, ability: 9, nature: None, form: 0, benched: Vec::new() }
     }
 
     #[test]

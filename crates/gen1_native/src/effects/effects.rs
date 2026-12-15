@@ -586,7 +586,7 @@ impl Battle<'_> {
     }
 
     /// `MimicEffect`: the enemy copies one of the player's moves at random; the player's Mimic
-    /// opens a move menu (handed over).
+    /// opens a menu of the enemy's moves, where the controller picks.
     pub(crate) fn mimic_effect(&mut self) {
         let r = &self.e.ram;
         self.move_hit_test();
@@ -602,7 +602,7 @@ impl Battle<'_> {
             if self.bit(r.wEnemyBattleStatus1, INVULNERABLE) {
                 return;
             }
-            self.unsupported("Mimic on the player's side (a move menu)");
+            self.player_mimic_menu();
             return;
         };
         if invulnerable {
@@ -624,6 +624,35 @@ impl Battle<'_> {
             (r.wEnemyMonMoves, self.r(r.wEnemyMoveListIndex))
         };
         self.w(moves + idx as u16, d);
+        self.w(r.wNamedObjectIndex, d);
+        self.play_current_move_animation();
+        self.note_status_change();
+    }
+
+    /// `MimicEffect.letPlayerChooseMove`: `MoveSelectionMenu` with `wMoveMenuType` 1 lists the
+    /// enemy's moves; the controller picks one (else the cursor's first place, the first move).
+    /// The menu takes only up, down and A, so a move is always copied. It goes into the slot
+    /// `wCurrentMenuItem` held before the menu (the slot Mimic, or Metronome, was picked from).
+    fn player_mimic_menu(&mut self) {
+        let r = &self.e.ram;
+        let into = self.r(r.wCurrentMenuItem);
+        if into > 3 {
+            self.unsupported("Mimic with the menu cursor past the move slots");
+            return;
+        }
+        let pick = self.ask_mimic();
+        if self.halted() {
+            return;
+        }
+        let known = (0..4u16).take_while(|&i| self.r(r.wEnemyMonMoves + i) != 0).count().max(1) as u8;
+        let c = pick.filter(|&c| c < known).unwrap_or(0);
+        // The menu's leftovers outside the screen: its type and the swap marker SelectMenuItem
+        // clears; wCurrentMenuItem ends 0-based on the pick.
+        self.w(r.wMoveMenuType, 1);
+        self.w(r.wMenuItemToSwap, 0);
+        self.w(r.wCurrentMenuItem, c);
+        let d = self.r(r.wEnemyMonMoves + c as u16);
+        self.w(r.wBattleMonMoves + into as u16, d);
         self.w(r.wNamedObjectIndex, d);
         self.play_current_move_animation();
         self.note_status_change();

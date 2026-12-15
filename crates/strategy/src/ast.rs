@@ -201,6 +201,9 @@ pub fn is_best(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("best")
 }
 
+/// Mimic's move id, the same in every generation.
+pub const MIMIC: u16 = 102;
+
 /// Whether a move is Mimic, by name.
 pub fn is_mimic(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("mimic")
@@ -504,6 +507,11 @@ pub enum Expr {
     /// `foe.just_in`: the enemy mon out has just come in (sent out, or dragged out by Roar or
     /// Whirlwind): this is the first move I choose against it.
     FoeJustIn,
+    /// `knows(Leer)`: one of my moves right now is that one, a move Mimic copied included.
+    Knows(MoveRef),
+    /// `mimicked(Leer)`: my Mimic has copied that move (it holds Mimic's slot for the rest of the
+    /// battle, or until my Pokémon leaves the field). `mimicked` alone: it has copied a move.
+    Mimicked(Option<MoveRef>),
     Const(bool),
 }
 
@@ -542,6 +550,8 @@ impl Expr {
                 f(m, if *who == Who::Me { MoveUse::Mine } else { MoveUse::FoeAny })
             }
             Expr::InKoRange { mv: Some(m), .. } => f(m, MoveUse::FoeDamage),
+            Expr::Knows(m) => f(m, MoveUse::Mine),
+            Expr::Mimicked(Some(m)) => f(m, MoveUse::Mimicked),
             Expr::CanKo { mv, .. } => f(mv, MoveUse::MineDamage),
             _ => {}
         }
@@ -561,4 +571,6 @@ pub enum MoveUse {
     FoePp,
     /// An enemy move whose damage the calculator must predict.
     FoeDamage,
+    /// A move my Mimic copies: one some enemy in the battle knows.
+    Mimicked,
 }

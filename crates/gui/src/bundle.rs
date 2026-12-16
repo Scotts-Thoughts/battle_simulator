@@ -186,6 +186,7 @@ mod tests {
             elapsed: 1.0,
             opening_frames: 0,
             dir: PathBuf::new(),
+            records_size: None,
         };
         let path = tmp.join("x.battlesim");
         let c = Contents { spec: &spec, game: "Pokémon Red", battle_info: serde_json::json!({}), result: Some((&meta, &[])), summary: "s".into() };

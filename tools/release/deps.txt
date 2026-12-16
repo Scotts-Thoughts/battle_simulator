@@ -5,4 +5,4 @@
 #
 # repository                             folder on A:              commit
 Scotts-Thoughts/supershuckie             Programs\supershuckie     390b848a4cb869747be2c69b651d25971d6cb2fe
-Scotts-Thoughts/pkmn_yellow_xp_router    pkmn_yellow_xp_router     6ae77bd48d467954c45fad92a22eb28ea14984fa
+Scotts-Thoughts/pkmn_yellow_xp_router    pkmn_yellow_xp_router     0ac6c500f6131334ae1f320501cd35b12e866fbf

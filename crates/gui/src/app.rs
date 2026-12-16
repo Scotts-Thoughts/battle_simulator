@@ -83,6 +83,7 @@ mod graphics_ui;
 mod roms_ui;
 mod route_ui;
 mod sent_ui;
+mod storage_ui;
 mod variant_ui;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -459,6 +460,8 @@ pub struct App {
     picker: variant_ui::Picker,
     /// A variant to delete once confirmed.
     confirm_delete: Option<u64>,
+    /// How much past runs take, and clearing them (storage_ui.rs).
+    storage: storage_ui::StorageState,
     /// Every save state with variants (for the replay's list), and when it was read.
     briefs: (Option<Instant>, std::collections::HashMap<String, variants::Brief>),
     /// Other battles against this trainer with variants, to copy from, and when they were read.
@@ -493,6 +496,7 @@ pub struct App {
 impl App {
     pub fn new(paths: PathOverrides) -> App {
         let prefs = Prefs::load();
+        library::keep_logs(prefs.logs_kept);
         // Command-line paths win; otherwise the remembered ones; blank means automatic (the game
         // is told from the save state, its ROM and symbols found on this PC).
         let pick = |cli: &Option<PathBuf>, saved: &str| match cli {
@@ -590,6 +594,7 @@ impl App {
             renaming: None,
             picker: Default::default(),
             confirm_delete: None,
+            storage: storage_ui::StorageState::new(),
             briefs: (None, Default::default()),
             others: (None, Vec::new()),
             compare: None,
@@ -658,6 +663,7 @@ impl App {
         ctx: &egui::Context,
     ) -> anyhow::Result<App> {
         let mut app = App::new(paths);
+        app.storage.off = true;
         // The main window updates; a window watching one run never does.
         app.updater = Updater::off("This window only watches a run; the main window checks for updates.");
         app.state = state.display().to_string();
@@ -1225,7 +1231,14 @@ impl App {
     }
 
     /// Open a past result: load its test, then show its battles once the state has loaded.
+    /// One whose battles were cleared loads its test alone, to run again.
     fn open_result(&mut self, meta: &ResultMeta) {
+        if library::battles_cleared(&meta.dir) {
+            self.apply_spec(&meta.spec);
+            self.screen = Screen::Test;
+            self.say(format!("This run's battles were cleared to save space ({:.1}% of {} battles won). Its test is loaded: Run plays it again.", meta.win_rate * 100.0, library::group(meta.battles)));
+            return;
+        }
         match library::load_records(&meta.dir) {
             Ok(records) => {
                 self.apply_spec(&meta.spec);
@@ -4637,7 +4650,7 @@ impl App {
                         egui::ScrollArea::vertical().id_salt("sel-log").max_height(220.0).show(ui, |ui| {
                             if rec.log.is_empty() {
                                 ui.label(
-                                    egui::RichText::new(format!("No turn log kept: a test across levels, EVs or PP keeps the first {} battles' at each value, a comparison or a route the first {}. Watch this run to see it played.", library::group(crate::compare::LOGGED), library::group(crate::compare::LOGGED_VARIANT)))
+                                    egui::RichText::new(format!("No turn log kept: a test across levels, EVs or PP keeps the first {} battles' at each value, a comparison or a route the first {}, and a saved run as many as Settings (Disk space) says. Watch this run to see it played.", library::group(crate::compare::LOGGED), library::group(crate::compare::LOGGED_VARIANT)))
                                         .color(theme::FAINT),
                                 );
                             } else {
@@ -4700,6 +4713,11 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(egui::RichText::new("Runs").bold().size(14.0));
                 self.run_settings_ui(ui);
+            });
+            ui.add_space(4.0);
+            theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.storage_card(ui);
             });
             ui.add_space(4.0);
             theme::card().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
@@ -4937,9 +4955,19 @@ impl App {
         self.scan_library(ui.ctx());
         let mut open: Option<ResultMeta> = None;
         let mut delete: Option<PathBuf> = None;
+        let mut disk_space = false;
         let mut heights = std::mem::take(&mut self.card_heights);
         egui::ScrollArea::vertical().id_salt("past").show(ui, |ui| {
             Self::page_title(ui, "History", "Every finished run, newest first, from Run and from the queue. Open one to see its battles again.");
+            if let Some((line, over)) = self.storage_line() {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(line).size(12.5).color(if over { theme::WARN } else { theme::MUTED }));
+                    if ui.add(theme::ghost("Disk space…").small()).on_hover_text("Set how much to keep, and clear old runs (Settings)").clicked() {
+                        disk_space = true;
+                    }
+                });
+                ui.add_space(4.0);
+            }
             if !self.history.is_empty() {
                 self.session_card(ui);
                 ui.add_space(10.0);
@@ -4978,6 +5006,7 @@ impl App {
                                     if m.stalled > 0 {
                                         parts.push(format!("{} stalled", library::group(m.stalled)));
                                     }
+                                    parts.push(m.records_size.map(crate::storage::size).unwrap_or_else(|| "battles cleared".into()));
                                     ui.label(egui::RichText::new(parts.join(" · ")).size(12.5).color(theme::MUTED));
                                 });
                             });
@@ -4989,7 +5018,8 @@ impl App {
                             if ui.add(theme::ghost("Folder").small()).on_hover_text(m.dir.display().to_string()).clicked() {
                                 issues_screen::open_path(&m.dir);
                             }
-                            if ui.add(theme::ghost("Open")).on_hover_text("Load its battle and strategy, and show these results under Results").clicked() {
+                            let tip = if m.records_size.is_some() { "Load its battle and strategy, and show these results under Results" } else { "Load its battle and strategy, to run again (its battles were cleared)" };
+                            if ui.add(theme::ghost("Open")).on_hover_text(tip).clicked() {
                                 open = Some(m.clone());
                             }
                             let from = match m.source.as_str() {
@@ -5009,6 +5039,9 @@ impl App {
             }
         });
         self.card_heights = heights;
+        if disk_space {
+            self.screen = Screen::Settings;
+        }
         if let Some(m) = open {
             if self.job.is_some() {
                 self.say("Wait for the run to finish (or stop it) before opening another result");
@@ -5650,6 +5683,7 @@ pub(crate) fn result_meta(spec: &TestSpec, source: &str, s: &Summary, battles: u
         elapsed,
         opening_frames: 0,
         dir: PathBuf::new(),
+        records_size: None,
     }
 }
 
@@ -5690,6 +5724,7 @@ impl App {
         self.check_disk();
         self.sync_variants(ctx);
         self.poll_compare(ctx);
+        self.poll_storage(ctx);
         if self.strategy_path.is_some() {
             // Wake up now and then to notice edits made to the file elsewhere.
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -5739,6 +5774,7 @@ impl App {
         self.shortcuts(ctx);
         self.top_bar(ctx);
         self.status_strip(ctx);
+        self.storage_warning(ctx);
         self.rail(ctx);
         if self.screen.is_step() {
             self.last_step = self.screen;
@@ -5806,6 +5842,7 @@ impl App {
             self.video = None;
         }
         self.poll_roms(ctx);
+        self.storage_dialog(ctx);
         self.drag_and_drop(ctx);
     }
 }

@@ -24,6 +24,7 @@ mod reset_times;
 mod router_link;
 mod report;
 mod sprites;
+mod storage;
 mod theme;
 mod trainer_art;
 mod updater;

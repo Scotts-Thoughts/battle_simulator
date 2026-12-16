@@ -60,6 +60,12 @@ pub struct Prefs {
     pub run_colour: bool,
     /// Where graphics were last exported to.
     pub graphics_dir: String,
+    /// The most past runs should take on disk, in GB (0: no limit).
+    pub storage_limit: u32,
+    /// Over the limit, clear the oldest runs' battles without asking (else only warn).
+    pub storage_auto: bool,
+    /// How many battles of a run are saved with their turn log (`storage::ALL_LOGS`: every one).
+    pub logs_kept: u64,
 }
 
 impl Default for Prefs {
@@ -99,6 +105,9 @@ impl Default for Prefs {
             graphic_script: String::new(),
             run_colour: true,
             graphics_dir: String::new(),
+            storage_limit: 10,
+            storage_auto: false,
+            logs_kept: 10_000,
         }
     }
 }
@@ -162,6 +171,9 @@ impl Prefs {
                 "graphic_script" => p.graphic_script = v.into(),
                 "run_colour" => p.run_colour = v != "0",
                 "graphics_dir" => p.graphics_dir = v.into(),
+                "storage_limit" => p.storage_limit = v.parse().unwrap_or(p.storage_limit),
+                "storage_auto" => p.storage_auto = v == "1",
+                "logs_kept" => p.logs_kept = v.parse().unwrap_or(p.logs_kept),
                 _ => {}
             }
         }
@@ -191,7 +203,7 @@ impl Prefs {
     fn text(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nlevels_target={}\ngraphics_full_axis={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\nevs_runs={}\nev_stat={}\npps_runs={}\n{}",
+            "state={}\nstrategy={}\nrecent_states={}\nrecent_strategies={}\nruns={}\nuse_ci={}\nci={}\nideal={}\nturbo={}\nfast={}\naccurate_time={}\nthreads={}\nseed={}\nrom={}\nsym={}\nboot_rom={}\nshow_text={}\ncompare_until_clear={}\ncompare_runs={}\ncompare_cap={}\nlevels_runs={}\nlevels_target={}\ngraphics_full_axis={}\nroute={}\nroute_runs={}\nnative={}\ngraphic_script={}\nrun_colour={}\ngraphics_dir={}\nevs_runs={}\nev_stat={}\npps_runs={}\nstorage_limit={}\nstorage_auto={}\nlogs_kept={}\n{}",
             self.state,
             self.strategy,
             self.recent_states.join("\t"),
@@ -224,6 +236,9 @@ impl Prefs {
             self.evs_runs,
             self.ev_stat,
             self.pps_runs,
+            self.storage_limit,
+            b(self.storage_auto),
+            self.logs_kept,
             self.replay.as_ref().map(|r| format!("replay={r}\n")).unwrap_or_default()
         )
     }
@@ -276,6 +291,16 @@ mod tests {
         assert_eq!(back.runs, 250);
         let ideal = Prefs::parse(&Prefs { native: false, ideal: true, ..Prefs::default() }.text());
         assert!(!ideal.native && ideal.ideal);
+    }
+
+    /// The disk space settings come back; prefs from before them only warn.
+    #[test]
+    fn disk_space_settings_are_kept() {
+        let old = Prefs::parse("runs=5");
+        assert!(old.storage_limit == 10 && !old.storage_auto && old.logs_kept == 10_000);
+        let p = Prefs { storage_limit: 0, storage_auto: true, logs_kept: u64::MAX, ..Prefs::default() };
+        let back = Prefs::parse(&p.text());
+        assert_eq!((back.storage_limit, back.storage_auto, back.logs_kept), (0, true, u64::MAX));
     }
 
     /// The replay comes back with the prefs while its file is there, and one that was closed

@@ -3,7 +3,8 @@
 //! A test is everything a run needs, copied: the save state's path, the strategy's text (not just
 //! its file, so later edits do not change a queued test), the run settings and the game files.
 //! Saved tests live in `tests/`, the queue in `queue.json`, and every finished run in
-//! `results/<when>-<name>/` (`result.json` with the numbers, `records.json` with every battle).
+//! `results/<when>-<name>/` (`result.json` with the numbers, `records.json` with every battle,
+//! which `storage.rs` clears: a run without one keeps only its numbers).
 
 use crate::issues::{now, slug};
 use crate::prefs;
@@ -11,6 +12,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sim::driver::{RngMode, RunRecord};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -269,11 +271,17 @@ pub struct ResultMeta {
     pub opening_frames: u64,
     #[serde(skip)]
     pub dir: PathBuf,
+    /// What its battles take on disk, as `results` found it; `None` once they are cleared.
+    #[serde(skip)]
+    pub records_size: Option<u64>,
 }
 
 pub fn results() -> Vec<ResultMeta> {
     let Some(dir) = root("results") else { return vec![] };
     let mut out: Vec<ResultMeta> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| result_at(&e.path())).collect();
+    for m in &mut out {
+        m.records_size = std::fs::metadata(m.dir.join("records.json")).ok().map(|f| f.len());
+    }
     out.sort_by(|a, b| b.finished.cmp(&a.finished));
     out
 }
@@ -315,9 +323,50 @@ pub fn new_result_dir(meta: &ResultMeta) -> Result<PathBuf> {
 
 /// Write a result into its folder (`new_result_dir`).
 pub fn write_result(dir: &Path, meta: &ResultMeta, records: &[RunRecord]) -> Result<()> {
-    // Not indented, unlike the small files: 100,000 battles were 1.4 GB, most of it spaces.
-    write_bytes(&dir.join("records.json"), &serde_json::to_vec(records)?)?;
-    write_json(&dir.join("result.json"), meta)
+    write_bytes(&dir.join("records.json"), &records_json(records, LOGS_KEPT.load(Ordering::Relaxed))?)?;
+    let written = write_json(&dir.join("result.json"), meta);
+    SAVES.fetch_add(1, Ordering::Relaxed);
+    written
+}
+
+/// How many battles of a result are saved with their turn log (Settings, Disk space).
+static LOGS_KEPT: AtomicU64 = AtomicU64::new(crate::storage::ALL_LOGS);
+/// Results written since the app opened.
+static SAVES: AtomicU64 = AtomicU64::new(0);
+
+pub fn keep_logs(battles: u64) {
+    LOGS_KEPT.store(battles, Ordering::Relaxed);
+}
+
+/// Goes up as each result is written, so the disk space is measured again.
+pub fn saves() -> u64 {
+    SAVES.load(Ordering::Relaxed)
+}
+
+/// The battles as JSON, the first `logs` of them with their turn log. Not indented, unlike the
+/// small files: 100,000 battles were 1.4 GB, most of it spaces.
+fn records_json(records: &[RunRecord], logs: u64) -> Result<Vec<u8>> {
+    let mut out = vec![b'['];
+    for (i, r) in records.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        if (i as u64) < logs || r.log.is_empty() {
+            serde_json::to_writer(&mut out, r)?;
+        } else {
+            let mut short = r.clone();
+            short.log = vec![];
+            serde_json::to_writer(&mut out, &short)?;
+        }
+    }
+    out.push(b']');
+    Ok(out)
+}
+
+/// Whether a finished result's battles were cleared: its numbers are written last, so one that
+/// has them and no battles had them deleted.
+pub fn battles_cleared(dir: &Path) -> bool {
+    dir.join("result.json").is_file() && !dir.join("records.json").exists()
 }
 
 /// One result's numbers, from its folder.
@@ -335,6 +384,24 @@ pub fn load_records(dir: &Path) -> Result<Vec<RunRecord>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Past the first few battles the turn logs are left out, and nothing else.
+    #[test]
+    fn turn_logs_are_kept_for_the_first_battles() {
+        let record: RunRecord = serde_json::from_str(
+            r#"{"run":0,"outcome":"Loss","stall_reason":null,"turns":1,"frames":7,"my_hp":0,"my_max_hp":200,"foe_slot":1,"foe_species":196,"foes_left":5,"ko":null,"interrupts":[[1,0]],"fallbacks":3,
+            "log":[{"turn":1,"foe_slot":0,"foe_species":25,"my_move":174,"reason":"x","foe_move":204,"my_hp":196,"foe_hp":170,"my_status":"none","foe_status":"none","my_stages":[0,0,0,0,0,0,0],"hits":[]}]}"#,
+        )
+        .unwrap();
+        let records: Vec<RunRecord> = (0..3).map(|run| RunRecord { run, ..record.clone() }).collect();
+        for (logs, want) in [(0, [0, 0, 0]), (2, [1, 1, 0]), (u64::MAX, [1, 1, 1])] {
+            let got: Vec<RunRecord> = serde_json::from_slice(&records_json(&records, logs).unwrap()).unwrap();
+            assert_eq!(got.iter().map(|r| r.log.len()).collect::<Vec<_>>(), want);
+            assert!(got.iter().enumerate().all(|(i, r)| (r.run, r.frames, r.fallbacks) == (i as u64, 7, 3)));
+        }
+        assert_eq!(records_json(&records, u64::MAX).unwrap(), serde_json::to_vec(&records).unwrap());
+        assert_eq!(records_json(&[], 5).unwrap(), b"[]");
+    }
 
     #[test]
     fn helpers() {

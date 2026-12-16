@@ -5,7 +5,7 @@
 //! (or only the major ones) with your Pokémon as the route has it, each with its current strategy.
 
 use crate::theme::Bold;
-use super::{App, PathBuf, Screen};
+use super::{App, PathBuf};
 use crate::compare::{self, CompareJob, Kind, Until};
 use crate::form::display_name;
 use crate::library;
@@ -608,7 +608,6 @@ impl App {
                 Act::OpenResult(dir) => match library::read_meta(&dir) {
                     Some(m) if self.job.is_none() => {
                         self.open_result(&m);
-                        self.screen = Screen::Results;
                     }
                     Some(_) => self.say("Wait for the run to finish (or stop it) before opening another result"),
                     None => self.say("That result is no longer on disk (History)"),
@@ -621,6 +620,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::{App, PathOverrides, load_game_and_state};
+    use super::super::Screen;
     use super::*;
 
     /// Leader Whitney from the Crystal Magneton run: the replay's state of the battle (copied, so

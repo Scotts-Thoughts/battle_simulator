@@ -293,6 +293,19 @@ Shortcuts: Ctrl+Enter or F5 runs, Esc stops a run or a comparison (or closes the
 strategy, Ctrl+O opens one, Ctrl+Shift+O opens a save state, Ctrl+1 to Ctrl+6 switch tabs, Ctrl+I
 opens Issues, F12 reports an issue.
 
+### Disk space
+
+Every finished run is kept under `%APPDATA%\battlesim\results`: its numbers (2 KB) and its battles,
+which with every turn log can be 1.5 GB for 100,000 of them. **Settings → Disk space** shows what past
+runs take and sets how much to keep: a limit (10 GB to start, or none), and whether going over it only
+warns (a strip along the bottom of every screen, the default) or clears the oldest runs without asking. **Turn logs
+saved with each run** picks how many of a run's battles keep theirs on disk (the first 10,000 to
+start); every battle's outcome is kept either way. **Clear runs** clears those older than a month or a week, or all. Clearing
+deletes a run's battles for good and keeps its win rate, strategy and settings under History, where
+**Open** then loads its test to run again; tick **Remove them from History too** to delete runs
+altogether. Anything chosen by hand asks first, with how much it frees. Save states made from
+replays are counted apart and never cleared, since past runs and tests play from them.
+
 ### Reporting issues
 
 Press **F12** (or **Report** at the bottom of the left rail) on any screen, mid-run or not, in
